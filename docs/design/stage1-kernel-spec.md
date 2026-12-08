@@ -356,6 +356,7 @@ export interface FrozenPrefixRecord {
 
 export interface ForkOrigin {
   readonly sourceRunId: string;
+  readonly ancestorRunIds?: readonly string[];
   readonly sourceCheckpointId: string;
   readonly sourceEventSeq: number;
   readonly sourceBundleDigest: string;
@@ -518,6 +519,11 @@ export interface RunCheckpoint {
   readonly effectiveArtifactsSummary: Readonly<Record<string, ArtifactPointer>>;
 }
 
+export interface AttemptAttribution {
+  readonly runner: AttemptBase['runner'];
+  readonly envelopeDigest?: string;
+}
+
 export interface RunFactsProjection {
   readonly runId: string;
   readonly status: 'running' | 'completed' | 'failed' | 'cancelled';
@@ -538,6 +544,8 @@ export interface RunFactsProjection {
   readonly recordedDecisions: Readonly<Record<string, GateDecisionRecord>>;
   /** Fork 导入时保留的历史冻结前缀约束，供后续 Fork-of-Fork 继续校验 */
   readonly inheritedFrozenPrefixes: readonly FrozenPrefixRecord[];
+  /** Fork 导入时保留的只读历史 Attempt 归因索引，供切点出口结算核验（不含活跃状态与锁） */
+  readonly inheritedAttemptAttributions?: Readonly<Record<string, AttemptAttribution>>;
 }
 ```
 
@@ -686,6 +694,7 @@ export interface ForkRestoredSnapshot {
   readonly activations: Readonly<Record<string, NodeActivation>>;
   readonly loopActivations: Readonly<Record<string, LoopActivation>>;
   readonly inheritedFrozenPrefixes: readonly FrozenPrefixRecord[];
+  readonly inheritedAttemptAttributions?: Readonly<Record<string, AttemptAttribution>>;
 }
 
 /** 按 nextStatus 严格判别联合的 AttemptTransitioned（杜绝缺信封的 running 或缺 outputs 的 succeeded） */
@@ -840,13 +849,13 @@ export interface TrajectoryProjection {
      - 校验 `reportRef.kind === 'eval-report'` 及 `evalReport` 完整且指标为有限数；
      - 校验 `evalReport.evalSpecDigest === selection.evalSpecDigest`；
      - 校验 `evalReport.candidatePointer` 与 `candidateRef` 按 `{ id, version, digest }` 逐字段相等；
-     - 归因核验：若 `candidateRef.producerAttemptId` 属于本 Run 已知 Attempt，核对 `evalReport.generatorEnvelopeDigest === attempt.compiledContext.envelopeDigest`；若 `reportRef.producerAttemptId` 属于本 Run 已知 Attempt，核对 `evalReport.evaluator.envelopeDigest === attempt.compiledContext.envelopeDigest`；
+     - 归因核验：若 `candidateRef.producerAttemptId` 属于本 Run 已知 Attempt（或 `inheritedAttemptAttributions`），核对 `evalReport.generatorEnvelopeDigest === attempt.envelopeDigest`；若 `reportRef.producerAttemptId` 属于本 Run 已知 Attempt（或 `inheritedAttemptAttributions`），同时核对 `evalReport.evaluator.id === attempt.runner.id`、`evalReport.evaluator.version === attempt.runner.version` 与 `evalReport.evaluator.envelopeDigest === attempt.envelopeDigest`；
      - 若任一校验失败，在同一事件批内（已完成 Attempt 与放锁事实保留！）关闭活跃链并落 `RunTerminated(failed, code: 'eval_spec_mismatch' | 'eval_candidate_mismatch' | 'eval_attribution_mismatch')`，不登记该候选、不发新意图。
 3. **`best_evaluated` 唯一优先级表**（先登记本轮候选/报告并更新 `incumbentIndex`：仅 `hardGatePassed === true` 且目标指标有限可参选；严格更优才替换，同分保留较早轮次；基线为第 0 号候选仍启动首轮）：
 
 | 自上而下首个满足条件 | `stopReason` | Loop 父图 `outcome` | 发布产物 |
 |---|---|---|---|
-| 正常轮末更新后，存在合格 `incumbent` 且已配置 `targetThreshold` 且达标（`maximize` 用 `>=`，`minimize` 用 `<=`） | `'target_met'` | `'target_met'` | `incumbent.candidateRef` 原件 + `incumbent.reportRef` |
+| 本轮 `hardGatePassed === true` 且更新后存在合格 `incumbent` 满足已配置 `targetThreshold`（`maximize` 用 `>=`，`minimize` 用 `<=`） | `'target_met'` | `'target_met'` | `incumbent.candidateRef` 原件 + `incumbent.reportRef` |
 | 正常 body 命中 `stopOutcomes` | `'early_stop'` | 有胜者 `'completed_with_incumbent'`；无胜者 `'no_valid_candidate'` | 有胜者发布原件+报告；无胜者 `{}` |
 | 预算耗尽（含末轮 `abort_iteration`） | `'budget_exhausted'` | 有胜者 `'completed_with_incumbent'`；无胜者 `'no_valid_candidate'` | 有胜者发布原件+报告；无胜者 `{}` |
 | 均未满足 | — | 开启 `startedIterations + 1` | — |
@@ -870,7 +879,7 @@ export interface TrajectoryProjection {
    5. 调用 `advanceFromTarget(remappedTargetFrame, checkpoint.nextTarget)` 试绑定/推进：若目标节点试绑定失败（如草稿新增的 `lineageMatch` 与历史原件不匹配），返回 `fork_input_incompatible` 与精确 `{ graphPath, nodeId, port }`；成功则产出 `RunInitialized(forkRestored)` + 后续推进事件与意图（`idSeqAfter` 覆盖全部确定性重映射与新 ID 消耗）。
 
 ### 4.6 `evaluateEvalGate` 固定判定优先级
-按顺序检查：① 确认双方均为 `kind === 'eval-report'` 且含合法 `evalReport`（否则 `invalid_report`）；② 校验双方 `evalSpecDigest === spec.evalSpecDigest`（否则 `eval_spec_mismatch`）；③ 若 `spec.requireBaselineHardGatePass ?? true` 为真且基线 `hardGatePassed === false` → `baseline_hard_gate_failed`；④ 提案 `hardGatePassed === false` → `proposed_hard_gate_failed`；⑤ 双方 `metrics[spec.objectiveMetric]` 均为有限数（否则 `missing_metric`）；⑥ 计算净提升：`maximize` 为 `proposed - baseline`，`minimize` 为 `baseline - proposed`；`delta >= spec.minImprovement` 返回 `accept / improved`，否则 `reject / insufficient_improvement`。
+按顺序检查：① 确认双方均为 `kind === 'eval-report'` 且含合法 `evalReport`（否则 `invalid_report`）；② 校验双方 `evalSpecDigest === spec.evalSpecDigest`（否则 `eval_spec_mismatch`）；③ 若 `spec.requireBaselineHardGatePass ?? true` 为真且基线 `hardGatePassed === false` → `baseline_hard_gate_failed`；④ 提案 `hardGatePassed === false` → `proposed_hard_gate_failed`；⑤ 双方 `metrics[spec.objectiveMetric]` 均为有限数（否则 `missing_metric`）；⑥ 按方向比较净提升（`maximize` 为 `proposed - baseline`，`minimize` 为 `baseline - proposed`；若差值因极端有限数溢出为非有限值则安全判定方向并省略 `delta` 字段以保证可 JSON 序列化），满足 `>= spec.minImprovement` 返回 `accept / improved`，否则 `reject / insufficient_improvement`。
 
 ---
 
