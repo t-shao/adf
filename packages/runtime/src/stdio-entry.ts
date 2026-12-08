@@ -1,22 +1,75 @@
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { RpcServer, StdioRpcTransport } from '@adf/protocol';
 import { DriverService } from './driver.js';
+import { connectOwnerSocket, listenOwnerSocket, proxyStdio } from './ipc/socket-server.js';
+import { normalizeDataDir, OwnerLock } from './storage/owner-lock.js';
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       'data-dir': { type: 'string' },
+      repo: { type: 'string', multiple: true },
       'allow-read-root': { type: 'string', multiple: true },
     },
   });
   if (!values['data-dir']) {
     throw new Error('--data-dir is required');
   }
-  const driver = new DriverService({
-    dataDir: values['data-dir'],
-    allowReadRoots: values['allow-read-root'] ?? [],
-  });
-  await new StdioRpcTransport(new RpcServer(driver), process.stdin, process.stdout).serve();
+  const dataDir = normalizeDataDir(values['data-dir']);
+  const owner = OwnerLock.tryAcquire(dataDir);
+  if (!owner) {
+    const path = join(dataDir, 'driver.sock');
+    try {
+      const socket = await connectOwnerSocket(path);
+      await proxyStdio(socket, process.stdin, process.stdout);
+    } catch (error) {
+      // Retain the request ID and keep stdout strictly NDJSON on owner timeout.
+      await new StdioRpcTransport(
+        new RpcServer({
+          handle: async () => {
+            throw error;
+          },
+        }),
+        process.stdin,
+        process.stdout,
+      ).serve();
+    }
+    return;
+  }
+  try {
+    const driver = new DriverService({
+      dataDir,
+      owner,
+      allowReadRoots: values['allow-read-root'] ?? [],
+      repositories: Object.fromEntries(
+        (values.repo ?? []).map(pair => {
+          const split = pair.indexOf('=');
+          if (split <= 0 || split === pair.length - 1) {
+            throw new Error('Expected --repo <id>=<path>');
+          }
+          return [pair.slice(0, split), pair.slice(split + 1)];
+        }),
+      ),
+    });
+    try {
+      await driver.recover();
+      const server = await listenOwnerSocket(owner, driver);
+      try {
+        await new StdioRpcTransport(new RpcServer(driver), process.stdin, process.stdout).serve();
+      } finally {
+        await driver.waitForIdle();
+        await new Promise<void>((resolve, reject) => {
+          server.close(error => (error ? reject(error) : resolve()));
+        });
+      }
+    } finally {
+      await driver.waitForIdle();
+      driver.close();
+    }
+  } finally {
+    owner.release();
+  }
 }
 
 main().catch(error => {

@@ -21,6 +21,15 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
 
+  packages/cli:
+    dependencies:
+      '@adf/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@adf/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/kernel: {}
 
   packages/plugin-sdk:

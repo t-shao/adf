@@ -179,6 +179,8 @@ export interface ManagedProcessSpec {
   readonly timeoutMs?: number;
   readonly stdoutRelativePath?: string;
   readonly stderrRelativePath?: string;
+  /** 受信验证器使用 ADF_CANDIDATE_RUNNER 启动候选编译与执行 */
+  readonly candidateBuildRelative?: string;
 }
 
 export interface ManagedProcessResult {
@@ -203,9 +205,11 @@ export interface ExecutionCapabilities {
   readonly abortSignal: AbortSignal;
   readBlobBytes(digest: string, maxBytes?: number): Promise<Uint8Array>;
   readBlobUtf8(digest: string, maxBytes?: number): Promise<string>;
-  materializeBlobToWorkspace(digest: string, destRelativePath: string): Promise<string>;
+  materializeBlobToWorkspace(digest: string, destRelativePath: string, options?: { readonly readOnly?: boolean }): Promise<string>;
   putBlobBytes(bytes: Uint8Array): Promise<PublishedBlob>;
   putBlobFromWorkspace(relativePath: string): Promise<PublishedBlob>;
+  materializeGitRef?(ref: ArtifactRef, destRelativePath: string): Promise<string>;
+  publishGitSnapshot?(repoId: string, relativePath: string, port: string): Promise<ArtifactRef>;
   /** 在本次 Attempt 专属的单一受管进程组监督器内运行命令；超时或取消统一触发整组停写证明 */
   runManagedProcess(spec: ManagedProcessSpec): Promise<ManagedProcessResult>;
   /** 稳定分配合法 ArtifactPointer（按 runId+attemptId+role/port 确定性构造 id，version 固定从 1 起） */
@@ -246,6 +250,12 @@ export interface RunnerPlugin {
   compile(input: PluginCompileInput): CompiledEnvelope;
   /** 只消费已持久化的 start.envelope；禁止自行上报 stopped */
   execute(envelope: CompiledEnvelope, capabilities: ExecutionCapabilities): Promise<PluginExecuteResult>;
+  /** 只读恢复：已确认整组停写后，从持久工作区重建业务结果，严禁重新运行命令 */
+  collectResult?(
+    envelope: CompiledEnvelope,
+    processResult: ManagedProcessResult,
+    capabilities: ExecutionCapabilities,
+  ): Promise<PluginExecuteResult>;
   /** 可选：只读解释已编译信封，绝不成为第二条编译路径 */
   dryRun?(envelope: CompiledEnvelope): DryRunExplanation;
 }
@@ -321,7 +331,8 @@ export interface RunnerPlugin {
     readonly inputFiles?: Readonly<Record<string, string>>; // consumerPort -> workspace 内安全相对路径
     /** 键集合必须与 node.outputs 精确相等 */
     readonly outputSpecs: Readonly<Record<string, {
-      readonly kind: 'text' | 'json' | 'file';
+      readonly kind: 'text' | 'json' | 'file' | 'git-ref';
+      readonly repoId?: string; // git-ref 时必填，输出必须为独立、已提交且干净的 checkout
       readonly relativePath: string;
       readonly schemaRef?: string;
     }>>;
@@ -337,7 +348,7 @@ export interface RunnerPlugin {
 - **隔离重建与防篡改铁律**：
   1. 每次评测 Attempt（含技术重试）强制使用**全新空构建目录**，从冻结的候选原件物化重建，绝不复用上一轮构建目录或旧可执行文件；
   2. **独立评测清单核验**：`compile` 与 `execute` 绝不盲信用户手填的 `config.evalSpecDigest` 字符串；Runtime 从不可变 CAS 解析冻结评测清单（`VerifiedEvalManifest`：包含受信验证器脚本/程序摘要、工具链版本与编译参数、冻结测试集与参考输出摘要、目标指标名、优化方向、聚合规则），计算其规范 SHA-256 并断言与 `config.evalSpecDigest` 精确相等，不符直接报错；
-  3. **测量交接保护**：验证器脚本、测试集与最终结果 JSON 路径置于 Runtime 控制的独立只读/交接路径，候选被测代码在独立构建子目录编译与运行，无权改写验证器或最终测量结果文件。
+  3. **测量交接保护**：验证器脚本、测试集与最终结果 JSON 路径置于 Runtime 控制的独立只读/交接路径，候选被测代码在独立构建子目录编译与运行，无权改写验证器或最终测量结果文件。受信验证器的进程调用契约：Runtime 注入 `ADF_CANDIDATE_RUNNER`，验证器必须通过该程序执行候选编译器及候选可执行文件（以命令与参数数组调用）；该程序在 macOS 使用 Seatbelt、Linux 使用 Landlock ABI ≥ 3 限制文件写入到候选构建子目录，隔离不可用、目标缺失或不可执行统一返回 125（基础设施失败，不得当作候选编译失败）；验证器将 125/126/127/71 视为基础设施失败。候选仅继承固定安全 PATH、专属 HOME/TMPDIR/XDG_CONFIG_HOME 与 LANG/LC_ALL，不继承验证器的显式 Debug 凭据。
 - **配置 Schema**：
   ```ts
   interface ShellEvaluatorConfig {
@@ -364,7 +375,7 @@ export interface RunnerPlugin {
   1. 精确复制绑定候选三元指针 `candidatePointer = { id: candidateRef.id, version: candidateRef.version, digest: candidateRef.digest }`；
   2. 推导 `generatorEnvelopeDigest`：
      - `candidateRef.producerAttemptId !== null` 时，查 `capabilities.lookupAttemptAttribution(candidateRef.producerAttemptId)` 读取真实 `envelopeDigest`（覆盖当前 Run 与 Fork 继承归因）；缺失判基础设施失败；
-     - `candidateRef.producerAttemptId === null`（外部基线）时，必须带已验证来源标记的基线归因元信息；受控对照仅接受可核实的基线；
+     - `candidateRef.producerAttemptId === null`（外部基线）时，必须带 `meta.baselineProvenance = { source: <非空字符串>, verified: true }` 与非空字符串 `meta.generatorEnvelopeDigest`；结构校验失败即归因缺失，受控对照仍须独立核实来源；
   3. 强制写入 `evaluator = { id: envelope.plugin.id, version: envelope.plugin.version, envelopeDigest: envelope.envelopeDigest }` 与经独立核验的 `evalSpecDigest`；
   4. 若存在诊断文件，先写入 Blob CAS 得到 `digest`，再用 `capabilities.allocateArtifactPointer('diagnostics', digest)` 生成完整 `diagnosticsRef: ArtifactPointer`（绝不直接塞 `{ digest, byteLength }`）；
   5. 将完整 `EvaluationReportPayload` 以 `canonicalJson` 编码写入 Blob CAS 得到 `reportDigest`，用 `capabilities.allocateArtifactPointer(config.reportOutputPort, reportDigest)` 分配 `{ id, version: 1, digest: reportDigest }`，补齐声明的 `schemaRef`、`kind: 'eval-report'`、`producerAttemptId: attempt.id`、`parents: [candidatePointer]`、`evalReport: payload`，确保落盘 Blob 字节、内联 `evalReport` 与返回端口键与 `node.outputs` 精确一致。
@@ -508,7 +519,7 @@ CREATE INDEX IF NOT EXISTS idx_pins_object ON pins(object_kind, object_ref);
    - 工作区目录采用安全路径段：`<dataDir>/workspaces/<sha256(runId).slice(0, 16)>/<attemptSeq>/`，原始业务 ID 留在数据库；
    - Git 保留 ref 使用规范元组的确定性摘要：`refs/adf/pins/<sha256(canonicalJson([runId, attemptId ?? 'entry', port]))>`（天然通过 `git check-ref-format`，永不冲突）。
 2. **持久受管 Git 仓库（防止清理工作区时误删保留 ref）**：
-   - Runtime 在 `<dataDir>/git-repos/<repoKey>.git` 维护持久 bare 仓库（与源库和临时工作区彻底分离，既不修改源库 refs，也不会因删除 Debug 工作区副本而丢失提交）；
+   - Runtime 启动选项 `DriverOptions.repositories?: Readonly<Record<string, string>>` 显式配置可信 `repoId → localSourceRepoPath` 映射；CLI 通过可重复的 `--repo <repoId>=<path>` 传入；Run 的冻结基线通过独立的 `--repositories <JSON 或 @file>` 传入，RPC 仅可引用已配置标识，绝不将调用方的 `repoId` 解释成任意宿主路径。Runtime 在 `<dataDir>/git-repos/<repoKey>.git` 维护持久 bare 仓库（与源库和临时工作区彻底分离，既不修改源库 refs，也不会因删除 Debug 工作区副本而丢失提交）；
    - 凡产生或导入 `ArtifactRef(kind: 'git-ref')`（含入口基线），先将 `headCommit` 对象导入受管 bare 仓库并创建不可覆盖私有 ref，校验提交对象可读后，再在 SQLite 事务提交 `pins`（`object_ref = <repoKey>:<refName>:<commitOid>`）与事件；Fork 直接复用已有 pin。
 3. **Blob CAS 落盘与可读性承诺范围**：
    - 按原始字节 SHA-256（64 位小写十六进制）存于 `<dataDir>/blobs/sha256/<d[0..2]>/<d>`（一级 256 桶分片，初始化预建并同步，成功后原子写入并同步 `.fanout-synced` 哨兵；无哨兵时补齐并重新同步 `dataDir`、`blobs`、`blobs/sha256`、`staging`、`tmp` 完整目录链，正常重开不额外刷盘）；
@@ -520,7 +531,7 @@ CREATE INDEX IF NOT EXISTS idx_pins_object ON pins(object_kind, object_ref);
 2. **`baseline.runMode === 'debug'` 最小权限隔离**：
    - 源仓库只读保护；凡需写 Git 元数据时创建**独立仓库副本**（独立 `.git`，严禁使用共享源库 refs/config 的 linked worktree）；
    - 为子进程分配本次 Attempt 专属空 `HOME`、`XDG_CONFIG_HOME`、`TMPDIR`；环境变量走严格白名单（剥离云凭据、生产 API Key、`SSH_AUTH_SOCK`、生产 Agent socket 与隐式全局配置）；
-   - 需要真实模型调用的调试插件（如 `codex@1`）仅经显式调试凭据通道授权，绝不静默继承宿主机生产凭据；
+   - 需要真实模型调用的调试插件（如 `codex@1`）仅经显式调试凭据通道授权，绝不静默继承宿主机生产凭据；Runtime 宿主可显式配置 `DriverOptions.debugCredentials`，仅向已授权 Debug 执行传入调试凭据，不接受 RPC 载荷覆盖；
    - 对会执行不受信任任意代码的插件，在同一 OS 用户下仅清理环境变量与独立目录不足以阻断其读取宿主机用户文件；若未配置实际 OS 级文件系统隔离边界，Runtime 在 `debug` 模式下必须返回 `-32040 / debug_isolation_refused` 拒绝执行。
 
 ### 5.5 POSIX 受监督进程组、全路径停写证明与防逃逸协议
@@ -537,12 +548,12 @@ CREATE INDEX IF NOT EXISTS idx_pins_object ON pins(object_kind, object_ref);
    - 事务内复查 `stop_fence === 0` 后更新 `executions.phase = 'launched'` 并 `COMMIT`，再向管道写入 `GO` 字节；若事务复查已为 `stop_fence === 1`，直接终止监督器并可证明从未放行；
    - **诚实窗口界定**：`phase = 'launched'` 提交与写入 `GO` 之间仍存在极小崩溃窗口，因此崩溃重启见到 `phase = 'launched'` 一律视为**“可能已放行”**，绝不自动重派。
 4. **整组停写证明与持久结果通道（跨 Driver 重启可接管）**：
-   - 监督器本身保持存活直至其拉起的业务子进程及其全部同组子孙进程彻底退出（不仅等直接子进程 `waitpid`，还确认整个 `pgid` 下除监督器外零存活成员）；
-   - 确认所有业务写者已停写并关闭输出句柄后，监督器先将退出信息原子写入 `<workspace>/.adf-supervisor-result.json`（临时文件 + `fsync` + `rename`），随后才退出并释放 `.adf-supervisor.lock`；
+   - 监督器在同一 Attempt 内保持存活，GO 后通过控制管道顺序接收命令，每条命令均按 `pgid` 与 `ps` 的 PPID 传递闭包、已观测到的后代 PID/启动指纹核验零存活写者，再回复退出状态；收到 FINISH 才退出并释放哨兵。脱组后仍可归属的后代也必须等待。
+   - 确认所有业务写者已停写并关闭输出句柄后，监督器将退出信息原子写入 `<workspace>/.adf-supervisor-result.json`（临时文件 + `fsync` + `rename`），并持久化 `.adf-supervisor-proof.json` 的 stopped 证据，随后才退出并释放 `.adf-supervisor.lock`；证据不完整（如监督器非正常退出而可能存在无法归属的脱组后代）时保守进入 needs_recovery；
    - 正常路径下，Driver 确认业务组停写、校验结果并读取最终工作区输出写入 Blob CAS 后，才更新 `staged_result_json` 并向 Kernel 提交 `AttemptReported(succeeded | failed)`。
 5. **强停协议（`stop` 意图或 `timeoutMs` 到期）**：
    - `stop` 意图与事件同事务置 `stop_fence = 1`、`phase = 'stopping'`；
-   - 每次发信号前先核验监督器哨兵锁与 `supervisor_marker` 身份；确认后对整组发 `kill(-pgid, 'SIGTERM')`；宽限期（默认 `5000ms`）内轮询整组；期满仍有存活成员则发 `kill(-pgid, 'SIGKILL')` 并继续轮询，直至整组确认零存活成员且哨兵锁已释放；
+   - Driver 先核验监督器哨兵锁与 `supervisor_marker` 身份，向原监督器发 TERM 请求；监督器在持锁期间轮询已归属的整组及后代，对存活写者发送 TERM、宽限期（默认 5000ms）后发送 KILL，直至确认零存活写者、持久化停写证明并释放哨兵。控制管道 EOF 时执行同样的停写流程。
    - `stopped` 仅证明本地写进程组停写；已发出的远端模型请求或外部计费记为 `external_effect_state = 'unknown'`。
 
 ### 5.6 崩溃重启恢复唯一优先序决策表
@@ -557,6 +568,8 @@ Driver 持锁启动后、对外接受新变更前，扫描全部未完成 `outbo
 | **4** | Kernel 为 `running`、`stop_fence === 0`、已证实整组停写、曾进入 `launched`（可能已放行）、但结果缺失 | 标记 `external_effect_state = 'unknown'`，上报 `AttemptReported(failed)`；**严禁自动重试**，等待显式 `retry_step` |
 | **5** | 经哨兵锁与 `supervisor_marker` 核实原监督器仍存活且 Kernel 为 `running`、`stop_fence === 0` | 通过监督器哨兵锁与持久 `.adf-supervisor-result.json` 通道继续监督，待其停写落盘后转入规则 3 或 4（不依赖已丢失的原 `ChildProcess` 管道） |
 | **6** | 放行窗口不明、监督器意外消失而同 `pgid` 仍有无法归属的进程（可能 PID/PGID 复用）、或无法证明整组停写 | 置 `executions.phase = 'needs_recovery'` 与 `recovery_note`，保留该 Attempt 的工作区隔离与 `writeScope` 写锁；**禁止向数值可能复用的 PGID 发信号、禁止自动重派、禁止接收迟到成功**；保持其他独立 Run 正常服务，开放 `inspect` 与显式 `recheck_recovery` 重新核验路径 |
+
+**外部结果补交契约（2B-2）**：在确认整组停写、Kernel Attempt 仍为 `running` 且 `stop_fence === 0` 后，已有 `staged_result_json` 优先校验、幂等补交；放行前已暂存的完整 failed（无 pgid、无 supervisor marker，且可证实从未放行）同样直接补交失败；仅存在监督器退出记录时，只有实现可选 `collectResult` 的插件才能经只读工作区能力采集和校验业务产物，再先持久化 staged result 后补交。没有采集器或产物不完整时按规则 4 记录 `failed` 与 `external_effect_state = 'unknown'`，退出码 0 不单独代表业务成功。
 
 ---
 
@@ -726,7 +739,7 @@ pnpm test         # 全量 Vitest 确定性与回归测试
 ### 切片 2B · 单机持久化、双 Shell 插件与崩溃恢复
 - **交付模块**：
   - `packages/runtime` 完整单机引擎：固定 inode OS 排他锁与 `driver.sock` 薄转发、SQLite 6 表短事务、`pins` + `<dataDir>/git-repos/` 持久受管 Git 仓库、工作区安全路径与 Debug 独立副本隔离、`shell-exec@1`、`shell-evaluator@1`（含独立 `VerifiedEvalManifest` 核验）、POSIX 单监督器两阶段放行启动与全路径停写证明、6 级优先序崩溃恢复与 `recheck_recovery`；
-  - `packages/cli`：完整 `adf` CLI（不含 `compare`，`initialize.capabilities.controlledCompare: false`）。
+  - `packages/cli`：完整 `adf` CLI（不含 `compare`，`initialize.capabilities.controlledCompare: false`）。子命令参数可由 `--params <JSON 或文件>` 或对应 kebab-case 参数提供；`--data-dir`、可重复 `--repo`、可重复 `--allow-read-root` 及 `--json` 通用。
 - **退出硬门禁**：
   1. **四轮确定性黄金场景（`C1 → C1 → C3 → C3`）**：
      - 4 轮 `best_evaluated` 真实编译/评测循环；刻意留下旧可执行文件并让第 4 轮候选编译失败；断言第 4 轮返 `succeeded + EvaluationReport(hardGatePassed: false, failureCategory: 'candidate_compile_error')` 且 `Incumbent` 保持为 `C3`；

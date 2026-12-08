@@ -1,4 +1,5 @@
 import {
+  type ActionIntent,
   type AdvanceResult,
   type ArtifactRef,
   type AttemptReportedSignal,
@@ -7,13 +8,16 @@ import {
   computeCanonicalDigest,
   initFork,
   initRun,
+  normalizeJsonValue,
   projectWaitingReasons,
   type Signal,
 } from '@adf/kernel';
+import type { PluginExecuteResult } from '@adf/plugin-sdk';
 import {
   type BlobGetParams,
   type BlobPutParams,
   DEFAULT_MAX_FRAME_BYTES,
+  type ERROR_CODES,
   type EventsParams,
   type ForkParams,
   type InitializeResult,
@@ -21,27 +25,35 @@ import {
   PROTOCOL_VERSION,
   type PreviewParams,
   type RpcContext,
+  type RpcError,
   RpcFault,
   type RpcMethodHandler,
   type RunParams,
   type SubmitParams,
 } from '@adf/protocol';
 import { Compiler, type PolicyProvider } from './compiler.js';
+import { ExternalExecution, type ExternalOutcome, type StartIntent } from './execution/external.js';
 import { PluginRegistry } from './plugins/registry.js';
 import { accepted, preview, type RunSnapshot } from './preview.js';
 import { eventsPage, inspectRun, spill, summarize } from './queries.js';
-import { append, drain } from './run-state.js';
+import { append, reportIntent, validateOutputs } from './run-state.js';
 import { BlobStore } from './storage/blob-store.js';
+import { OwnerLock } from './storage/owner-lock.js';
+import { prepareBlobPins } from './storage/pins.js';
+import { RuntimeAssets } from './storage/runtime-assets.js';
+import { type Receipt, SqliteStore } from './storage/sqlite-store.js';
 
 type Params = Readonly<Record<string, unknown>>;
-type Receipt =
-  | { readonly digest: string; readonly result: MutationResult }
-  | { readonly digest: string; readonly fault: RpcFault };
+type CommandReceipt = Omit<Receipt, 'response' | 'kind'>;
 export interface DriverOptions {
   readonly dataDir: string;
+  readonly owner?: OwnerLock;
   readonly allowReadRoots?: readonly string[];
   readonly registry?: PluginRegistry;
   readonly policy?: PolicyProvider;
+  readonly repositories?: Readonly<Record<string, string>>;
+  readonly stopGraceMs?: number;
+  readonly debugCredentials?: Readonly<Record<string, string>>;
 }
 
 function requiredString(params: Params, key: string): string {
@@ -111,18 +123,147 @@ const mutationMethods = new Set([
 export class DriverService implements RpcMethodHandler {
   readonly blobs: BlobStore;
   readonly compiler: Compiler;
-  private readonly runs = new Map<string, RunSnapshot>();
-  private readonly receipts = new Map<string, Receipt>();
-  // 2A memory-only single writer. 2B replaces this boundary with the durable transaction store.
+  private readonly runs: Map<string, RunSnapshot>;
+  private readonly store: SqliteStore;
+  private readonly owner: OwnerLock;
+  private readonly assets: RuntimeAssets;
+  private readonly policy: PolicyProvider | undefined;
+  private readonly external: ExternalExecution;
+  private readonly jobs = new Set<Promise<void>>();
+  private readonly ownsLock: boolean;
   private tail: Promise<unknown> = Promise.resolve();
 
   constructor(options: DriverOptions) {
-    this.blobs = new BlobStore(options.dataDir, options.allowReadRoots);
+    const owner = options.owner ?? OwnerLock.tryAcquire(options.dataDir);
+    if (!owner) {
+      throw new RpcFault('driver_busy');
+    }
+    this.owner = owner;
+    this.ownsLock = options.owner === undefined;
+    try {
+      this.blobs = new BlobStore(owner.dataDir, options.allowReadRoots);
+      this.store = new SqliteStore(owner);
+      try {
+        this.runs = this.store.loadRuns();
+      } catch (error) {
+        this.store.close();
+        throw error;
+      }
+    } catch (error) {
+      if (this.ownsLock) {
+        owner.release();
+      }
+      throw error;
+    }
+    this.policy = options.policy;
+    try {
+      this.assets = new RuntimeAssets(owner.dataDir, this.store, options.repositories);
+    } catch (error) {
+      this.store.close();
+      if (this.ownsLock) {
+        owner.release();
+      }
+      throw error;
+    }
     this.compiler = new Compiler(
       options.registry ?? new PluginRegistry(),
       this.blobs,
       options.policy,
+      ref => {
+        this.assets.pin(ref);
+      },
     );
+    const debugCredentials = Object.fromEntries(
+      Object.entries(options.debugCredentials ?? {}).filter(
+        ([key]) =>
+          ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'].includes(key) ||
+          /^ADF_DEBUG_[A-Z0-9_]+$/.test(key),
+      ),
+    );
+    this.external = new ExternalExecution(
+      this.store,
+      this.compiler,
+      this.blobs,
+      this.assets,
+      options.stopGraceMs ?? 5000,
+      debugCredentials,
+    );
+  }
+
+  close(): void {
+    if (this.jobs.size > 0) {
+      throw new Error('Wait for execution jobs before closing the driver');
+    }
+    this.store.close();
+    if (this.ownsLock) {
+      this.owner.release();
+    }
+  }
+
+  async waitForIdle(): Promise<void> {
+    while (this.jobs.size > 0) {
+      await Promise.allSettled([...this.jobs]);
+    }
+  }
+
+  private schedule(task: () => Promise<void>): void {
+    const job = Promise.resolve()
+      .then(task)
+      .catch(error => {
+        process.stderr.write(`Execution dispatch failed: ${String(error)}\n`);
+      });
+    this.jobs.add(job);
+    void job.finally(() => this.jobs.delete(job));
+  }
+
+  private serialized<T>(operation: () => Promise<T>): Promise<T> {
+    const task = this.tail.then(operation);
+    this.tail = task.catch(() => undefined);
+    return task;
+  }
+
+  async recover(): Promise<void> {
+    for (const { runId, intent } of this.store.pendingIntents()) {
+      const snapshot = this.getRun(runId);
+      if (
+        intent.kind === 'start' &&
+        snapshot.facts.attempts[intent.attemptId]?.status === 'running' &&
+        intent.envelope.plugin.id === 'builtin:router'
+      ) {
+        this.store.resetRouter(runId, intent.attemptId);
+        await this.drain(snapshot, [intent]);
+      } else if (
+        intent.kind === 'compile' &&
+        snapshot.facts.attempts[intent.attemptId]?.status === 'pending_compile'
+      ) {
+        await this.drain(snapshot, [intent]);
+      } else if (
+        intent.kind === 'stop' &&
+        snapshot.facts.attempts[intent.attemptId]?.status === 'stopping' &&
+        this.store.executionKind(runId, intent.attemptId) === 'in_process'
+      ) {
+        await this.drain(snapshot, [intent]);
+      } else if (
+        (intent.kind === 'start' || intent.kind === 'stop') &&
+        this.store.executionKind(runId, intent.attemptId) === 'process_group'
+      ) {
+        const row = this.store.execution(runId, intent.attemptId)!;
+        if (row.phase === 'needs_recovery') {
+          // Ambiguous executions require an explicit new proof request.
+          continue;
+        }
+        const status = snapshot.facts.attempts[intent.attemptId]?.status;
+        if (intent.kind === 'stop' && status === 'stopping') {
+          this.schedule(() => this.stopExternal(runId, intent));
+        } else if (intent.kind === 'start' && status === 'running') {
+          this.schedule(() => this.recoverExternal(runId, intent));
+        } else if (status !== 'stopping') {
+          this.store.finishOutbox(runId, intent.id, snapshot.facts.eventSeq);
+        }
+      } else {
+        this.store.finishOutbox(runId, intent.id, snapshot.facts.eventSeq);
+      }
+    }
   }
 
   readonly spillOversizedResponse = (serializedJson: string) =>
@@ -159,7 +300,7 @@ export class DriverService implements RpcMethodHandler {
       capabilities: {
         blobStaging: true,
         preview: true,
-        durableExecution: false,
+        durableExecution: true,
         controlledCompare: false,
         productionFork: false,
       },
@@ -191,7 +332,10 @@ export class DriverService implements RpcMethodHandler {
         const result =
           params.runId === undefined
             ? { runs: [...this.runs.values()].map(snapshot => summarize(snapshot.facts)) }
-            : inspectRun(this.getRun(requiredString(params, 'runId')).facts);
+            : {
+                ...inspectRun(this.getRun(requiredString(params, 'runId')).facts),
+                executionsSummary: this.store.executionSummary(requiredString(params, 'runId')),
+              };
         return context.fits(result) ? result : spill(this.blobs, result);
       }
       case 'events':
@@ -213,8 +357,7 @@ export class DriverService implements RpcMethodHandler {
       case 'compare':
         throw new RpcFault('capability_not_supported');
       case 'recheck_recovery':
-        requiredString(params, 'idempotencyKey');
-        throw new RpcFault('capability_not_supported');
+        return this.recheck(params);
       default:
         throw new RpcFault('method_not_found');
     }
@@ -237,46 +380,52 @@ export class DriverService implements RpcMethodHandler {
       }
     }
     const runId = requiredString(params, method === 'fork' ? 'newRunId' : 'runId');
-    const key = canonicalJson([receiptScope(method, runId, params), idempotencyKey]);
+    const scope = receiptScope(method, runId, params);
     const digest = computeCanonicalDigest(params);
-    const receipt = this.receipts.get(key);
+    const command = { scope, key: idempotencyKey, method, digest };
+    const receipt = this.store.receipt(scope, idempotencyKey);
     if (receipt) {
       if (receipt.digest !== digest) {
         throw new RpcFault('idempotency_conflict');
       }
-      if ('fault' in receipt) {
-        throw receipt.fault.clone();
+      if (receipt.kind === 'business_error') {
+        const fault = receipt.response as RpcError;
+        throw new RpcFault(fault.data.code as keyof typeof ERROR_CODES, fault.message, fault.data);
       }
-      return structuredClone(receipt.result);
+      return structuredClone(receipt.response as MutationResult);
     }
     let snapshot: RunSnapshot;
     try {
       snapshot =
         method === 'run' || method === 'fork'
-          ? await this.create(method, runId, params)
-          : await this.flow(method, this.getRun(runId), params);
+          ? await this.create(method, runId, params, command)
+          : await this.flow(method, this.getRun(runId), params, command);
     } catch (error) {
       if (
         error instanceof RpcFault &&
-        [-32012, -32013, -32020, -32022].includes(error.rpcError.code)
+        [-32012, -32013, -32020, -32022, -32040].includes(error.rpcError.code)
       ) {
-        this.receipts.set(key, { digest, fault: error.clone() });
+        if (!this.store.receipt(scope, idempotencyKey)) {
+          this.store.recordReceipt({
+            ...command,
+            kind: 'business_error',
+            response: error.rpcError,
+          });
+        }
       }
       throw error;
     }
-    const result: MutationResult = {
-      accepted: true,
-      runId,
-      headEventSeq: snapshot.facts.eventSeq,
-      status: snapshot.facts.status,
-      waitingReasons: projectWaitingReasons(snapshot.facts),
-    };
-    // The final receipt is recorded after all committed batches have drained.
-    this.receipts.set(key, { digest, result: structuredClone(result) });
+    const result = this.mutationResult(snapshot);
+    this.store.replaceResult({ ...command, kind: 'result', response: result });
     return structuredClone(result);
   }
 
-  private async create(method: string, runId: string, params: Params): Promise<RunSnapshot> {
+  private async create(
+    method: string,
+    runId: string,
+    params: Params,
+    command: CommandReceipt,
+  ): Promise<RunSnapshot> {
     if (this.runs.has(runId)) {
       throw new RpcFault('run_id_conflict');
     }
@@ -290,9 +439,14 @@ export class DriverService implements RpcMethodHandler {
       this.compiler.validateBundle(input.bundle);
       result = initRun(input, now());
       accepted(result);
+      this.validateDebug(append(null, result));
       for (const ref of Object.values(input.entryArtifacts)) {
         try {
-          this.compiler.verifyArtifact(ref);
+          if (ref.kind === 'git-ref') {
+            this.assets.validateEntry(ref);
+          } else {
+            this.compiler.verifyArtifact(ref);
+          }
         } catch (error) {
           if (error instanceof RpcFault && error.rpcError.code === -32004) {
             throw error;
@@ -322,9 +476,50 @@ export class DriverService implements RpcMethodHandler {
           diagnostics: 'diagnostics' in fork ? fork.diagnostics : [],
         });
       }
+      this.validateDebug(append(null, fork));
       result = fork;
     }
-    return this.publishAndDrain(append(null, result), result.intents);
+    const snapshot = append(null, result);
+    if (method !== 'run') {
+      return this.publishAndDrain(null, snapshot, result.intents, command, experiment);
+    }
+    const entries = Object.entries((params as unknown as RunParams).entryArtifacts).filter(
+      ([, ref]) => ref.kind === 'git-ref',
+    );
+    // Verify all Blob references implied by the initial events before modifying refs.
+    prepareBlobPins(this.blobs, runId, snapshot.events, experiment);
+    try {
+      for (const [port, ref] of entries) {
+        this.assets.discardUncommittedEntry(runId, port, ref);
+        this.assets.importEntry(runId, port, ref);
+      }
+      return await this.publishAndDrain(null, snapshot, result.intents, command, experiment);
+    } catch (error) {
+      if (!this.store.hasRun(runId)) {
+        for (const [port, ref] of entries) {
+          this.assets.discardUncommittedEntry(runId, port, ref);
+        }
+      }
+      throw error;
+    }
+  }
+
+  private validateDebug(snapshot: RunSnapshot): void {
+    const facts = snapshot.facts;
+    if (facts.baseline.runMode !== 'debug') {
+      return;
+    }
+    for (const graph of Object.values(facts.bundle.graphs)) {
+      for (const [nodeId, node] of Object.entries(graph.nodes)) {
+        if (
+          node.kind === 'exec' &&
+          node.runner.id !== 'builtin:router' &&
+          this.policy?.(facts, nodeId).permissionPolicy?.trustedExecution !== true
+        ) {
+          throw new RpcFault('debug_isolation_refused');
+        }
+      }
+    }
   }
 
   private signal(method: string, params: Params): Signal {
@@ -380,7 +575,15 @@ export class DriverService implements RpcMethodHandler {
     }
   }
 
-  private async flow(method: string, before: RunSnapshot, params: Params): Promise<RunSnapshot> {
+  private async flow(
+    method: string,
+    before: RunSnapshot,
+    params: Params,
+    command: CommandReceipt,
+  ): Promise<RunSnapshot> {
+    if (method === 'submit' || method === 'retry_step') {
+      this.validateDebug(before);
+    }
     const signal = this.signal(method, params);
     if (
       signal.kind === 'FlowRequested' &&
@@ -403,25 +606,316 @@ export class DriverService implements RpcMethodHandler {
       this.compiler.verifyArtifact(signal.feedbackRef);
     }
     if (method === 'submit' && params.expectedEnvelopeDigest !== undefined) {
-      return this.confirmSubmit(before, result, params as unknown as SubmitParams);
+      return this.confirmSubmit(before, result, params as unknown as SubmitParams, command);
     }
-    return this.publishAndDrain(append(before, result), result.intents);
+    return this.publishAndDrain(before, append(before, result), result.intents, command);
+  }
+
+  private mutationResult(snapshot: RunSnapshot): MutationResult {
+    return {
+      accepted: true,
+      runId: snapshot.facts.runId,
+      headEventSeq: snapshot.facts.eventSeq,
+      status: snapshot.facts.status,
+      waitingReasons: projectWaitingReasons(snapshot.facts),
+    };
   }
 
   private publishAndDrain(
+    before: RunSnapshot | null,
     snapshot: RunSnapshot,
     intents: AdvanceResult['intents'],
+    command: CommandReceipt,
+    experiment?: string,
   ): Promise<RunSnapshot> {
-    this.runs.set(snapshot.facts.runId, snapshot);
-    return drain(this.compiler, this.blobs, snapshot, intents, committed => {
-      this.runs.set(committed.facts.runId, committed);
+    const pins = prepareBlobPins(
+      this.blobs,
+      snapshot.facts.runId,
+      snapshot.events.slice(before?.events.length ?? 0),
+      experiment,
+    );
+    this.store.commit({
+      before,
+      after: snapshot,
+      intents,
+      pins: [
+        ...pins,
+        ...this.assets.eventPins(
+          snapshot.facts.runId,
+          snapshot.events.slice(before?.events.length ?? 0),
+        ),
+      ],
+      receipt: { ...command, kind: 'result', response: this.mutationResult(snapshot) },
+      ...(experiment === undefined ? {} : { experimentSpecDigest: experiment }),
     });
+    this.runs.set(snapshot.facts.runId, snapshot);
+    return this.drain(snapshot, intents);
+  }
+
+  private async drain(
+    snapshot: RunSnapshot,
+    intents: readonly ActionIntent[],
+  ): Promise<RunSnapshot> {
+    const queue = [...intents];
+    for (let index = 0; index < queue.length; index++) {
+      const intent = queue[index]!;
+      const runId = snapshot.facts.runId;
+      if (
+        intent.kind === 'start' &&
+        this.store.executionKind(runId, intent.attemptId) === 'in_process' &&
+        !this.store.claimStart(snapshot, intent)
+      ) {
+        continue;
+      }
+      if (
+        (intent.kind === 'start' || intent.kind === 'stop') &&
+        this.store.executionKind(runId, intent.attemptId) === 'process_group'
+      ) {
+        if (intent.kind === 'start') {
+          this.schedule(async () => {
+            const current = this.getRun(runId);
+            if (this.store.claimStart(current, intent)) {
+              await this.executeExternal(runId, intent);
+            }
+          });
+        } else {
+          this.schedule(() => this.stopExternal(runId, intent));
+        }
+        continue;
+      }
+      const signal = await reportIntent(this.compiler, this.blobs, snapshot.facts, intent);
+      if (!signal) {
+        this.store.finishOutbox(runId, intent.id, snapshot.facts.eventSeq);
+        continue;
+      }
+      const committed = this.commitReport(snapshot, intent, signal);
+      snapshot = committed.snapshot;
+      queue.push(...committed.intents);
+    }
+    return snapshot;
+  }
+
+  private commitReport(snapshot: RunSnapshot, intent: ActionIntent, signal: AttemptReportedSignal) {
+    const runId = snapshot.facts.runId;
+    let advanceResult = advance(snapshot.facts, signal, now());
+    if (!advanceResult.outcome.accepted && signal.state === 'succeeded') {
+      signal = {
+        id: signal.id,
+        kind: 'AttemptReported',
+        attemptId: signal.attemptId,
+        state: 'failed',
+        error: `Invalid plugin output: ${advanceResult.outcome.code}`,
+      };
+      advanceResult = advance(snapshot.facts, signal, now());
+    }
+    const next = append(snapshot, advanceResult);
+    const pins = [
+      ...prepareBlobPins(this.blobs, runId, advanceResult.events),
+      ...this.assets.eventPins(runId, advanceResult.events),
+    ];
+    const execution = this.store.execution(runId, signal.attemptId);
+    this.store.commit({
+      before: snapshot,
+      after: next,
+      intents: advanceResult.intents,
+      pins,
+      completed: intent,
+      receipt: {
+        scope: [
+          'internal',
+          intent.kind === 'stop' ? 'stop_report' : 'attempt_report',
+          runId,
+          signal.attemptId,
+        ],
+        key: intent.kind === 'compile' ? intent.id : (execution?.launch_token ?? intent.id),
+        method: signal.state,
+        digest: computeCanonicalDigest(signal),
+        kind: 'result',
+        response: this.mutationResult(next),
+      },
+    });
+    this.runs.set(runId, next);
+    return { snapshot: next, intents: advanceResult.intents };
+  }
+
+  private async commitExternal(
+    runId: string,
+    intent: StartIntent,
+    outcome: ExternalOutcome,
+  ): Promise<void> {
+    await this.serialized(async () => {
+      const snapshot = this.getRun(runId);
+      const row = this.store.execution(runId, intent.attemptId);
+      if (
+        !row ||
+        row.stop_fence ||
+        snapshot.facts.attempts[intent.attemptId]?.status !== 'running'
+      ) {
+        return;
+      }
+      let result: PluginExecuteResult = outcome.result;
+      let unknown = outcome.unknown ?? false;
+      try {
+        if (
+          !result ||
+          typeof result !== 'object' ||
+          (result.status !== 'succeeded' &&
+            (result.status !== 'failed' || typeof result.error !== 'string'))
+        ) {
+          throw new Error('Invalid external result');
+        }
+        result = normalizeJsonValue(result);
+      } catch (error) {
+        result = { status: 'failed', error: String(error) };
+        unknown = true;
+      }
+      if (result.status === 'succeeded') {
+        try {
+          this.assets.recoverOutputPins(runId, intent.attemptId, result.outputs);
+          validateOutputs(this.compiler, snapshot.facts, intent.attemptId, result);
+        } catch (error) {
+          result = { status: 'failed', error: String(error) };
+          unknown = true;
+        }
+      }
+      let signal: AttemptReportedSignal =
+        result.status === 'succeeded'
+          ? {
+              id: intent.id,
+              kind: 'AttemptReported',
+              attemptId: intent.attemptId,
+              state: 'succeeded',
+              outcome: result.outcome,
+              outputs: result.outputs,
+            }
+          : {
+              id: intent.id,
+              kind: 'AttemptReported',
+              attemptId: intent.attemptId,
+              state: 'failed',
+              error: result.error,
+            };
+      // Preflight the pure Kernel transition before persisting success. A rejected
+      // plugin contract is an attempt failure, not a stranded staged result.
+      if (signal.state === 'succeeded') {
+        try {
+          const checked = advance(snapshot.facts, signal, now());
+          if (!checked.outcome.accepted) {
+            throw new Error(`Invalid plugin output: ${checked.outcome.code}`);
+          }
+        } catch (error) {
+          result = { status: 'failed', error: String(error) };
+          signal = {
+            id: intent.id,
+            kind: 'AttemptReported',
+            attemptId: intent.attemptId,
+            state: 'failed',
+            error: result.error,
+          };
+        }
+      }
+      if (!this.store.stageResult(runId, intent.attemptId, result, unknown)) {
+        return;
+      }
+      const committed = this.commitReport(snapshot, intent, signal);
+      await this.drain(committed.snapshot, committed.intents);
+    });
+  }
+
+  private async executeExternal(runId: string, intent: StartIntent): Promise<void> {
+    const outcome = await this.external.execute(this.getRun(runId).facts, intent);
+    if (outcome) {
+      await this.commitExternal(runId, intent, outcome);
+    }
+  }
+
+  private async recoverExternal(runId: string, intent: StartIntent): Promise<void> {
+    const outcome = await this.external.recover(this.getRun(runId).facts, intent, true);
+    if (outcome === 'restart') {
+      const snapshot = this.getRun(runId);
+      if (this.store.claimStart(snapshot, intent)) {
+        await this.executeExternal(runId, intent);
+      }
+    } else if (outcome) {
+      await this.commitExternal(runId, intent, outcome);
+    } else if (!this.store.execution(runId, intent.attemptId)?.stop_fence) {
+      this.store.isolate(runId, intent.attemptId, 'Cannot establish process-group stop proof');
+    }
+  }
+
+  private async stopExternal(
+    runId: string,
+    stop: Extract<ActionIntent, { kind: 'stop' }>,
+  ): Promise<void> {
+    const start = this.store.intent(runId, stop.attemptId, 'start');
+    if (start?.kind !== 'start' || !(await this.external.stop(this.getRun(runId).facts, start))) {
+      this.store.isolate(runId, stop.attemptId, 'Cannot establish process-group stop proof');
+      return;
+    }
+    await this.serialized(async () => {
+      const snapshot = this.getRun(runId);
+      if (snapshot.facts.attempts[stop.attemptId]?.status !== 'stopping') {
+        return;
+      }
+      const committed = this.commitReport(snapshot, stop, {
+        id: stop.id,
+        kind: 'AttemptReported',
+        attemptId: stop.attemptId,
+        state: 'stopped',
+      });
+      await this.drain(committed.snapshot, committed.intents);
+    });
+  }
+
+  private async recheck(params: Params): Promise<MutationResult> {
+    const runId = requiredString(params, 'runId');
+    const attemptId = requiredString(params, 'attemptId');
+    requiredString(params, 'actorId');
+    const key = requiredString(params, 'idempotencyKey');
+    const scope = receiptScope('recheck_recovery', runId, params);
+    const digest = computeCanonicalDigest(params);
+    const previous = this.store.receipt(scope, key);
+    if (previous) {
+      if (previous.digest !== digest) {
+        throw new RpcFault('idempotency_conflict');
+      }
+      if (this.store.execution(runId, attemptId)?.phase === 'needs_recovery') {
+        this.scheduleRecheck(runId, attemptId);
+      }
+      return structuredClone(previous.response as MutationResult);
+    }
+    const row = this.store.execution(runId, attemptId);
+    if (row?.phase !== 'needs_recovery') {
+      throw new RpcFault('stale_conflict', 'Attempt is not awaiting recovery');
+    }
+    const result = this.mutationResult(this.getRun(runId));
+    this.store.recordReceipt({
+      scope,
+      key,
+      method: 'recheck_recovery',
+      digest,
+      kind: 'result',
+      response: result,
+    });
+    this.scheduleRecheck(runId, attemptId);
+    return result;
+  }
+
+  private scheduleRecheck(runId: string, attemptId: string): void {
+    const row = this.store.execution(runId, attemptId);
+    const intent = this.store.intent(runId, attemptId, row?.stop_fence ? 'stop' : 'start');
+    if (intent?.kind === 'stop') {
+      this.schedule(() => this.stopExternal(runId, intent));
+    } else if (intent?.kind === 'start') {
+      this.schedule(() => this.recoverExternal(runId, intent));
+    }
   }
 
   private async confirmSubmit(
     before: RunSnapshot,
     submitted: AdvanceResult,
     params: SubmitParams,
+    command: CommandReceipt,
   ): Promise<RunSnapshot> {
     const simulated = append(before, submitted);
     const intent = submitted.intents.find(intent => intent.kind === 'compile');
@@ -449,6 +943,6 @@ export class DriverService implements RpcMethodHandler {
       compiledContext: envelope,
     };
     const compiled = advance(simulated.facts, compiledSignal, now());
-    return this.publishAndDrain(append(simulated, compiled), compiled.intents);
+    return this.publishAndDrain(before, append(simulated, compiled), compiled.intents, command);
   }
 }

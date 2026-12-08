@@ -274,7 +274,20 @@ export class BlobStore {
   }
 
   private async putPath(sourcePath: string, expectedDigest?: string): Promise<BlobPutResult> {
-    const path = authorizedPath(sourcePath, this.roots);
+    return this.putAuthorizedPath(sourcePath, this.roots, expectedDigest);
+  }
+
+  /** Internal workspace handoff; not exposed as an RPC path root. */
+  putWorkspaceFile(workspace: string, sourcePath: string): Promise<BlobPutResult> {
+    return this.putAuthorizedPath(sourcePath, [workspace]);
+  }
+
+  private async putAuthorizedPath(
+    sourcePath: string,
+    roots: readonly string[],
+    expectedDigest?: string,
+  ): Promise<BlobPutResult> {
+    const path = authorizedPath(sourcePath, roots);
     let fd: number;
     try {
       fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -283,7 +296,7 @@ export class BlobStore {
     }
     try {
       const actualPath = openedPath(fd);
-      if (!fstatSync(fd).isFile() || !this.roots.some(root => within(root, actualPath))) {
+      if (!fstatSync(fd).isFile() || !roots.some(root => within(root, actualPath))) {
         throw new RpcFault('path_access_denied');
       }
       return await this.publish(

@@ -17,6 +17,7 @@ import {
   validCompiledEnvelope,
 } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
+import { verifyEvalManifest } from './execution/eval-manifest.js';
 import type { PluginRegistry } from './plugins/registry.js';
 import type { BlobStore } from './storage/blob-store.js';
 
@@ -37,7 +38,7 @@ function freeze<T>(value: T): T {
   return value;
 }
 
-function assetRefs(value: unknown): AssetRef[] {
+export function assetRefs(value: unknown): AssetRef[] {
   if (value === null || typeof value !== 'object') {
     return [];
   }
@@ -59,6 +60,7 @@ export class Compiler {
     readonly registry: PluginRegistry,
     private readonly blobs: BlobStore,
     private readonly policy: PolicyProvider = () => ({}),
+    private readonly gitVerifier?: (ref: ArtifactRef) => void,
   ) {}
 
   validateBundle(bundle: WorkflowBundle): void {
@@ -78,6 +80,13 @@ export class Compiler {
             });
           }
           this.validateAssets(node.config);
+          if (node.runner.id === 'shell-evaluator') {
+            try {
+              verifyEvalManifest(this.blobs, String(node.config.evalSpecDigest));
+            } catch (error) {
+              throw new RpcFault('validation_failed', String(error));
+            }
+          }
         } else if (node.kind === 'gate' && node.checklistRef) {
           this.validateAssets(node.checklistRef);
         }
@@ -87,7 +96,11 @@ export class Compiler {
 
   verifyArtifact(ref: ArtifactRef): void {
     if (ref.kind === 'git-ref') {
-      throw new RpcFault('capability_not_supported', 'Git storage requires 2B');
+      if (!this.gitVerifier) {
+        throw new RpcFault('capability_not_supported', 'Git storage unavailable');
+      }
+      this.gitVerifier(ref);
+      return;
     }
     const bytes = this.blobs.read(ref.digest);
     if (ref.evalReport && bytes.toString('utf8') !== canonicalJson(ref.evalReport)) {
@@ -175,6 +188,9 @@ export class Compiler {
         ? {}
         : { frozenToolchainFacts: policy.frozenToolchainFacts }),
     };
+    if (intent.runner.id === 'shell-evaluator') {
+      verifyEvalManifest(this.blobs, String(intent.config.evalSpecDigest));
+    }
     const envelope = this.registry.get(intent.runner).compile(freeze(structuredClone(input)));
     if (
       !validCompiledEnvelope(envelope) ||

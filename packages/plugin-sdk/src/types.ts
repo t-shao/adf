@@ -59,6 +59,8 @@ export interface ManagedProcessSpec {
   readonly timeoutMs?: number;
   readonly stdoutRelativePath?: string;
   readonly stderrRelativePath?: string;
+  /** Trusted verifier must launch candidate commands through ADF_CANDIDATE_RUNNER. */
+  readonly candidateBuildRelative?: string;
 }
 
 export interface ManagedProcessResult {
@@ -83,9 +85,15 @@ export interface ExecutionCapabilities {
   readonly abortSignal: AbortSignal;
   readBlobBytes(digest: string, maxBytes?: number): Promise<Uint8Array>;
   readBlobUtf8(digest: string, maxBytes?: number): Promise<string>;
-  materializeBlobToWorkspace(digest: string, destRelativePath: string): Promise<string>;
+  materializeBlobToWorkspace(
+    digest: string,
+    destRelativePath: string,
+    options?: { readonly readOnly?: boolean },
+  ): Promise<string>;
   putBlobBytes(bytes: Uint8Array): Promise<PublishedBlob>;
   putBlobFromWorkspace(relativePath: string): Promise<PublishedBlob>;
+  materializeGitRef?(ref: ArtifactRef, destRelativePath: string): Promise<string>;
+  publishGitSnapshot?(repoId: string, relativePath: string, port: string): Promise<ArtifactRef>;
   /** 在本次 Attempt 专属的单一受管进程组监督器内运行命令；超时或取消统一触发整组停写证明 */
   runManagedProcess(spec: ManagedProcessSpec): Promise<ManagedProcessResult>;
   /** 稳定分配合法 ArtifactPointer（按 runId+attemptId+role/port 确定性构造 id，version 固定从 1 起） */
@@ -127,6 +135,12 @@ export interface RunnerPlugin {
   /** 只消费已持久化的 start.envelope；禁止自行上报 stopped */
   execute(
     envelope: CompiledEnvelope,
+    capabilities: ExecutionCapabilities,
+  ): Promise<PluginExecuteResult>;
+  /** Recover outputs from an already stopped managed process; must never execute commands. */
+  collectResult?(
+    envelope: CompiledEnvelope,
+    processResult: ManagedProcessResult,
     capabilities: ExecutionCapabilities,
   ): Promise<PluginExecuteResult>;
   /** 可选：只读解释已编译信封，绝不成为第二条编译路径 */

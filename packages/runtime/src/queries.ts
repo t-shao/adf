@@ -39,6 +39,7 @@ export function inspectRun(facts: RunFactsProjection): InspectRunResult {
       bundleDigest: facts.bundle.bundleDigest,
       rootFrameId: facts.rootFrameId,
       activations: facts.activations,
+      writeLocks: facts.writeLocks,
     },
     frames: facts.frames,
     openGates: Object.values(facts.activations).flatMap(activation =>

@@ -2,7 +2,6 @@ import {
   type ActionIntent,
   type AdvanceResult,
   type AttemptReportedSignal,
-  advance,
   applyEvents,
   type RunFactsProjection,
 } from '@adf/kernel';
@@ -59,7 +58,7 @@ function capabilities(
   };
 }
 
-function validateOutputs(
+export function validateOutputs(
   compiler: Compiler,
   facts: RunFactsProjection,
   attemptId: string,
@@ -76,14 +75,19 @@ function validateOutputs(
   }
   for (const [port, spec] of Object.entries(node.outputs)) {
     const ref = Object.hasOwn(result.outputs, port) ? result.outputs[port] : undefined;
-    if (!ref || ref.kind !== spec.kind || ref.schemaRef !== spec.schemaRef) {
+    if (
+      !ref ||
+      ref.kind !== spec.kind ||
+      ref.schemaRef !== spec.schemaRef ||
+      ref.producerAttemptId !== attempt.id
+    ) {
       throw new Error(`Plugin output does not match port ${port}`);
     }
     compiler.verifyArtifact(ref);
   }
 }
 
-async function reportIntent(
+export async function reportIntent(
   compiler: Compiler,
   blobs: BlobStore,
   facts: RunFactsProjection,
@@ -162,25 +166,4 @@ async function reportIntent(
     };
   }
   return undefined;
-}
-
-export async function drain(
-  compiler: Compiler,
-  blobs: BlobStore,
-  snapshot: RunSnapshot,
-  intents: readonly ActionIntent[],
-  publish: (snapshot: RunSnapshot) => void,
-): Promise<RunSnapshot> {
-  const queue = [...intents];
-  for (let index = 0; index < queue.length; index++) {
-    const intent = queue[index]!;
-    const signal = await reportIntent(compiler, blobs, snapshot.facts, intent);
-    if (signal) {
-      const result = advance(snapshot.facts, signal, { now: new Date().toISOString() });
-      snapshot = append(snapshot, result);
-      publish(snapshot);
-      queue.push(...result.intents);
-    }
-  }
-  return snapshot;
 }
