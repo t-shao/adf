@@ -17,6 +17,7 @@ import {
   validCompiledEnvelope,
 } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
+import { probeCodex, TrustedCodexExecutables } from './execution/codex-toolchain.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
 import type { PluginRegistry } from './plugins/registry.js';
 import type { BlobStore } from './storage/blob-store.js';
@@ -56,12 +57,21 @@ export function assetRefs(value: unknown): AssetRef[] {
 }
 
 export class Compiler {
+  readonly trustedCodexExecutables: TrustedCodexExecutables;
+
   constructor(
     readonly registry: PluginRegistry,
     private readonly blobs: BlobStore,
     private readonly policy: PolicyProvider = () => ({}),
     private readonly gitVerifier?: (ref: ArtifactRef) => void,
-  ) {}
+    trustedCodexExecutables?: readonly string[],
+    allowSystemCodex = true,
+  ) {
+    this.trustedCodexExecutables = new TrustedCodexExecutables(
+      trustedCodexExecutables,
+      allowSystemCodex,
+    );
+  }
 
   validateBundle(bundle: WorkflowBundle): void {
     const validation = validateBundle(bundle);
@@ -184,9 +194,19 @@ export class Compiler {
       ...(policy.permissionPolicy === undefined
         ? {}
         : { permissionPolicy: policy.permissionPolicy }),
-      ...(policy.frozenToolchainFacts === undefined
-        ? {}
-        : { frozenToolchainFacts: policy.frozenToolchainFacts }),
+      ...(intent.runner.id === 'codex'
+        ? {
+            frozenToolchainFacts: {
+              ...policy.frozenToolchainFacts,
+              ...probeCodex(
+                this.trustedCodexExecutables.resolve(intent.config.executable),
+                facts.baseline.runMode === 'debug',
+              ),
+            },
+          }
+        : policy.frozenToolchainFacts === undefined
+          ? {}
+          : { frozenToolchainFacts: policy.frozenToolchainFacts }),
     };
     if (intent.runner.id === 'shell-evaluator') {
       verifyEvalManifest(this.blobs, String(intent.config.evalSpecDigest));

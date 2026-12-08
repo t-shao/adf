@@ -1,5 +1,6 @@
 import type { RunnerPlugin } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
+import { codexPlugin } from './codex.js';
 import { routerPlugin } from './router.js';
 import { shellEvaluatorPlugin } from './shell-evaluator.js';
 import { shellExecPlugin } from './shell-exec.js';
@@ -8,7 +9,12 @@ export class PluginRegistry {
   private readonly plugins = new Map<string, RunnerPlugin>();
 
   constructor(
-    plugins: readonly RunnerPlugin[] = [routerPlugin, shellExecPlugin, shellEvaluatorPlugin],
+    plugins: readonly RunnerPlugin[] = [
+      routerPlugin,
+      shellExecPlugin,
+      shellEvaluatorPlugin,
+      codexPlugin,
+    ],
   ) {
     for (const plugin of plugins) {
       const key = this.key(plugin);

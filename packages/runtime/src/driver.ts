@@ -16,6 +16,7 @@ import type { PluginExecuteResult } from '@adf/plugin-sdk';
 import {
   type BlobGetParams,
   type BlobPutParams,
+  type CompareParams,
   DEFAULT_MAX_FRAME_BYTES,
   type ERROR_CODES,
   type EventsParams,
@@ -31,7 +32,9 @@ import {
   type RunParams,
   type SubmitParams,
 } from '@adf/protocol';
+import { compareRuns, readExperiment } from './compare.js';
 import { Compiler, type PolicyProvider } from './compiler.js';
+import { requireCodexDebugCredentials } from './execution/codex-toolchain.js';
 import { ExternalExecution, type ExternalOutcome, type StartIntent } from './execution/external.js';
 import { PluginRegistry } from './plugins/registry.js';
 import { accepted, preview, type RunSnapshot } from './preview.js';
@@ -54,6 +57,8 @@ export interface DriverOptions {
   readonly repositories?: Readonly<Record<string, string>>;
   readonly stopGraceMs?: number;
   readonly debugCredentials?: Readonly<Record<string, string>>;
+  readonly trustedCodexExecutables?: readonly string[];
+  readonly allowSystemCodex?: boolean;
 }
 
 function requiredString(params: Params, key: string): string {
@@ -129,6 +134,7 @@ export class DriverService implements RpcMethodHandler {
   private readonly assets: RuntimeAssets;
   private readonly policy: PolicyProvider | undefined;
   private readonly external: ExternalExecution;
+  private readonly debugCredentials: Readonly<Record<string, string>>;
   private readonly jobs = new Set<Promise<void>>();
   private readonly ownsLock: boolean;
   private tail: Promise<unknown> = Promise.resolve();
@@ -172,14 +178,17 @@ export class DriverService implements RpcMethodHandler {
       ref => {
         this.assets.pin(ref);
       },
+      options.trustedCodexExecutables,
+      options.allowSystemCodex,
     );
     const debugCredentials = Object.fromEntries(
       Object.entries(options.debugCredentials ?? {}).filter(
         ([key]) =>
-          ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'].includes(key) ||
+          ['CODEX_HOME', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'].includes(key) ||
           /^ADF_DEBUG_[A-Z0-9_]+$/.test(key),
       ),
     );
+    this.debugCredentials = debugCredentials;
     this.external = new ExternalExecution(
       this.store,
       this.compiler,
@@ -301,7 +310,7 @@ export class DriverService implements RpcMethodHandler {
         blobStaging: true,
         preview: true,
         durableExecution: true,
-        controlledCompare: false,
+        controlledCompare: true,
         productionFork: false,
       },
     };
@@ -354,8 +363,17 @@ export class DriverService implements RpcMethodHandler {
         );
         return context.fits(result) ? result : spill(this.blobs, result);
       }
-      case 'compare':
-        throw new RpcFault('capability_not_supported');
+      case 'compare': {
+        for (const key of ['experimentSpecDigest', 'baselineRunId', 'proposedRunId']) {
+          requiredString(params, key);
+        }
+        return compareRuns(
+          params as unknown as CompareParams,
+          this.blobs,
+          id => this.getRun(id),
+          id => this.store.experimentDigest(id),
+        );
+      }
       case 'recheck_recovery':
         return this.recheck(params);
       default:
@@ -431,7 +449,7 @@ export class DriverService implements RpcMethodHandler {
     }
     const experiment = optionalString(params, 'experimentSpecDigest');
     if (experiment !== undefined) {
-      this.blobs.read(experiment);
+      readExperiment(this.blobs, experiment);
     }
     let result: AdvanceResult;
     if (method === 'run') {
@@ -511,12 +529,14 @@ export class DriverService implements RpcMethodHandler {
     }
     for (const graph of Object.values(facts.bundle.graphs)) {
       for (const [nodeId, node] of Object.entries(graph.nodes)) {
-        if (
-          node.kind === 'exec' &&
-          node.runner.id !== 'builtin:router' &&
-          this.policy?.(facts, nodeId).permissionPolicy?.trustedExecution !== true
-        ) {
+        if (node.kind !== 'exec' || node.runner.id === 'builtin:router') {
+          continue;
+        }
+        if (this.policy?.(facts, nodeId).permissionPolicy?.trustedExecution !== true) {
           throw new RpcFault('debug_isolation_refused');
+        }
+        if (node.runner.id === 'codex') {
+          requireCodexDebugCredentials(this.debugCredentials);
         }
       }
     }
@@ -581,24 +601,33 @@ export class DriverService implements RpcMethodHandler {
     params: Params,
     command: CommandReceipt,
   ): Promise<RunSnapshot> {
-    if (method === 'submit' || method === 'retry_step') {
-      this.validateDebug(before);
-    }
     const signal = this.signal(method, params);
-    if (
-      signal.kind === 'FlowRequested' &&
-      signal.action === 'submit' &&
-      params.expectedEnvelopeDigest !== undefined
-    ) {
+    if (signal.kind === 'FlowRequested' && signal.action === 'submit') {
       const activation = Object.hasOwn(before.facts.activations, signal.targetActivationId)
         ? before.facts.activations[signal.targetActivationId]
         : undefined;
+      const frame = activation && before.facts.frames[activation.frameInstanceId];
+      const node = frame && before.facts.bundle.graphs[frame.graphDigest]?.nodes[activation.nodeId];
       if (
-        (activation && activation.nodeKind !== 'exec') ||
-        typeof params.expectedEnvelopeDigest !== 'string'
+        node?.kind === 'exec' &&
+        node.runner.id === 'codex' &&
+        (typeof params.expectedEnvelopeDigest !== 'string' || !params.expectedEnvelopeDigest.length)
+      ) {
+        throw new RpcFault(
+          'invalid_params',
+          'Codex submission requires confirmed expectedEnvelopeDigest',
+        );
+      }
+      if (
+        params.expectedEnvelopeDigest !== undefined &&
+        ((activation && activation.nodeKind !== 'exec') ||
+          typeof params.expectedEnvelopeDigest !== 'string')
       ) {
         throw new RpcFault('invalid_params');
       }
+    }
+    if (method === 'submit' || method === 'retry_step') {
+      this.validateDebug(before);
     }
     const result = advance(before.facts, signal, now());
     accepted(result);
@@ -925,7 +954,10 @@ export class DriverService implements RpcMethodHandler {
     let envelope: ReturnType<Compiler['compile']>;
     try {
       envelope = this.compiler.compile(simulated.facts, intent);
-    } catch {
+    } catch (error) {
+      if (error instanceof RpcFault && error.message === 'Untrusted Codex executable') {
+        throw error;
+      }
       throw new RpcFault('stale_conflict', 'Compile inputs changed', {
         kernelCode: 'envelope_digest_mismatch',
       });

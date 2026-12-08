@@ -1,4 +1,5 @@
 import type { KernelEvent } from '@adf/kernel';
+import { readExperiment } from '../compare.js';
 import { assetRefs } from '../compiler.js';
 import { verifyEvalManifest } from '../execution/eval-manifest.js';
 import type { BlobStore } from './blob-store.js';
@@ -67,7 +68,18 @@ export function prepareBlobPins(
     }
   }
   if (experimentDigest !== undefined) {
-    digests.add(experimentDigest);
+    const spec = readExperiment(blobs, experimentDigest);
+    const manifest = verifyEvalManifest(blobs, spec.evalSpecManifestDigest);
+    for (const digest of [
+      experimentDigest,
+      spec.evalGateSpec.evalSpecDigest,
+      spec.evalSpecManifestDigest,
+      manifest.verifierDigest,
+      manifest.testSetDigest,
+      manifest.referenceOutputDigest,
+    ]) {
+      digests.add(digest);
+    }
   }
   return [...digests].map(objectRef => {
     blobs.verify(objectRef);

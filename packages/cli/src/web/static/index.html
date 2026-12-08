@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width">
+    <title>ADF Debug Studio</title>
+    <link rel="stylesheet" href="/style.css">
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>ADF <small>Debug Studio</small></h1>
+      <label>Run <select id="runs"></select></label>
+      <button id="refresh">Refresh</button><span id="status" role="status"></span>
+    </header>
+    <main>
+      <section>
+        <h2>01 · Trajectory / Loop &amp; Incumbent</h2>
+        <div id="trajectory"></div>
+        <h3>Events</h3>
+        <pre id="events"></pre>
+      </section>
+      <section>
+        <h2>02 · Envelope preview / Diff</h2>
+        <label
+          >Mode
+          <select id="mode">
+            <option>recorded</option>
+            <option>activation</option>
+            <option>draft</option>
+          </select></label
+        >
+        <label>Attempt / Activation / Node ID <input id="target"></label>
+        <label>Draft bundle JSON <textarea id="draft"></textarea></label>
+        <button id="preview">Preview</button
+        ><button id="reference">Use as diff reference</button>
+        <div id="diff"></div>
+        <pre id="envelope"></pre>
+      </section>
+      <section>
+        <h2>03 · Checkpoint / Controlled EvalGate</h2>
+        <label>Resumable checkpoint <select id="checkpoint"></select></label>
+        <label>New debug run <input id="newRun"></label
+        ><label>Experiment digest <input id="experiment"></label>
+        <button id="freeze">Freeze experiment JSON</button
+        ><textarea id="spec" placeholder="ControlledExperimentSpec JSON"></textarea>
+        <button id="fork">Create debug fork</button>
+        <label>Baseline run <input id="baseline"></label
+        ><label>Proposed run <input id="proposed"></label>
+        <button id="compare">Compare</button>
+        <pre id="comparison"></pre>
+      </section>
+      <section>
+        <h2>04 · Human Gate / Controls</h2>
+        <div id="controls"></div>
+        <button class="danger" id="cancel">Cancel entire run</button>
+        <pre id="action"></pre>
+      </section>
+    </main>
+  </body>
+</html>

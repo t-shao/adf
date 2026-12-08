@@ -10,6 +10,7 @@ import type { RpcResponse } from '@adf/protocol';
 
 const methodNames: Readonly<Record<string, string>> = {
   run: 'run',
+  compare: 'compare',
   inspect: 'inspect',
   events: 'events',
   preview: 'preview',
@@ -30,7 +31,9 @@ export function parseCli(args: readonly string[]) {
       'data-dir': { type: 'string' },
       repo: { type: 'string', multiple: true },
       'allow-read-root': { type: 'string', multiple: true },
+      'codex-executable': { type: 'string', multiple: true },
       json: { type: 'boolean' },
+      port: { type: 'string' },
       params: { type: 'string' },
       'run-id': { type: 'string' },
       'new-run-id': { type: 'string' },
@@ -60,6 +63,9 @@ export function parseCli(args: readonly string[]) {
       mode: { type: 'string' },
       'target-node-id': { type: 'string' },
       'proposal-id': { type: 'string' },
+      'baseline-run-id': { type: 'string' },
+      'proposed-run-id': { type: 'string' },
+      'eval-gate-spec': { type: 'string' },
       'experiment-spec-digest': { type: 'string' },
       'feedback-ref': { type: 'string' },
       'simulate-submit': { type: 'boolean' },
@@ -75,13 +81,31 @@ export function parseCli(args: readonly string[]) {
   for (const root of values['allow-read-root'] ?? []) {
     driverArgs.push('--allow-read-root', root);
   }
+  for (const executable of values['codex-executable'] ?? []) {
+    driverArgs.push('--codex-executable', executable);
+  }
   const params =
-    command === 'serve-stdio' || values.help ? {} : parametersFor(command, positional, values);
+    ['serve-stdio', 'web'].includes(command ?? '') || values.help
+      ? {}
+      : parametersFor(command, positional, values);
   return {
     command,
     method: command ? methodNames[command] : undefined,
     params,
     driverArgs,
+    webOptions: {
+      dataDir: driverArgs[1]!,
+      port: Number(values.port ?? 0),
+      repositories: Object.fromEntries(
+        (values.repo ?? []).map(pair => {
+          const separator = pair.indexOf('=');
+          if (separator < 1) throw new Error('Invalid repo');
+          return [pair.slice(0, separator), pair.slice(separator + 1)];
+        }),
+      ),
+      allowReadRoots: values['allow-read-root'] ?? [],
+      trustedCodexExecutables: values['codex-executable'] ?? [],
+    },
     json: values.json ?? false,
     help: values.help ?? false,
   };
@@ -117,7 +141,15 @@ function parametersFor(
   for (const [flag, value] of Object.entries(values)) {
     if (
       value === undefined ||
-      ['data-dir', 'repo', 'allow-read-root', 'json', 'params', 'help'].includes(flag)
+      [
+        'data-dir',
+        'repo',
+        'allow-read-root',
+        'codex-executable',
+        'json',
+        'params',
+        'help',
+      ].includes(flag)
     ) {
       continue;
     }
@@ -130,6 +162,7 @@ function parametersFor(
         'repositories',
         'entry-artifacts',
         'feedback-ref',
+        'eval-gate-spec',
       ].includes(flag)
     ) {
       params[key] = parseJson(String(value));
@@ -147,7 +180,7 @@ function parametersFor(
     params.parameters ??= {};
     params.entryArtifacts ??= {};
   }
-  if (command && !['inspect', 'events', 'preview'].includes(command)) {
+  if (command && !['inspect', 'events', 'preview', 'compare'].includes(command)) {
     params.idempotencyKey ??= randomUUID();
     if (!['run', 'fork'].includes(command)) {
       params.actorId ??= 'cli';
@@ -156,7 +189,7 @@ function parametersFor(
   return params;
 }
 
-function driverEntry(): string {
+export function driverEntry(): string {
   return fileURLToPath(new URL('./stdio-entry.js', import.meta.resolve('@adf/runtime')));
 }
 
@@ -167,7 +200,7 @@ function exitOf(child: ReturnType<typeof spawn>): Promise<number> {
   });
 }
 
-class RpcClient {
+export class RpcClient {
   private readonly lines: AsyncIterator<string>;
   private sequence = 0;
 
@@ -242,9 +275,19 @@ export async function executeCli(args: readonly string[]): Promise<number> {
   const options = parseCli(args);
   if (options.help || !options.command) {
     process.stdout.write(
-      'adf <run|inspect|events|preview|fork|submit|retry|gate|abort-iteration|cancel|recheck-recovery|serve-stdio> [--data-dir DIR] [--params JSON_FILE] [--json]\n',
+      'adf <run|inspect|events|preview|compare|fork|submit|retry|gate|abort-iteration|cancel|recheck-recovery|web|serve-stdio> [--data-dir DIR] [--codex-executable PATH] [--params JSON_FILE] [--json]\n',
     );
     return options.help ? 0 : 1;
+  }
+  if (options.command === 'web') {
+    const { startWebServer } = await import('./web/server.js');
+    const web = await startWebServer(options.webOptions);
+    await new Promise<void>(resolve => {
+      process.once('SIGINT', resolve);
+      process.once('SIGTERM', resolve);
+    });
+    await web.close();
+    return 0;
   }
   if (options.command === 'serve-stdio') {
     return exitOf(
@@ -277,3 +320,5 @@ export async function executeCli(args: readonly string[]): Promise<number> {
     await exited;
   }
 }
+
+export { startWebServer } from './web/server.js';

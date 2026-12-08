@@ -62,7 +62,11 @@ function candidateOf(envelope: CompiledEnvelope): ArtifactRef {
   return candidate;
 }
 
-function generatorDigest(candidate: ArtifactRef, capabilities: ExecutionCapabilities): string {
+function generatorDigest(
+  candidate: ArtifactRef,
+  capabilities: ExecutionCapabilities,
+  manifest: VerifiedEvalManifest,
+): string {
   if (candidate.producerAttemptId !== null) {
     const digest = capabilities.lookupAttemptAttribution(
       candidate.producerAttemptId,
@@ -83,7 +87,14 @@ function generatorDigest(candidate: ArtifactRef, capabilities: ExecutionCapabili
       'verified' in provenance &&
       provenance.verified === true &&
       typeof digest === 'string' &&
-      digest.trim()
+      digest.trim() &&
+      (manifest.verifiedBaselines === undefined ||
+        manifest.verifiedBaselines.some(
+          entry =>
+            entry.candidateDigest === candidate.digest &&
+            entry.generatorEnvelopeDigest === digest &&
+            entry.source === provenance.source,
+        ))
     ) {
       return digest;
     }
@@ -183,7 +194,7 @@ async function collect(
     const config = configOf(envelope);
     const manifest = await capabilities.resolveVerifiedEvalManifest(config.evalSpecDigest);
     const candidate = candidateOf(envelope);
-    const generatorEnvelopeDigest = generatorDigest(candidate, capabilities);
+    const generatorEnvelopeDigest = generatorDigest(candidate, capabilities, manifest);
     const measurement = await readMeasurement(manifest, capabilities);
     const diagnostics = measurement.diagnosticsRelativePath
       ? await capabilities.putBlobFromWorkspace(measurement.diagnosticsRelativePath)
@@ -220,6 +231,7 @@ async function execute(
   const config = configOf(envelope);
   const manifest = await capabilities.resolveVerifiedEvalManifest(config.evalSpecDigest);
   const candidate = candidateOf(envelope);
+  generatorDigest(candidate, capabilities, manifest);
   const path = config.inputFiles?.[config.candidatePort] ?? 'build/candidate.cpp';
   const candidatePath =
     candidate.kind === 'git-ref'

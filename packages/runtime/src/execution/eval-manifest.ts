@@ -22,7 +22,20 @@ export function verifyEvalManifest(blobs: BlobStore, digest: string): VerifiedEv
     !Object.values(manifest.toolchain).every(value => typeof value === 'string') ||
     typeof manifest.metric !== 'string' ||
     !['minimize', 'maximize'].includes(manifest.direction) ||
-    typeof manifest.aggregation !== 'string'
+    typeof manifest.aggregation !== 'string' ||
+    (manifest.verifiedBaselines !== undefined &&
+      (!Array.isArray(manifest.verifiedBaselines) ||
+        !manifest.verifiedBaselines.every(
+          entry =>
+            entry &&
+            typeof entry === 'object' &&
+            typeof entry.candidateDigest === 'string' &&
+            /^[0-9a-f]{64}$/.test(entry.candidateDigest) &&
+            typeof entry.generatorEnvelopeDigest === 'string' &&
+            /^[0-9a-f]{64}$/.test(entry.generatorEnvelopeDigest) &&
+            typeof entry.source === 'string' &&
+            entry.source.trim().length > 0,
+        )))
   ) {
     throw new Error('Invalid frozen evaluation manifest');
   }

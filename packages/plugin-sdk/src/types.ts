@@ -156,6 +156,11 @@ export interface VerifiedEvalManifest {
   readonly metric: string;
   readonly direction: 'minimize' | 'maximize';
   readonly aggregation: string;
+  readonly verifiedBaselines?: readonly {
+    readonly candidateDigest: string;
+    readonly generatorEnvelopeDigest: string;
+    readonly source: string;
+  }[];
 }
 
 export interface EnvelopeDiffEntry {

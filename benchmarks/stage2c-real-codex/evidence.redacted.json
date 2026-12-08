@@ -1,0 +1,868 @@
+{
+  "envelope": {
+    "plugin": {
+      "id": "codex",
+      "version": 1
+    },
+    "inputs": [
+      {
+        "consumerPort": "source",
+        "ref": {
+          "id": "kernel.cpp",
+          "version": 1,
+          "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6",
+          "kind": "file",
+          "producerAttemptId": null,
+          "parents": []
+        }
+      }
+    ],
+    "instructions": "Optimize the kernel.cpp source supplied below, keeping the same C ABI and exact numerical equivalence. Return only the complete optimized C++ source as the final message, without Markdown fences. No shell tools or file edits are needed.\n\n#include <cstdint>\n\nextern \"C\" void kernel(const int32_t* matrix, const int32_t* vector,\n                       int64_t* output, int rows, int columns) {\n    int64_t prefix = 0;\n    for (int row = 0; row < rows; ++row) {\n        int64_t dot = 0;\n        for (int column = 0; column < columns; ++column) {\n            const int64_t product =\n                static_cast<int64_t>(matrix[row * columns + column]) * vector[column];\n            dot += product;\n        }\n        prefix += dot;\n        output[row] = prefix;\n    }\n}\n\n\nInput source: kernel.cpp\n\nOutput candidate: final message",
+    "promptRef": {
+      "id": "kernel-source",
+      "version": 1,
+      "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+    },
+    "toolPermissions": {
+      "trustedExecution": true
+    },
+    "lateBoundNotes": [
+      "codexVersion: codex-cli 0.174.0"
+    ],
+    "payload": {
+      "config": {
+        "executable": "[host path]",
+        "sandbox": "workspace-write",
+        "instructions": "Optimize the kernel.cpp source supplied below, keeping the same C ABI and exact numerical equivalence. Return only the complete optimized C++ source as the final message, without Markdown fences. No shell tools or file edits are needed.",
+        "promptRef": {
+          "id": "kernel-source",
+          "version": 1,
+          "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+        },
+        "inputFiles": {
+          "source": "kernel.cpp"
+        },
+        "outputSpecs": {
+          "candidate": {
+            "kind": "file",
+            "fromLastMessage": true
+          }
+        },
+        "successOutcome": "ok",
+        "timeoutMs": 600000
+      },
+      "codexVersion": "codex-cli 0.174.0",
+      "executable": "[host path]",
+      "outputsSpec": {
+        "candidate": {
+          "kind": "file"
+        }
+      }
+    },
+    "envelopeDigest": "3e982429f1880f8910266f11a4a6d47db9593e200eea5d28447dbb825d694f8a"
+  },
+  "envelopeDigest": "3e982429f1880f8910266f11a4a6d47db9593e200eea5d28447dbb825d694f8a",
+  "codexVersion": "codex-cli 0.174.0",
+  "candidate": {
+    "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+    "version": 1,
+    "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a",
+    "kind": "file",
+    "producerAttemptId": "real-codex:attempt:3",
+    "parents": [
+      {
+        "id": "kernel.cpp",
+        "version": 1,
+        "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+      }
+    ],
+    "meta": {
+      "codexVersion": "codex-cli 0.174.0"
+    }
+  },
+  "evaluationReport": {
+    "id": "artifact-851757899844b6f00abab22718bfa6628321d51458afdd7f8724a74d6342c8b0",
+    "version": 1,
+    "digest": "5f67e79352026456d4b85e08e9ce45a0122d210aa0eb94da0f559e02fe5ffb9f",
+    "kind": "eval-report",
+    "producerAttemptId": "real-codex:attempt:8",
+    "parents": [
+      {
+        "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+        "version": 1,
+        "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a"
+      }
+    ],
+    "evalReport": {
+      "candidatePointer": {
+        "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+        "version": 1,
+        "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a"
+      },
+      "generatorEnvelopeDigest": "3e982429f1880f8910266f11a4a6d47db9593e200eea5d28447dbb825d694f8a",
+      "evaluator": {
+        "id": "shell-evaluator",
+        "version": 1,
+        "envelopeDigest": "ffbcc70600a9163f7ed0922f609956966d492c93808336c1da518aa2e2cb079e"
+      },
+      "evalSpecDigest": "d13419bcf8b8803c701b27234c6a16b71c5535c6ef82652a271f233c33d90cdf",
+      "hardGatePassed": true,
+      "metrics": {
+        "equivalence_cases": 16
+      }
+    }
+  },
+  "events": [
+    {
+      "kind": "RunInitialized",
+      "runId": "real-codex",
+      "bundle": {
+        "irVersion": "wf.ir/v1",
+        "entry": "37a2a7f416582792cee733c70662dbc0e4f668a85ab1e66a3ff81a5db8dfe164",
+        "graphs": {
+          "37a2a7f416582792cee733c70662dbc0e4f668a85ab1e66a3ff81a5db8dfe164": {
+            "id": "real-codex",
+            "version": 1,
+            "inputs": {
+              "source": {
+                "kind": "file"
+              }
+            },
+            "entryNodeId": "generate",
+            "nodes": {
+              "generate": {
+                "kind": "exec",
+                "runner": {
+                  "id": "codex",
+                  "version": 1
+                },
+                "activationMode": "explicit",
+                "inputs": {
+                  "source": {
+                    "kind": "file",
+                    "required": true
+                  }
+                },
+                "outputs": {
+                  "candidate": {
+                    "kind": "file"
+                  }
+                },
+                "outcomes": [
+                  "ok"
+                ],
+                "config": {
+                  "executable": "[host path]",
+                  "sandbox": "workspace-write",
+                  "instructions": "Optimize the kernel.cpp source supplied below, keeping the same C ABI and exact numerical equivalence. Return only the complete optimized C++ source as the final message, without Markdown fences. No shell tools or file edits are needed.",
+                  "promptRef": {
+                    "id": "kernel-source",
+                    "version": 1,
+                    "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+                  },
+                  "inputFiles": {
+                    "source": "kernel.cpp"
+                  },
+                  "outputSpecs": {
+                    "candidate": {
+                      "kind": "file",
+                      "fromLastMessage": true
+                    }
+                  },
+                  "successOutcome": "ok",
+                  "timeoutMs": 600000
+                }
+              },
+              "evaluate": {
+                "kind": "exec",
+                "runner": {
+                  "id": "shell-evaluator",
+                  "version": 1
+                },
+                "inputs": {
+                  "candidate": {
+                    "kind": "file",
+                    "required": true
+                  }
+                },
+                "outputs": {
+                  "report": {
+                    "kind": "eval-report"
+                  }
+                },
+                "outcomes": [
+                  "ok"
+                ],
+                "config": {
+                  "candidatePort": "candidate",
+                  "reportOutputPort": "report",
+                  "evalSpecDigest": "d13419bcf8b8803c701b27234c6a16b71c5535c6ef82652a271f233c33d90cdf",
+                  "passOutcome": "ok",
+                  "failOutcome": "ok",
+                  "timeoutMs": 60000
+                }
+              }
+            },
+            "edges": [
+              {
+                "id": "generated",
+                "from": "generate",
+                "outcome": "ok",
+                "to": {
+                  "kind": "node",
+                  "nodeId": "evaluate"
+                }
+              },
+              {
+                "id": "evaluated",
+                "from": "evaluate",
+                "outcome": "ok",
+                "to": {
+                  "kind": "graph_outcome",
+                  "outcome": "done"
+                }
+              }
+            ],
+            "outcomes": {
+              "done": {
+                "outputs": {
+                  "candidate": {
+                    "kind": "file"
+                  },
+                  "report": {
+                    "kind": "eval-report"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "bundleDigest": "e49b4b9a664a74c0316c9a12e22fba98fc36ce0f6923e713d31ad2a5d4ab694a"
+      },
+      "baseline": {
+        "runId": "real-codex",
+        "bundleDigest": "e49b4b9a664a74c0316c9a12e22fba98fc36ce0f6923e713d31ad2a5d4ab694a",
+        "runMode": "debug",
+        "parameters": {},
+        "entryArtifacts": {
+          "source": {
+            "id": "kernel.cpp",
+            "version": 1,
+            "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6",
+            "kind": "file",
+            "producerAttemptId": null,
+            "parents": []
+          }
+        }
+      },
+      "rootFrameId": "real-codex:frame:1",
+      "eventSeq": 1,
+      "occurredAt": "2026-12-08T15:03:01.390Z",
+      "idSeqAfter": 1
+    },
+    {
+      "kind": "FrameEntered",
+      "frame": {
+        "frameInstanceId": "real-codex:frame:1",
+        "parentFrameId": null,
+        "parentActivationId": null,
+        "callSiteId": null,
+        "graphPath": [],
+        "graphDigest": "37a2a7f416582792cee733c70662dbc0e4f668a85ab1e66a3ff81a5db8dfe164",
+        "status": "active",
+        "inputBindings": {
+          "source": {
+            "id": "kernel.cpp",
+            "version": 1,
+            "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6",
+            "kind": "file",
+            "producerAttemptId": null,
+            "parents": []
+          }
+        },
+        "completedNodeOrder": [],
+        "currentActivationId": null
+      },
+      "eventSeq": 2,
+      "occurredAt": "2026-12-08T15:03:01.390Z",
+      "idSeqAfter": 1
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "real-codex:activation:2",
+        "frameInstanceId": "real-codex:frame:1",
+        "nodeId": "generate",
+        "nodeKind": "exec",
+        "status": "awaiting_submit",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 3,
+      "occurredAt": "2026-12-08T15:03:01.390Z",
+      "idSeqAfter": 2
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "real-codex:activation:2",
+      "status": "active",
+      "eventSeq": 4,
+      "occurredAt": "2026-12-08T15:03:01.488Z",
+      "idSeqAfter": 2
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "real-codex:attempt:3",
+        "createdSeq": 5,
+        "runId": "real-codex",
+        "frameInstanceId": "real-codex:frame:1",
+        "activationId": "real-codex:activation:2",
+        "nodeId": "generate",
+        "runner": {
+          "id": "codex",
+          "version": 1
+        },
+        "bindings": [
+          {
+            "consumerPort": "source",
+            "ref": {
+              "id": "kernel.cpp",
+              "version": 1,
+              "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6",
+              "kind": "file",
+              "producerAttemptId": null,
+              "parents": []
+            }
+          }
+        ],
+        "bindingDigest": "c749cb7fadfd48b280dd0540b1229b9acd2bdcb1c8c1a8c2221bee62a1b5d02f",
+        "status": "pending_compile"
+      },
+      "eventSeq": 5,
+      "occurredAt": "2026-12-08T15:03:01.488Z",
+      "idSeqAfter": 4
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "real-codex:activation:2",
+      "status": "active",
+      "currentAttemptId": "real-codex:attempt:3",
+      "eventSeq": 6,
+      "occurredAt": "2026-12-08T15:03:01.488Z",
+      "idSeqAfter": 4
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "real-codex:attempt:3",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "codex",
+          "version": 1
+        },
+        "inputs": [
+          {
+            "consumerPort": "source",
+            "ref": {
+              "id": "kernel.cpp",
+              "version": 1,
+              "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6",
+              "kind": "file",
+              "producerAttemptId": null,
+              "parents": []
+            }
+          }
+        ],
+        "instructions": "Optimize the kernel.cpp source supplied below, keeping the same C ABI and exact numerical equivalence. Return only the complete optimized C++ source as the final message, without Markdown fences. No shell tools or file edits are needed.\n\n#include <cstdint>\n\nextern \"C\" void kernel(const int32_t* matrix, const int32_t* vector,\n                       int64_t* output, int rows, int columns) {\n    int64_t prefix = 0;\n    for (int row = 0; row < rows; ++row) {\n        int64_t dot = 0;\n        for (int column = 0; column < columns; ++column) {\n            const int64_t product =\n                static_cast<int64_t>(matrix[row * columns + column]) * vector[column];\n            dot += product;\n        }\n        prefix += dot;\n        output[row] = prefix;\n    }\n}\n\n\nInput source: kernel.cpp\n\nOutput candidate: final message",
+        "promptRef": {
+          "id": "kernel-source",
+          "version": 1,
+          "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+        },
+        "toolPermissions": {
+          "trustedExecution": true
+        },
+        "lateBoundNotes": [
+          "codexVersion: codex-cli 0.174.0"
+        ],
+        "payload": {
+          "config": {
+            "executable": "[host path]",
+            "sandbox": "workspace-write",
+            "instructions": "Optimize the kernel.cpp source supplied below, keeping the same C ABI and exact numerical equivalence. Return only the complete optimized C++ source as the final message, without Markdown fences. No shell tools or file edits are needed.",
+            "promptRef": {
+              "id": "kernel-source",
+              "version": 1,
+              "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+            },
+            "inputFiles": {
+              "source": "kernel.cpp"
+            },
+            "outputSpecs": {
+              "candidate": {
+                "kind": "file",
+                "fromLastMessage": true
+              }
+            },
+            "successOutcome": "ok",
+            "timeoutMs": 600000
+          },
+          "codexVersion": "codex-cli 0.174.0",
+          "executable": "[host path]",
+          "outputsSpec": {
+            "candidate": {
+              "kind": "file"
+            }
+          }
+        },
+        "envelopeDigest": "3e982429f1880f8910266f11a4a6d47db9593e200eea5d28447dbb825d694f8a"
+      },
+      "eventSeq": 7,
+      "occurredAt": "2026-12-08T15:03:01.510Z",
+      "idSeqAfter": 5
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "real-codex:attempt:3",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {
+        "candidate": {
+          "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+          "version": 1,
+          "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a",
+          "kind": "file",
+          "producerAttemptId": "real-codex:attempt:3",
+          "parents": [
+            {
+              "id": "kernel.cpp",
+              "version": 1,
+              "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+            }
+          ],
+          "meta": {
+            "codexVersion": "codex-cli 0.174.0"
+          }
+        }
+      },
+      "eventSeq": 8,
+      "occurredAt": "2026-12-08T15:03:55.524Z",
+      "idSeqAfter": 5
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "real-codex:activation:2",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "generated",
+      "routedTarget": {
+        "kind": "node",
+        "nodeId": "evaluate"
+      },
+      "producedArtifacts": {
+        "candidate": {
+          "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+          "version": 1,
+          "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a",
+          "kind": "file",
+          "producerAttemptId": "real-codex:attempt:3",
+          "parents": [
+            {
+              "id": "kernel.cpp",
+              "version": 1,
+              "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+            }
+          ],
+          "meta": {
+            "codexVersion": "codex-cli 0.174.0"
+          }
+        }
+      },
+      "eventSeq": 9,
+      "occurredAt": "2026-12-08T15:03:55.524Z",
+      "idSeqAfter": 5
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "real-codex:checkpoint:6",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "real-codex",
+        "sourceEventSeq": 10,
+        "sourceBundleDigest": "e49b4b9a664a74c0316c9a12e22fba98fc36ce0f6923e713d31ad2a5d4ab694a",
+        "frameChain": [
+          {
+            "frameInstanceId": "real-codex:frame:1",
+            "graphPath": [],
+            "graphDigest": "37a2a7f416582792cee733c70662dbc0e4f668a85ab1e66a3ff81a5db8dfe164",
+            "callSiteId": null
+          }
+        ],
+        "targetFrameId": "real-codex:frame:1",
+        "completedNodeId": "generate",
+        "completedActivationId": "real-codex:activation:2",
+        "completedOutcome": "ok",
+        "routedEdgeId": "generated",
+        "nextTarget": {
+          "kind": "node",
+          "nodeId": "evaluate"
+        },
+        "resumable": true,
+        "effectiveArtifactsSummary": {
+          "candidate": {
+            "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+            "version": 1,
+            "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a"
+          },
+          "source": {
+            "id": "kernel.cpp",
+            "version": 1,
+            "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+          }
+        }
+      },
+      "eventSeq": 10,
+      "occurredAt": "2026-12-08T15:03:55.524Z",
+      "idSeqAfter": 6
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "real-codex:activation:7",
+        "frameInstanceId": "real-codex:frame:1",
+        "nodeId": "evaluate",
+        "nodeKind": "exec",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 11,
+      "occurredAt": "2026-12-08T15:03:55.524Z",
+      "idSeqAfter": 7
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "real-codex:attempt:8",
+        "createdSeq": 12,
+        "runId": "real-codex",
+        "frameInstanceId": "real-codex:frame:1",
+        "activationId": "real-codex:activation:7",
+        "nodeId": "evaluate",
+        "runner": {
+          "id": "shell-evaluator",
+          "version": 1
+        },
+        "bindings": [
+          {
+            "consumerPort": "candidate",
+            "ref": {
+              "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+              "version": 1,
+              "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a",
+              "kind": "file",
+              "producerAttemptId": "real-codex:attempt:3",
+              "parents": [
+                {
+                  "id": "kernel.cpp",
+                  "version": 1,
+                  "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+                }
+              ],
+              "meta": {
+                "codexVersion": "codex-cli 0.174.0"
+              }
+            }
+          }
+        ],
+        "bindingDigest": "6306b59039ab9c2c2dc329827c922ff85d00a1263574f7f625686e72e30b82bd",
+        "status": "pending_compile"
+      },
+      "eventSeq": 12,
+      "occurredAt": "2026-12-08T15:03:55.524Z",
+      "idSeqAfter": 9
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "real-codex:activation:7",
+      "status": "active",
+      "currentAttemptId": "real-codex:attempt:8",
+      "eventSeq": 13,
+      "occurredAt": "2026-12-08T15:03:55.524Z",
+      "idSeqAfter": 9
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "real-codex:attempt:8",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "shell-evaluator",
+          "version": 1
+        },
+        "inputs": [
+          {
+            "consumerPort": "candidate",
+            "ref": {
+              "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+              "version": 1,
+              "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a",
+              "kind": "file",
+              "producerAttemptId": "real-codex:attempt:3",
+              "parents": [
+                {
+                  "id": "kernel.cpp",
+                  "version": 1,
+                  "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+                }
+              ],
+              "meta": {
+                "codexVersion": "codex-cli 0.174.0"
+              }
+            }
+          }
+        ],
+        "toolPermissions": {
+          "trustedExecution": true
+        },
+        "payload": {
+          "config": {
+            "candidatePort": "candidate",
+            "reportOutputPort": "report",
+            "evalSpecDigest": "d13419bcf8b8803c701b27234c6a16b71c5535c6ef82652a271f233c33d90cdf",
+            "passOutcome": "ok",
+            "failOutcome": "ok",
+            "timeoutMs": 60000
+          },
+          "outputsSpec": {
+            "report": {
+              "kind": "eval-report"
+            }
+          },
+          "frozenToolchainFacts": {}
+        },
+        "envelopeDigest": "ffbcc70600a9163f7ed0922f609956966d492c93808336c1da518aa2e2cb079e"
+      },
+      "eventSeq": 14,
+      "occurredAt": "2026-12-08T15:03:55.527Z",
+      "idSeqAfter": 10
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "real-codex:attempt:8",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {
+        "report": {
+          "id": "artifact-851757899844b6f00abab22718bfa6628321d51458afdd7f8724a74d6342c8b0",
+          "version": 1,
+          "digest": "5f67e79352026456d4b85e08e9ce45a0122d210aa0eb94da0f559e02fe5ffb9f",
+          "kind": "eval-report",
+          "producerAttemptId": "real-codex:attempt:8",
+          "parents": [
+            {
+              "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+              "version": 1,
+              "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+              "version": 1,
+              "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a"
+            },
+            "generatorEnvelopeDigest": "3e982429f1880f8910266f11a4a6d47db9593e200eea5d28447dbb825d694f8a",
+            "evaluator": {
+              "id": "shell-evaluator",
+              "version": 1,
+              "envelopeDigest": "ffbcc70600a9163f7ed0922f609956966d492c93808336c1da518aa2e2cb079e"
+            },
+            "evalSpecDigest": "d13419bcf8b8803c701b27234c6a16b71c5535c6ef82652a271f233c33d90cdf",
+            "hardGatePassed": true,
+            "metrics": {
+              "equivalence_cases": 16
+            }
+          }
+        }
+      },
+      "eventSeq": 15,
+      "occurredAt": "2026-12-08T15:03:59.293Z",
+      "idSeqAfter": 10
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "real-codex:activation:7",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "evaluated",
+      "routedTarget": {
+        "kind": "graph_outcome",
+        "outcome": "done"
+      },
+      "producedArtifacts": {
+        "report": {
+          "id": "artifact-851757899844b6f00abab22718bfa6628321d51458afdd7f8724a74d6342c8b0",
+          "version": 1,
+          "digest": "5f67e79352026456d4b85e08e9ce45a0122d210aa0eb94da0f559e02fe5ffb9f",
+          "kind": "eval-report",
+          "producerAttemptId": "real-codex:attempt:8",
+          "parents": [
+            {
+              "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+              "version": 1,
+              "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+              "version": 1,
+              "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a"
+            },
+            "generatorEnvelopeDigest": "3e982429f1880f8910266f11a4a6d47db9593e200eea5d28447dbb825d694f8a",
+            "evaluator": {
+              "id": "shell-evaluator",
+              "version": 1,
+              "envelopeDigest": "ffbcc70600a9163f7ed0922f609956966d492c93808336c1da518aa2e2cb079e"
+            },
+            "evalSpecDigest": "d13419bcf8b8803c701b27234c6a16b71c5535c6ef82652a271f233c33d90cdf",
+            "hardGatePassed": true,
+            "metrics": {
+              "equivalence_cases": 16
+            }
+          }
+        }
+      },
+      "eventSeq": 16,
+      "occurredAt": "2026-12-08T15:03:59.293Z",
+      "idSeqAfter": 10
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "real-codex:checkpoint:11",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "real-codex",
+        "sourceEventSeq": 17,
+        "sourceBundleDigest": "e49b4b9a664a74c0316c9a12e22fba98fc36ce0f6923e713d31ad2a5d4ab694a",
+        "frameChain": [
+          {
+            "frameInstanceId": "real-codex:frame:1",
+            "graphPath": [],
+            "graphDigest": "37a2a7f416582792cee733c70662dbc0e4f668a85ab1e66a3ff81a5db8dfe164",
+            "callSiteId": null
+          }
+        ],
+        "targetFrameId": "real-codex:frame:1",
+        "completedNodeId": "evaluate",
+        "completedActivationId": "real-codex:activation:7",
+        "completedOutcome": "ok",
+        "routedEdgeId": "evaluated",
+        "nextTarget": {
+          "kind": "graph_outcome",
+          "outcome": "done"
+        },
+        "resumable": false,
+        "effectiveArtifactsSummary": {
+          "candidate": {
+            "id": "artifact-a22f5736e26242baba015ebdb516c7aa524dee21ea467ce9b40262dbdde63c15",
+            "version": 1,
+            "digest": "c20953b9a524cc67c1e108e942a38eb8fa5736e65f3ec0ff9b3607d97b9aa93a"
+          },
+          "report": {
+            "id": "artifact-851757899844b6f00abab22718bfa6628321d51458afdd7f8724a74d6342c8b0",
+            "version": 1,
+            "digest": "5f67e79352026456d4b85e08e9ce45a0122d210aa0eb94da0f559e02fe5ffb9f"
+          },
+          "source": {
+            "id": "kernel.cpp",
+            "version": 1,
+            "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+          }
+        }
+      },
+      "eventSeq": 17,
+      "occurredAt": "2026-12-08T15:03:59.293Z",
+      "idSeqAfter": 11
+    },
+    {
+      "kind": "FrameClosed",
+      "frameInstanceId": "real-codex:frame:1",
+      "status": "exited",
+      "exitedOutcome": "done",
+      "eventSeq": 18,
+      "occurredAt": "2026-12-08T15:03:59.293Z",
+      "idSeqAfter": 11
+    },
+    {
+      "kind": "RunTerminated",
+      "status": "completed",
+      "completedOutcome": "done",
+      "eventSeq": 19,
+      "occurredAt": "2026-12-08T15:03:59.293Z",
+      "idSeqAfter": 11
+    }
+  ],
+  "run": {
+    "runId": "real-codex",
+    "runMode": "debug",
+    "status": "completed",
+    "headEventSeq": 19
+  },
+  "trajectory": {
+    "runId": "real-codex",
+    "status": "completed",
+    "bundleDigest": "e49b4b9a664a74c0316c9a12e22fba98fc36ce0f6923e713d31ad2a5d4ab694a",
+    "completedOutcome": "done",
+    "totalAttempts": 2,
+    "loops": [],
+    "attempts": [
+      {
+        "attemptId": "real-codex:attempt:3",
+        "frameInstanceId": "real-codex:frame:1",
+        "nodeId": "generate",
+        "runner": {
+          "id": "codex",
+          "version": 1
+        },
+        "status": "succeeded",
+        "envelopeDigest": "3e982429f1880f8910266f11a4a6d47db9593e200eea5d28447dbb825d694f8a",
+        "outcome": "ok"
+      },
+      {
+        "attemptId": "real-codex:attempt:8",
+        "frameInstanceId": "real-codex:frame:1",
+        "nodeId": "evaluate",
+        "runner": {
+          "id": "shell-evaluator",
+          "version": 1
+        },
+        "status": "succeeded",
+        "envelopeDigest": "ffbcc70600a9163f7ed0922f609956966d492c93808336c1da518aa2e2cb079e",
+        "outcome": "ok"
+      }
+    ]
+  },
+  "executionsSummary": [
+    {
+      "attemptId": "real-codex:attempt:3",
+      "executionKind": "process_group",
+      "phase": "succeeded",
+      "stopFence": 0,
+      "envelopeDigest": "3e982429f1880f8910266f11a4a6d47db9593e200eea5d28447dbb825d694f8a",
+      "externalEffectState": "none",
+      "recoveryNote": null
+    },
+    {
+      "attemptId": "real-codex:attempt:8",
+      "executionKind": "process_group",
+      "phase": "succeeded",
+      "stopFence": 0,
+      "envelopeDigest": "ffbcc70600a9163f7ed0922f609956966d492c93808336c1da518aa2e2cb079e",
+      "externalEffectState": "none",
+      "recoveryNote": null
+    }
+  ]
+}

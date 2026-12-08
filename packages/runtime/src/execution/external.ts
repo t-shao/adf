@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +23,7 @@ import { FileLock } from '../storage/owner-lock.js';
 import type { RuntimeAssets } from '../storage/runtime-assets.js';
 import type { ExecutionRow, SqliteStore } from '../storage/sqlite-store.js';
 import { createCapabilities, workspaceFile } from './capabilities.js';
+import { isolatedCodexCommand, requireCodexDebugCredentials } from './codex-toolchain.js';
 import { decideRecovery } from './recovery.js';
 import {
   groupAbsent,
@@ -138,6 +147,7 @@ export class ExternalExecution {
   private candidateEnvironment(
     workspace: Workspace,
     spec: ManagedProcessSpec,
+    debug: boolean,
   ): Record<string, string> {
     if (!spec.candidateBuildRelative) {
       return {};
@@ -147,6 +157,7 @@ export class ExternalExecution {
     const environment = {
       ADF_CANDIDATE_RUNNER: fileURLToPath(new URL('../../dist/candidate-runner', import.meta.url)),
       ADF_CANDIDATE_BUILD_DIR: build,
+      ...(debug ? { ADF_CANDIDATE_STRICT_READ: '1' } : {}),
     };
     // An unavailable sandbox is infrastructure failure, never a candidate compile failure.
     execFileSync(environment.ADF_CANDIDATE_RUNNER, ['/usr/bin/true'], {
@@ -160,6 +171,7 @@ export class ExternalExecution {
     facts: RunFactsProjection,
     workspace: Workspace,
     spec: ManagedProcessSpec,
+    codex: boolean,
   ): SupervisorCommand {
     if (
       spec.extraEnv &&
@@ -167,15 +179,34 @@ export class ExternalExecution {
     ) {
       throw new Error('Environment variable not permitted');
     }
+    const debug = facts.baseline.runMode === 'debug';
+    const { CODEX_HOME, ...credentials } = this.debugCredentials;
+    const codexHome = join(workspace.path, '.adf-codex-home');
+    if (debug && codex) {
+      requireCodexDebugCredentials(this.debugCredentials);
+      mkdirSync(codexHome, { mode: 0o700 });
+      if (CODEX_HOME) {
+        const auth = join(codexHome, 'auth.json');
+        copyFileSync(join(CODEX_HOME, 'auth.json'), auth);
+        chmodSync(auth, 0o600);
+      }
+    }
+    const executable = codex
+      ? this.compiler.trustedCodexExecutables.resolve(spec.executable)
+      : spec.executable;
+    const command =
+      debug && codex
+        ? isolatedCodexCommand(executable, spec.args, workspace.path)
+        : { executable, args: spec.args };
     return {
-      executable: spec.executable,
-      args: spec.args,
+      ...command,
       cwd: spec.cwdRelative ? workspaceFile(workspace.path, spec.cwdRelative) : workspace.path,
       env: {
         ...workspace.env,
-        ...this.candidateEnvironment(workspace, spec),
+        ...this.candidateEnvironment(workspace, spec, debug),
         ...spec.extraEnv,
-        ...(facts.baseline.runMode === 'debug' ? this.debugCredentials : {}),
+        ...(debug ? credentials : {}),
+        ...(debug && codex ? { CODEX_HOME: codexHome } : {}),
       },
       graceMs: this.graceMs,
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
@@ -231,7 +262,12 @@ export class ExternalExecution {
         facts.baseline.runMode,
         intent.envelope.toolPermissions?.trustedExecution === true,
       );
-      const command = this.commandFor(facts, workspace, spec);
+      const command = this.commandFor(
+        facts,
+        workspace,
+        spec,
+        intent.envelope.plugin.id === 'codex',
+      );
       const supervisor =
         this.supervisors.get(this.key(facts, intent)) ??
         (await this.openSession(facts, intent, workspace, signal));
@@ -258,6 +294,12 @@ export class ExternalExecution {
       } finally {
         this.supervisors.delete(key);
       }
+    }
+  }
+
+  private clearCodexCredentials(intent: StartIntent, row: ExecutionRow): void {
+    if (intent.envelope.plugin.id === 'codex' && row.workspace_path) {
+      rmSync(join(row.workspace_path, '.adf-codex-home'), { recursive: true, force: true });
     }
   }
 
@@ -297,6 +339,7 @@ export class ExternalExecution {
         this.store.isolate(facts.runId, intent.attemptId, 'Group stop proof unavailable');
         return undefined;
       }
+      this.clearCodexCredentials(intent, row);
       return { result };
     } catch (error) {
       try {
@@ -313,6 +356,7 @@ export class ExternalExecution {
         this.store.isolate(facts.runId, intent.attemptId, 'Group stop proof unavailable');
         return undefined;
       }
+      this.clearCodexCredentials(intent, row);
       return { result: { status: 'failed', error: String(error) }, unknown: !!marker };
     } finally {
       this.active.delete(key);
@@ -334,13 +378,22 @@ export class ExternalExecution {
     marker = markerOf(row);
     if (marker) {
       this.store.markExternalUnknown(facts.runId, intent.attemptId);
-      return groupStopped(marker);
+      if (!groupStopped(marker)) {
+        return false;
+      }
+      this.clearCodexCredentials(intent, row);
+      return true;
     }
     if (persistedGroupAbsent(row)) {
       this.store.markExternalUnknown(facts.runId, intent.attemptId);
+      this.clearCodexCredentials(intent, row);
       return true;
     }
-    return unreleased(row);
+    const stopped = unreleased(row);
+    if (stopped) {
+      this.clearCodexCredentials(intent, row);
+    }
+    return stopped;
   }
 
   private resetBeforeLaunch(
@@ -488,6 +541,7 @@ export class ExternalExecution {
     if (row.stop_fence || !groupStopped(marker)) {
       return undefined;
     }
+    this.clearCodexCredentials(intent, row);
     return this.recoverStopped(facts, intent, row);
   }
 

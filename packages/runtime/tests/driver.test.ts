@@ -1008,8 +1008,8 @@ describe('2A compilation and mutation boundary', () => {
     });
   });
 
-  it('returns capability errors and enforces mutation keys', async () => {
-    expect(await request('compare', {})).toMatchObject({ error: { code: -32004 } });
+  it('validates compare parameters and enforces mutation keys', async () => {
+    expect(await request('compare', {})).toMatchObject({ error: { code: -32602 } });
     expect(await request('recheck_recovery', { idempotencyKey: 'check' })).toMatchObject({
       error: { code: -32602 },
     });

@@ -260,6 +260,13 @@ export class SqliteStore {
     });
   }
 
+  experimentDigest(runId: string): string | undefined {
+    const row = this.db
+      .prepare('SELECT experiment_spec_digest FROM runs WHERE run_id = ?')
+      .get(runId);
+    return typeof row?.experiment_spec_digest === 'string' ? row.experiment_spec_digest : undefined;
+  }
+
   hasRun(runId: string): boolean {
     return this.db.prepare('SELECT 1 FROM runs WHERE run_id = ?').get(runId) !== undefined;
   }

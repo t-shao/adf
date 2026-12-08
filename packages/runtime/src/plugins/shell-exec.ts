@@ -1,4 +1,4 @@
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, posix } from 'node:path';
 import type { ArtifactPointer, ArtifactRef, CompiledEnvelope, PortSpec } from '@adf/kernel';
 import {
   computeEnvelopeDigest,
@@ -27,14 +27,27 @@ interface ShellConfig {
   readonly nonZeroExitOutcome?: string;
 }
 
+export function normalizeSafeRelative(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value || value.includes('\0')) {
+    return undefined;
+  }
+  const path = value.replace(/\\/g, '/');
+  const normalized = posix.normalize(path).replace(/\/$/, '');
+  if (
+    posix.isAbsolute(path) ||
+    /^[A-Za-z]:/.test(normalized) ||
+    path.split('/').some(part => part === '..' || part.startsWith('.adf-')) ||
+    normalized === '.' ||
+    normalized === '..' ||
+    !normalized
+  ) {
+    return undefined;
+  }
+  return normalized;
+}
+
 export function safeRelative(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    !!value &&
-    !isAbsolute(value) &&
-    !value.split(/[\\/]/).some(part => part === '..' || part.startsWith('.adf-')) &&
-    value !== '.'
-  );
+  return normalizeSafeRelative(value) !== undefined;
 }
 
 export function pointers(envelope: CompiledEnvelope): ArtifactPointer[] {

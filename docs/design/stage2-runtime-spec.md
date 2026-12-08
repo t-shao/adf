@@ -774,3 +774,11 @@ pnpm test         # 全量 Vitest 确定性与回归测试
      - 真实获授权非交互 `codex exec` 消费冻结 `CompiledEnvelope`，在满足 §5.4 隔离边界的工作区产出真实候选，直接交由 2A 的真实验证器评估；
      - 留存脱敏验收记录（含实际 `envelopeDigest`、实测 `codex --version`、候选 `ArtifactRef`、真实验证器 `EvaluationReport` 与完整事件序列；结果如实记录，不要求必须提分，但必须证明真实产物贯通验证与归因链）；
      - 常规 CI (`pnpm test`) 保持 100% 离线确定性夹具，真实 Codex 验收通过独立显式脚本触发。
+
+#### 切片 2C 复审补充约束
+
+- `codex@1` 仅允许 `activationMode: 'explicit'`，其 `submit` 必须携带非空且匹配重新编译结果的 `expectedEnvelopeDigest`。缺少确认摘要返回 `-32602 / invalid_params`。默认执行超时为 300000 ms。
+- Codex 可执行文件属于宿主可信配置：`DriverOptions.trustedCodexExecutables`（CLI 可重复 `--codex-executable <path>`）与默认从宿主 PATH 发现的单个真实路径共同构成白名单；宿主可通过 `allowSystemCodex: false` 禁用 PATH 发现。编译、预览版本探测和执行均检查真实路径，未经授权返回 `-32022 / validation_failed`，不得派生 Codex 进程。
+- Codex 输入、输出及保留的最终消息文件以规范化相对路径核验冲突；输出目标在执行前不得存在，最终消息必须非空，缺失声明输出不得报告成功。
+- 受控对照检查目标 Loop 内每个已编译 Attempt 的权限摘要（包括生成器及路由器）；评测器还须匹配冻结清单。无 compiledContext 的编译失败或已取消 Attempt 不纳入权限核验。外部基线不能仅凭自报 provenance 判定可比：冻结 CAS 评测清单的可选 `verifiedBaselines` 必须包含匹配的 `candidateDigest`、`generatorEnvelopeDigest`（均为 SHA-256）和非空 `source`。2B 独立评测兼容未登记清单；有登记清单时必须匹配。
+- Web 响应按宿主根目录脱敏并保留相对后缀，未知敏感绝对路径使用稳定摘要区分；Fork 轨迹从恢复的 Loop 候选计数和 incumbent 索引重放，仅标记实际成为 incumbent 的新候选。

@@ -11,6 +11,7 @@ async function main(): Promise<void> {
       'data-dir': { type: 'string' },
       repo: { type: 'string', multiple: true },
       'allow-read-root': { type: 'string', multiple: true },
+      'codex-executable': { type: 'string', multiple: true },
     },
   });
   if (!values['data-dir']) {
@@ -42,6 +43,7 @@ async function main(): Promise<void> {
       dataDir,
       owner,
       allowReadRoots: values['allow-read-root'] ?? [],
+      trustedCodexExecutables: values['codex-executable'] ?? [],
       repositories: Object.fromEntries(
         (values.repo ?? []).map(pair => {
           const split = pair.indexOf('=');

@@ -23,6 +23,11 @@ int fail(const char* message) {
     return 125;
 }
 
+bool strict_read_isolation() {
+    const char* configured = std::getenv("ADF_CANDIDATE_STRICT_READ");
+    return configured != nullptr && std::strcmp(configured, "1") == 0;
+}
+
 constexpr const char* safe_path = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin";
 
 bool executable_file(const std::string& path) {
@@ -53,7 +58,7 @@ std::string resolve_executable(const std::string& name) {
 
 std::vector<std::string> candidate_environment(const std::string& build) {
     const std::string temporary = build + "/.tmp";
-    return {
+    std::vector<std::string> environment = {
         std::string("PATH=") + safe_path,
         "HOME=" + temporary,
         "TMPDIR=" + temporary,
@@ -61,6 +66,18 @@ std::vector<std::string> candidate_environment(const std::string& build) {
         "LANG=C",
         "LC_ALL=C",
     };
+#ifdef __APPLE__
+    if (strict_read_isolation()) {
+        for (const char* developer : {"/Applications/Xcode.app/Contents/Developer",
+                                      "/Library/Developer/CommandLineTools"}) {
+            if (access(developer, X_OK) == 0) {
+                environment.push_back(std::string("DEVELOPER_DIR=") + developer);
+                break;
+            }
+        }
+    }
+#endif
+    return environment;
 }
 
 #ifdef __APPLE__
@@ -76,9 +93,23 @@ std::string quote_profile_path(const std::string& path) {
 }
 
 int execute_isolated(const std::string& build, int argc, char** argv, char** environment) {
-    const std::string profile = "(version 1)(allow default)(deny file-write*)"
+    std::string profile = "(version 1)(allow default)(deny file-write*)"
         "(allow file-write* (subpath \"" + quote_profile_path(build) +
         "\") (literal \"/dev/null\"))";
+    if (strict_read_isolation()) {
+        // A freshly generated Debug candidate must not read the host user's files.
+        profile += "(deny file-read*)(deny network*)"
+            "(allow file-read-metadata)(allow file-read* (literal \"/\")"
+            " (subpath \"/System/Library\") (subpath \"/System/Cryptexes/OS\")"
+            " (subpath \"/System/Volumes/Preboot/Cryptexes/OS\")"
+            " (subpath \"/Library/Apple\") (subpath \"/Library/Developer/CommandLineTools\")"
+            " (literal \"/Library/Preferences/com.apple.dt.Xcode.plist\")"
+            " (subpath \"/Applications/Xcode.app/Contents\")"
+            " (literal \"/private/var/db/xcode_select_link\") (subpath \"/private/var/select\")"
+            " (subpath \"/private/etc\") (subpath \"/private/var/db/timezone\")"
+            " (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\")"
+            " (subpath \"/dev\") (subpath \"" + quote_profile_path(build) + "\"))";
+    }
     std::vector<char*> arguments = {
         const_cast<char*>("/usr/bin/sandbox-exec"),
         const_cast<char*>("-p"),
@@ -111,6 +142,20 @@ int execute_isolated(const std::string& build, int argc, char** argv, char** env
     return code == 71 || code == 126 || code == 127 ? 125 : code;
 }
 #elif defined(ADF_HAS_LANDLOCK) && defined(SYS_landlock_create_ruleset) && defined(LANDLOCK_ACCESS_FS_TRUNCATE)
+bool add_landlock_path(int ruleset_fd, const char* path, uint64_t rights) {
+    const int path_fd = open(path, O_PATH | O_CLOEXEC);
+    if (path_fd < 0) {
+        return errno == ENOENT;
+    }
+    landlock_path_beneath_attr rule = {};
+    rule.allowed_access = rights;
+    rule.parent_fd = path_fd;
+    const int added = syscall(SYS_landlock_add_rule, ruleset_fd,
+                              LANDLOCK_RULE_PATH_BENEATH, &rule, 0);
+    close(path_fd);
+    return added == 0;
+}
+
 int execute_isolated(const std::string& build, int argc, char** argv, char** environment) {
     (void)argc;
     const int abi = syscall(SYS_landlock_create_ruleset, nullptr, 0,
@@ -124,24 +169,22 @@ int execute_isolated(const std::string& build, int argc, char** argv, char** env
         LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO |
         LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM |
         LANDLOCK_ACCESS_FS_REFER | LANDLOCK_ACCESS_FS_TRUNCATE;
+    const uint64_t reads = strict_read_isolation()
+        ? LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_EXECUTE
+        : 0;
     landlock_ruleset_attr ruleset = {};
-    ruleset.handled_access_fs = writes;
+    ruleset.handled_access_fs = writes | reads;
     const int ruleset_fd = syscall(SYS_landlock_create_ruleset, &ruleset, sizeof(ruleset), 0);
     if (ruleset_fd < 0) {
         return fail("Cannot create Landlock ruleset");
     }
-    const int build_fd = open(build.c_str(), O_PATH | O_CLOEXEC);
-    if (build_fd < 0) {
-        close(ruleset_fd);
-        return fail("Cannot open build directory");
+    bool added = add_landlock_path(ruleset_fd, build.c_str(), writes | reads);
+    if (reads != 0) {
+        for (const char* root : {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev"}) {
+            added = added && add_landlock_path(ruleset_fd, root, reads);
+        }
     }
-    landlock_path_beneath_attr rule = {};
-    rule.allowed_access = writes;
-    rule.parent_fd = build_fd;
-    const int added = syscall(SYS_landlock_add_rule, ruleset_fd,
-                              LANDLOCK_RULE_PATH_BENEATH, &rule, 0);
-    close(build_fd);
-    if (added != 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+    if (!added || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
         syscall(SYS_landlock_restrict_self, ruleset_fd, 0) != 0) {
         close(ruleset_fd);
         return fail("Cannot apply Landlock ruleset");

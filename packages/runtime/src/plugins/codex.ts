@@ -1,0 +1,254 @@
+import { lstatSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import type { ArtifactRef, AssetRef, CompiledEnvelope } from '@adf/kernel';
+import {
+  computeEnvelopeDigest,
+  type ExecutionCapabilities,
+  type ManagedProcessResult,
+  type PluginCompileInput,
+  type PluginExecuteResult,
+  type RunnerPlugin,
+} from '@adf/plugin-sdk';
+import { normalizeSafeRelative, pointers } from './shell-exec.js';
+
+export const DEFAULT_CODEX_TIMEOUT_MS = 300_000;
+const lastMessage = 'codex-last-message.txt';
+
+interface CodexOutput {
+  readonly kind: 'file' | 'text' | 'json';
+  readonly relativePath?: string;
+  readonly fromLastMessage?: boolean;
+  readonly schemaRef?: string;
+}
+
+interface CodexConfig {
+  readonly executable?: string;
+  readonly sandbox?: 'read-only' | 'workspace-write';
+  readonly model?: string;
+  readonly promptRef?: AssetRef;
+  readonly instructions?: string;
+  readonly skills?: CompiledEnvelope['skills'];
+  readonly memories?: readonly AssetRef[];
+  readonly inputFiles?: Readonly<Record<string, string>>;
+  readonly outputSpecs: Readonly<Record<string, CodexOutput>>;
+  readonly successOutcome: string;
+  readonly timeoutMs?: number;
+}
+
+function assetValid(value: AssetRef): boolean {
+  return Boolean(
+    value &&
+      typeof value.id === 'string' &&
+      Number.isSafeInteger(value.version) &&
+      typeof value.digest === 'string' &&
+      /^[0-9a-f]{64}$/.test(value.digest),
+  );
+}
+
+function validConfig(
+  config: CodexConfig,
+  node: Parameters<RunnerPlugin['validateConfig']>[1]['node'],
+): boolean {
+  if (
+    node.activationMode !== 'explicit' ||
+    (config.executable !== undefined &&
+      (typeof config.executable !== 'string' ||
+        !(config.executable === 'codex' || isAbsolute(config.executable)))) ||
+    (config.sandbox !== undefined && !['read-only', 'workspace-write'].includes(config.sandbox)) ||
+    (config.model !== undefined &&
+      (typeof config.model !== 'string' || !config.model || config.model.startsWith('-'))) ||
+    (config.instructions !== undefined && typeof config.instructions !== 'string') ||
+    (config.promptRef !== undefined && !assetValid(config.promptRef)) ||
+    (config.skills !== undefined &&
+      (!Array.isArray(config.skills) ||
+        !config.skills.every(
+          skill => assetValid(skill) && ['required', 'optional'].includes(skill.mode),
+        ))) ||
+    (config.memories !== undefined &&
+      (!Array.isArray(config.memories) || !config.memories.every(assetValid))) ||
+    (config.timeoutMs !== undefined &&
+      (!Number.isSafeInteger(config.timeoutMs) || config.timeoutMs <= 0)) ||
+    !node.outcomes.includes(config.successOutcome) ||
+    !config.outputSpecs ||
+    Object.keys(config.outputSpecs).length !== Object.keys(node.outputs).length
+  ) {
+    return false;
+  }
+  return (
+    Object.entries(config.outputSpecs).every(
+      ([port, spec]) =>
+        spec &&
+        ['file', 'text', 'json'].includes(spec.kind) &&
+        spec.kind === node.outputs[port]?.kind &&
+        spec.schemaRef === node.outputs[port]?.schemaRef &&
+        (spec.fromLastMessage === undefined || typeof spec.fromLastMessage === 'boolean') &&
+        (spec.fromLastMessage === true
+          ? spec.relativePath === undefined
+          : normalizeSafeRelative(spec.relativePath) !== undefined &&
+            normalizeSafeRelative(spec.relativePath) !== lastMessage),
+    ) &&
+    Object.entries(config.inputFiles ?? {}).every(
+      ([port, path]) =>
+        Object.hasOwn(node.inputs, port) &&
+        normalizeSafeRelative(path) !== undefined &&
+        normalizeSafeRelative(path) !== lastMessage &&
+        !Object.values(config.outputSpecs).some(
+          spec => normalizeSafeRelative(spec.relativePath) === normalizeSafeRelative(path),
+        ),
+    )
+  );
+}
+
+function body(input: PluginCompileInput, ref: AssetRef): string {
+  const resolved = input.resolvedAssets[`${ref.id}@${ref.version}@${ref.digest}`];
+  if (!resolved) {
+    throw new Error('Unresolved Codex asset');
+  }
+  return resolved.content;
+}
+
+function compile(input: PluginCompileInput): CompiledEnvelope {
+  const config = input.config as unknown as CodexConfig;
+  const codexVersion = input.frozenToolchainFacts?.codexVersion;
+  if (!codexVersion) {
+    throw new Error('Codex version not frozen by Runtime');
+  }
+  const sections = [
+    config.instructions ?? '',
+    ...(config.promptRef ? [body(input, config.promptRef)] : []),
+    ...(config.skills ?? []).map(ref => body(input, ref)),
+    ...(config.memories ?? []).map(ref => body(input, ref)),
+    ...Object.entries(config.inputFiles ?? {})
+      .filter(([port]) => input.bindings.some(binding => binding.consumerPort === port))
+      .map(([port, path]) => `Input ${port}: ${normalizeSafeRelative(path)}`),
+    ...Object.entries(config.outputSpecs).map(
+      ([port, spec]) =>
+        `Output ${port}: ${spec.fromLastMessage ? 'final message' : normalizeSafeRelative(spec.relativePath)}`,
+    ),
+  ];
+  const envelope = {
+    plugin: input.runner,
+    inputs: input.bindings,
+    instructions: sections.filter(Boolean).join('\n\n'),
+    ...(config.promptRef ? { promptRef: config.promptRef } : {}),
+    ...(config.skills ? { skills: config.skills } : {}),
+    ...(config.memories ? { memories: config.memories } : {}),
+    ...(input.logicalWorkspaceSpec ? { workspaceSpec: input.logicalWorkspaceSpec } : {}),
+    ...(input.permissionPolicy ? { toolPermissions: input.permissionPolicy } : {}),
+    lateBoundNotes: [`codexVersion: ${codexVersion}`],
+    payload: {
+      config,
+      codexVersion,
+      executable: input.frozenToolchainFacts?.codexExecutable ?? 'codex',
+      outputsSpec: input.outputsSpec,
+    },
+  };
+  return { ...envelope, envelopeDigest: computeEnvelopeDigest(envelope) };
+}
+
+function configOf(envelope: CompiledEnvelope): CodexConfig {
+  return envelope.payload.config as unknown as CodexConfig;
+}
+
+async function collect(
+  envelope: CompiledEnvelope,
+  result: ManagedProcessResult,
+  capabilities: ExecutionCapabilities,
+): Promise<PluginExecuteResult> {
+  if (result.exitCode !== 0 || result.signal || result.timedOut) {
+    return { status: 'failed', error: 'codex_process_failed' };
+  }
+  try {
+    const config = configOf(envelope);
+    const outputs: Record<string, ArtifactRef> = {};
+    for (const [port, spec] of Object.entries(config.outputSpecs)) {
+      const blob = await capabilities.putBlobFromWorkspace(
+        spec.fromLastMessage ? lastMessage : normalizeSafeRelative(spec.relativePath)!,
+      );
+      if (spec.fromLastMessage && blob.byteLength === 0) {
+        throw new Error('Empty Codex final message');
+      }
+      if (spec.kind !== 'file') {
+        const text = await capabilities.readBlobUtf8(blob.digest);
+        if (spec.kind === 'json') {
+          JSON.parse(text);
+        }
+      }
+      outputs[port] = {
+        ...capabilities.allocateArtifactPointer(port, blob.digest),
+        kind: spec.kind,
+        producerAttemptId: capabilities.attemptId,
+        parents: pointers(envelope),
+        ...(spec.schemaRef ? { schemaRef: spec.schemaRef } : {}),
+        meta: { codexVersion: String(envelope.payload.codexVersion) },
+      };
+    }
+    return { status: 'succeeded', outcome: config.successOutcome, outputs };
+  } catch (error) {
+    return { status: 'failed', error: String(error) };
+  }
+}
+
+async function execute(
+  envelope: CompiledEnvelope,
+  capabilities: ExecutionCapabilities,
+): Promise<PluginExecuteResult> {
+  const config = configOf(envelope);
+  for (const [port, path] of Object.entries(config.inputFiles ?? {})) {
+    const binding = envelope.inputs.find(binding => binding.consumerPort === port);
+    if (!binding) {
+      continue;
+    }
+    if (binding.ref.kind === 'git-ref') {
+      throw new Error('Codex requires a readable blob input');
+    }
+    await capabilities.materializeBlobToWorkspace(
+      binding.ref.digest,
+      normalizeSafeRelative(path)!,
+      { readOnly: true },
+    );
+  }
+  for (const path of [
+    lastMessage,
+    ...Object.values(config.outputSpecs)
+      .filter(spec => !spec.fromLastMessage)
+      .map(spec => normalizeSafeRelative(spec.relativePath)!),
+  ]) {
+    if (lstatSync(join(capabilities.workspaceDir, path), { throwIfNoEntry: false })) {
+      return { status: 'failed', error: 'codex_output_already_exists' };
+    }
+  }
+  const result = await capabilities.runManagedProcess({
+    executable: String(envelope.payload.executable),
+    args: [
+      'exec',
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--ignore-user-config',
+      '--ignore-rules',
+      '-s',
+      config.sandbox ?? 'workspace-write',
+      '-C',
+      capabilities.workspaceDir,
+      '-o',
+      join(capabilities.workspaceDir, lastMessage),
+      ...(config.model ? ['-m', config.model] : []),
+      '--',
+      envelope.instructions ?? '',
+    ],
+    timeoutMs: config.timeoutMs ?? DEFAULT_CODEX_TIMEOUT_MS,
+  });
+  return collect(envelope, result, capabilities);
+}
+
+export const codexPlugin: RunnerPlugin = {
+  id: 'codex',
+  version: 1,
+  validateConfig: (config, { node }) =>
+    validConfig(config as unknown as CodexConfig, node)
+      ? []
+      : [{ code: 'invalid_codex_config', message: 'Invalid Codex configuration' }],
+  compile,
+  execute,
+  collectResult: collect,
+};
