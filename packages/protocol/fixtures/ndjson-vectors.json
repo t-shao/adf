@@ -1,0 +1,120 @@
+{
+  "protocolVersion": "adf.rpc/v1",
+  "vectors": [
+    {
+      "name": "not_initialized",
+      "request": { "jsonrpc": "2.0", "id": 1, "method": "inspect", "params": {} },
+      "errorCode": -32001
+    },
+    {
+      "name": "incompatible_version",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "adf.rpc/v2",
+          "irVersions": ["wf.ir/v1"],
+          "clientInfo": { "name": "vector", "version": "1", "language": "python" }
+        }
+      },
+      "errorCode": -32002
+    },
+    {
+      "name": "initialize",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "adf.rpc/v1",
+          "irVersions": ["wf.ir/v1"],
+          "clientInfo": { "name": "vector", "version": "1", "language": "python" },
+          "maxFrameBytes": 1024
+        }
+      },
+      "resultFields": [
+        "protocolVersion",
+        "irVersion",
+        "driverVersion",
+        "dataDir",
+        "maxFrameBytes",
+        "capabilities"
+      ]
+    },
+    {
+      "name": "blob_staging",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "blob.put",
+        "params": { "sourcePath": "/data/staging/input.ll" }
+      },
+      "result": {
+        "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "byteLength": 3
+      }
+    },
+    {
+      "name": "idempotency_conflict",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "submit",
+        "params": {
+          "idempotencyKey": "existing-key",
+          "runId": "run",
+          "actorId": "host",
+          "targetActivationId": "different"
+        }
+      },
+      "errorCode": -32010
+    },
+    {
+      "name": "event_cursor_spill",
+      "spillPayload": {
+        "prefix": "{\"baseline\":{\"bundleDigest\":\"12647abf4437c4138e3a42869c9dffd69ea618f540a588003706064b29ce0ace\",\"entryArtifacts\":{},\"parameters\":{\"sample\":\"",
+        "repeatByte": "x",
+        "repeatCount": 5000,
+        "suffix": "\"},\"runId\":\"run\",\"runMode\":\"production\"},\"bundle\":{\"bundleDigest\":\"12647abf4437c4138e3a42869c9dffd69ea618f540a588003706064b29ce0ace\",\"entry\":\"3f25d31068b1fba7c8d8beca7d0517be403144b08784eaf5bd7b478685f28e8a\",\"graphs\":{\"3f25d31068b1fba7c8d8beca7d0517be403144b08784eaf5bd7b478685f28e8a\":{\"edges\":[{\"from\":\"gate\",\"id\":\"pass\",\"outcome\":\"pass\",\"to\":{\"kind\":\"graph_outcome\",\"outcome\":\"done\"}},{\"from\":\"gate\",\"id\":\"reject\",\"outcome\":\"reject\",\"to\":{\"kind\":\"graph_outcome\",\"outcome\":\"done\"}}],\"entryNodeId\":\"gate\",\"id\":\"vector\",\"inputs\":{},\"nodes\":{\"gate\":{\"activationMode\":\"explicit\",\"inputs\":{},\"kind\":\"gate\",\"outcomes\":[\"pass\",\"reject\"]}},\"outcomes\":{\"done\":{\"outputs\":{}}},\"version\":1}},\"irVersion\":\"wf.ir/v1\"},\"eventSeq\":1,\"idSeqAfter\":1,\"kind\":\"RunInitialized\",\"occurredAt\":\"1970-01-01T00:00:00.000Z\",\"rootFrameId\":\"run:frame:1\",\"runId\":\"run\"}"
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "events",
+        "params": { "runId": "run", "afterEventSeq": 0, "maxBytes": 1024 }
+      },
+      "result": {
+        "events": [
+          {
+            "oversized": true,
+            "eventSeq": 1,
+            "kind": "RunInitialized",
+            "blobDigest": "3ddb3ab8d6381d0600f132db84e861db87c3943ec2467bd9a4437accd2205a36",
+            "byteLength": 5979
+          }
+        ],
+        "nextCursor": 1,
+        "headEventSeq": 4,
+        "hasMore": true
+      }
+    },
+    {
+      "name": "notification_mutation",
+      "request": {
+        "jsonrpc": "2.0",
+        "method": "cancel",
+        "params": { "runId": "run", "idempotencyKey": "cancel", "actorId": "host" }
+      },
+      "errorCode": -32600
+    },
+    {
+      "name": "oversized_frame",
+      "repeatByte": "x",
+      "repeatCount": 1024,
+      "terminator": "\n",
+      "errorCode": -32600,
+      "dataCode": "frame_too_large"
+    }
+  ]
+}

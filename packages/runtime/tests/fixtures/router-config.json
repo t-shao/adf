@@ -1,0 +1,8 @@
+{
+  "source": { "kind": "parameter", "path": ["route", "score"] },
+  "rules": [
+    { "op": "gte", "value": 10, "outcome": "pass" },
+    { "op": "lt", "value": 0, "outcome": "reject" }
+  ],
+  "defaultOutcome": "reject"
+}

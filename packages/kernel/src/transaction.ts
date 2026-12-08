@@ -150,6 +150,10 @@ export function graphInputProblem(graph: GraphDef, inputs: Artifacts): BindingPr
   }
   return undefined;
 }
+export function projectWaitingReasons(facts: RunFactsProjection): readonly WaitingReason[] {
+  return waiting(facts);
+}
+
 export function waiting(facts: RunFactsProjection): WaitingReason[] {
   const result: WaitingReason[] = [];
   for (const activation of Object.values(facts.activations)) {

@@ -130,10 +130,20 @@ export function initFork(input: InitForkInput, meta: AdvanceMeta): ForkResult {
     return forkReject([{ code: 'invalid_source_events', message: 'Invalid fork input' }]);
   }
   let draftBundle: InitForkInput['draftBundle'];
+  let requestedRunMode: unknown;
   try {
     draftBundle = input.draftBundle;
   } catch {
     return rejectForkCode('invalid_source_events');
+  }
+  try {
+    requestedRunMode = input.runMode;
+  } catch {
+    return rejectForkCode('invalid_fork_run_mode', 'Cannot read fork run mode');
+  }
+  const targetRunMode = requestedRunMode === undefined ? 'debug' : requestedRunMode;
+  if (targetRunMode !== 'debug' && targetRunMode !== 'production') {
+    return rejectForkCode('invalid_fork_run_mode', 'Fork run mode must be debug or production');
   }
   const validation = validateBundle(draftBundle);
   if (!validation.valid) {
@@ -163,6 +173,9 @@ export function initFork(input: InitForkInput, meta: AdvanceMeta): ForkResult {
     return sourceResult.result;
   }
   const { source, checkpoint } = sourceResult;
+  if (source.baseline.runMode === 'debug' && targetRunMode === 'production') {
+    return rejectForkCode('fork_mode_escalation', 'Cannot fork a debug run into production');
+  }
   const sourceOrigin = source.baseline.forkOrigin;
   const ancestors = [
     ...new Set([
@@ -202,6 +215,7 @@ export function initFork(input: InitForkInput, meta: AdvanceMeta): ForkResult {
   );
   const baseline: RunBaselineSnapshot = {
     ...source.baseline,
+    runMode: targetRunMode,
     runId: input.newRunId,
     bundleDigest: input.draftBundle.bundleDigest,
     forkOrigin: {

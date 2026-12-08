@@ -1,0 +1,22 @@
+{
+  "name": "@adf/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node native/build.mjs",
+    "typecheck": "tsc -p tsconfig.tests.json",
+    "test": "node native/build.mjs && vitest run"
+  },
+  "dependencies": {
+    "@adf/kernel": "workspace:*",
+    "@adf/plugin-sdk": "workspace:*",
+    "@adf/protocol": "workspace:*"
+  }
+}

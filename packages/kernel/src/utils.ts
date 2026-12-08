@@ -1,4 +1,4 @@
-import { computeCanonicalDigest, isPlainObject } from './digest.js';
+import { computeCanonicalDigest, isPlainObject, normalizeJsonValue } from './digest.js';
 import type {
   ArtifactPointer,
   ArtifactRef,
@@ -100,7 +100,28 @@ export function validAssetRef(value: unknown): value is AssetRef {
   );
 }
 
+function validDenseArray(value: unknown, validate: (item: unknown) => boolean): boolean {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index++) {
+    if (!Object.hasOwn(value, index) || !validate(value[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function validCompiledEnvelope(value: unknown): value is CompiledEnvelope {
+  try {
+    const normalized = normalizeJsonValue(value);
+    return validEnvelopeShape(normalized);
+  } catch {
+    return false;
+  }
+}
+
+function validEnvelopeShape(value: unknown): boolean {
   if (
     !isPlainObject(value) ||
     !isPlainObject(value.plugin) ||
@@ -120,26 +141,22 @@ export function validCompiledEnvelope(value: unknown): value is CompiledEnvelope
   }
   if (
     value.skills !== undefined &&
-    (!Array.isArray(value.skills) ||
-      !value.skills.every(
-        skill =>
-          validAssetRef(skill) &&
-          'mode' in skill &&
-          (skill.mode === 'required' || skill.mode === 'optional'),
-      ))
+    !validDenseArray(
+      value.skills,
+      skill =>
+        validAssetRef(skill) &&
+        'mode' in skill &&
+        (skill.mode === 'required' || skill.mode === 'optional'),
+    )
   ) {
     return false;
   }
-  if (
-    value.memories !== undefined &&
-    (!Array.isArray(value.memories) || !value.memories.every(validAssetRef))
-  ) {
+  if (value.memories !== undefined && !validDenseArray(value.memories, validAssetRef)) {
     return false;
   }
   if (
     value.lateBoundNotes !== undefined &&
-    (!Array.isArray(value.lateBoundNotes) ||
-      !value.lateBoundNotes.every(note => typeof note === 'string'))
+    !validDenseArray(value.lateBoundNotes, note => typeof note === 'string')
   ) {
     return false;
   }
@@ -150,14 +167,12 @@ export function validCompiledEnvelope(value: unknown): value is CompiledEnvelope
     return false;
   }
 
-  return (
-    Array.isArray(value.inputs) &&
-    value.inputs.every(
-      binding =>
-        isPlainObject(binding) &&
-        nonempty(binding.consumerPort) &&
-        validArtifact(binding.ref as ArtifactRef),
-    )
+  return validDenseArray(
+    value.inputs,
+    binding =>
+      isPlainObject(binding) &&
+      nonempty(binding.consumerPort) &&
+      validArtifact(binding.ref as ArtifactRef),
   );
 }
 

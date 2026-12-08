@@ -14,6 +14,7 @@ export {
   projectTrajectory,
   resolveGraphOutputs,
 } from './reducer.js';
+export { projectWaitingReasons } from './transaction.js';
 export * from './types.js';
-export { computeBindingDigest, computeEnvelopeDigest } from './utils.js';
+export { computeBindingDigest, computeEnvelopeDigest, validCompiledEnvelope } from './utils.js';
 export { validateBundle } from './validator.js';

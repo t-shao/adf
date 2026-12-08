@@ -20,6 +20,7 @@ import type {
   EvalGateSpec,
   EvaluationReportPayload,
   GraphDef,
+  InitForkInput,
   InitRunInput,
   InputSpec,
   KernelEvent,
@@ -38,7 +39,9 @@ import {
   initFork,
   initRun,
   normalizeJsonValue,
+  projectWaitingReasons,
   validateBundle,
+  validCompiledEnvelope,
 } from '../src/index.js';
 
 function persisted(driver: Driver) {
@@ -1253,5 +1256,200 @@ describe('Verifier round 2: precise malformed mapping diagnostics', () => {
     expect(badFork.outcome).toMatchObject({ accepted: false, code: 'invalid_source_events' });
     expect(badFork.events).toStrictEqual([]);
     expect(badFork.intents).toStrictEqual([]);
+  });
+});
+
+describe('Stage 2 prerequisite: Fork mode and read-only projections', () => {
+  const workflow = bundle(
+    makeGraph(
+      'fork-mode',
+      { A: exec(), B: exec(), C: exec() },
+      [edge('A', 'ok', 'B'), edge('B', 'ok', 'C'), edge('C', 'ok', 'done', true)],
+      { done: { outputs: {} } },
+    ),
+  );
+
+  function sourceRun(runMode: InitRunInput['runMode']) {
+    const driver = Driver.restore(
+      initRun(
+        { runId: 'source', bundle: workflow, runMode, parameters: {}, entryArtifacts: {} },
+        now,
+      ),
+    );
+    driver.success();
+    return driver;
+  }
+
+  function forkInput(driver: Driver, nodeId = 'A', newRunId = 'child'): InitForkInput {
+    return {
+      newRunId,
+      sourceEvents: driver.events,
+      checkpointId: driver.checkpoint(nodeId).checkpointId,
+      draftBundle: workflow,
+    };
+  }
+
+  function rejectMode(input: InitForkInput, code: string) {
+    const result = initFork(input, now);
+    expect(result.outcome).toStrictEqual({
+      accepted: false,
+      code,
+      message: expect.any(String),
+    });
+    expect(result).toMatchObject({
+      diagnostics: [{ code, message: expect.any(String) }],
+    });
+    if (!result.outcome.accepted && 'diagnostics' in result) {
+      expect(result.diagnostics).toStrictEqual([{ code, message: result.outcome.message }]);
+    }
+    expect(result.events).toStrictEqual([]);
+    expect(result.intents).toStrictEqual([]);
+    expect(result.waitingReasons).toStrictEqual([]);
+  }
+
+  test.each(['omitted', 'debug', 'production'] as const)(
+    'production source with %s target mode persists the requested mode without changing the source',
+    mode => {
+      const source = sourceRun('production');
+      const before = structuredClone(source.events);
+      const input = forkInput(source);
+      const target = mode === 'omitted' ? 'debug' : mode;
+      const fork = initFork(mode === 'omitted' ? input : { ...input, runMode: mode }, now);
+      expect(fork.outcome.accepted).toBe(true);
+      expect(fork.events[0]).toMatchObject({
+        kind: 'RunInitialized',
+        baseline: { runMode: target },
+      });
+      const child = Driver.restore(fork);
+      expect(child.facts.baseline.runMode).toBe(target);
+      persisted(child);
+      expect(source.events).toStrictEqual(before);
+      expect(source.facts.baseline.runMode).toBe('production');
+      expect(applyEvents(null, source.events).baseline.runMode).toBe('production');
+      persisted(source);
+    },
+  );
+
+  test('debug source cannot fork into production', () => {
+    const source = sourceRun('debug');
+    rejectMode({ ...forkInput(source), runMode: 'production' }, 'fork_mode_escalation');
+  });
+
+  test('production to debug to production is rejected across generations', () => {
+    const source = sourceRun('production');
+    const child = Driver.restore(initFork(forkInput(source), now));
+    expect(child.facts.baseline.runMode).toBe('debug');
+    child.success();
+    rejectMode(
+      { ...forkInput(child, 'B', 'grandchild'), runMode: 'production' },
+      'fork_mode_escalation',
+    );
+  });
+
+  test.each(
+    [null, 'staging', 42, ['debug'], {}, true, NaN, 1n, Symbol('debug')].map(value => ({ value })),
+  )('rejects invalid fork mode $value before JSON normalization', ({ value }) => {
+    const source = sourceRun('production');
+    rejectMode(
+      { ...forkInput(source), runMode: value } as unknown as InitForkInput,
+      'invalid_fork_run_mode',
+    );
+  });
+
+  test('throwing runMode getter is rejected without emitting events or intents', () => {
+    const source = sourceRun('production');
+    const input = Object.defineProperty(forkInput(source), 'runMode', {
+      enumerable: true,
+      get() {
+        throw new Error('getter-probe');
+      },
+    });
+    rejectMode(input, 'invalid_fork_run_mode');
+  });
+
+  test.each(['plugin', 'payload', 'inputs'] as const)(
+    'public envelope guard rejects throwing %s getters',
+    field => {
+      const envelope = makeEnvelope(sourceRun('debug').attempt());
+      const malformed = Object.defineProperty(envelope, field, {
+        enumerable: true,
+        get() {
+          throw new Error('getter-probe');
+        },
+      });
+      expect(validCompiledEnvelope(malformed)).toBe(false);
+    },
+  );
+
+  test.each(['inputs', 'skills', 'memories', 'lateBoundNotes'] as const)(
+    'public envelope guard rejects sparse %s arrays',
+    field => {
+      const envelope = makeEnvelope(sourceRun('debug').attempt());
+      expect(validCompiledEnvelope({ ...envelope, [field]: new Array(1) })).toBe(false);
+    },
+  );
+
+  test.each(['payload', 'workspaceSpec', 'toolPermissions'] as const)(
+    'public envelope guard rejects noncanonical JSON in %s',
+    field => {
+      const envelope = makeEnvelope(sourceRun('debug').attempt());
+      const cyclic: Record<string, unknown> = {};
+      cyclic.self = cyclic;
+      const getterPayload = Object.defineProperty({}, 'bad', {
+        enumerable: true,
+        get() {
+          throw new Error('getter-probe');
+        },
+      });
+      for (const malformed of [
+        { bad: NaN },
+        { bad: Infinity },
+        { bad: Symbol('invalid') },
+        { [Symbol('invalid')]: true },
+        cyclic,
+        getterPayload,
+      ]) {
+        expect(validCompiledEnvelope({ ...envelope, [field]: malformed })).toBe(false);
+      }
+    },
+  );
+
+  test('public envelope guard rejects non-enumerable required fields dropped by normalization', () => {
+    const envelope = makeEnvelope(sourceRun('debug').attempt());
+    const hiddenInputs = { ...envelope };
+    Object.defineProperty(hiddenInputs, 'inputs', {
+      value: envelope.inputs,
+      enumerable: false,
+      configurable: true,
+    });
+    expect(validCompiledEnvelope(hiddenInputs)).toBe(false);
+  });
+
+  test('root exports project waiting reasons from replayed facts and validate envelope shape', () => {
+    const initial = initRun(
+      {
+        runId: 'projection',
+        bundle: workflow,
+        runMode: 'debug',
+        parameters: {},
+        entryArtifacts: {},
+      },
+      now,
+    );
+    const driver = Driver.restore(initial);
+    expect(initial.waitingReasons).not.toStrictEqual([]);
+    expect(projectWaitingReasons(applyEvents(null, driver.events))).toStrictEqual(
+      initial.waitingReasons,
+    );
+    const attempt = driver.attempt();
+    const envelope = makeEnvelope(attempt);
+    expect(validCompiledEnvelope(envelope)).toBe(true);
+    expect(validCompiledEnvelope({ ...envelope, payload: null })).toBe(false);
+    driver.compile(attempt);
+    expect(driver.last.waitingReasons).not.toStrictEqual(initial.waitingReasons);
+    expect(projectWaitingReasons(applyEvents(null, driver.events))).toStrictEqual(
+      driver.last.waitingReasons,
+    );
+    persisted(driver);
   });
 });

@@ -537,6 +537,8 @@ export interface InitForkInput {
   readonly checkpointId: string;
   readonly draftBundle: WorkflowBundle;
   readonly proposalId?: string;
+  /** Defaults to debug only when undefined; never inherits production from the source. */
+  readonly runMode?: 'debug' | 'production';
 }
 
 export interface ForkDiagnostic {

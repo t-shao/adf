@@ -32,6 +32,8 @@ export function computeCanonicalDigest(value: unknown): string;
 export function computeBundleDigest(bundle: Omit<WorkflowBundle, 'bundleDigest'>): string;
 export function computeGraphDigest(graph: GraphDef): string;
 export function validateBundle(bundle: WorkflowBundle): BundleValidationResult;
+/** 编译信封结构与规范 JSON 预检（稀疏数组或读取异常返回 false）；最终合法性仍以 advance 裁决为准 */
+export function validCompiledEnvelope(value: unknown): value is CompiledEnvelope;
 
 export function initRun(input: InitRunInput, meta: AdvanceMeta): AdvanceResult;
 export function initFork(input: InitForkInput, meta: AdvanceMeta): ForkResult;
@@ -57,6 +59,9 @@ export function resolveGraphOutputs(
 
 /** RSI 预埋纯投影：从同一 RunFactsProjection 确定性投影结构化轨迹 */
 export function projectTrajectory(facts: RunFactsProjection): TrajectoryProjection;
+
+/** 从重放事实只读投影等待原因，与 initRun / advance 返回一致，不新增内核状态 */
+export function projectWaitingReasons(facts: RunFactsProjection): readonly WaitingReason[];
 
 /** RSI 预埋纯判定：按固定 evalSpecDigest 对照基线与提案评测报告产出 EvalGate 结论 */
 export function evaluateEvalGate(
@@ -581,6 +586,8 @@ export interface InitForkInput {
   readonly checkpointId: string;
   readonly draftBundle: WorkflowBundle;
   readonly proposalId?: string;
+  /** 仅缺省（undefined）时默认为 'debug'，绝不静默继承源 Run 的 'production' */
+  readonly runMode?: 'debug' | 'production';
 }
 
 export interface ForkDiagnostic {
@@ -871,7 +878,8 @@ export interface TrajectoryProjection {
 2. **共用推进函数 `advanceFromTarget(frame, target)`**（普通运行与 `initFork` 共用）：
    - `target.kind === 'node'`：校验/进入该节点（遵守 `activationMode: 'explicit'` 建 `awaiting_submit`）；
    - `target.kind === 'graph_outcome'`：调用 `resolveGraphOutputs(frame, target.outcome)`，若是根帧则落 `RunTerminated(completed)`；若是 `Call` 子帧则转发映射产物给父激活并继续推进父图；若是 `Loop` 迭代帧则执行本轮结算与下一轮/退出推进。
-3. **`initFork({ newRunId, sourceEvents, checkpointId, draftBundle, proposalId? }, meta)` 5 步**：
+3. **`initFork({ newRunId, sourceEvents, checkpointId, draftBundle, proposalId?, runMode? }, meta)` 5 步**：
+   - **模式准入**：仅当 `runMode === undefined` 时默认目标模式为 `'debug'`；显式 `null`、其他非法值或读取 `runMode` 抛异常均返回 `invalid_fork_run_mode`。源事实重放后，若源为 `'debug'` 且目标为 `'production'`，返回 `fork_mode_escalation`（含多代 Fork-of-Fork）。两种拒绝均返回对应 diagnostics、零事件、零意图。接受时显式将目标模式写入 `RunInitialized.baseline.runMode`；历史事件仍按原有模式重放，不改变源 Run。
    1. `validateBundle(draftBundle)`（校验失败直接返回 `ForkDiagnostic`）；
    2. 核验 `sourceEvents` 从唯一 `RunInitialized` 起 `eventSeq` 连续，找到 `checkpointId` 对应的 `CheckpointRecorded`，仅取 `eventSeq <= checkpoint.sourceEventSeq` 的前缀执行 `applyEvents(null, prefix)` 得到权威 `sourceFacts`；校验 `checkpoint.resumable === true` 且无在途 Attempt/未决 Gate；
    3. **基于 `graphPath` 的前缀语义防篡改核验**：从 `(source.bundle.entry, draft.entry)` 沿每个已执行前缀记录（包含 `sourceFacts.inheritedFrozenPrefixes` 与本源 Run 所有已执行/已退出/已打断帧提取的 `FrozenPrefixRecord`）的 `graphPath` 配对草稿图，核验入口、已执行节点规范化语义摘要（对 `Call`/`Loop` 仅冻结除子图 digest 外的配置与映射，**允许修改尚未执行的节点 `C` 导致子图与父图 `graphDigest` 级联变化**）、以及已走边完全一致；不兼容返回 `fork_prefix_incompatible` 及精确 `{ graphPath, nodeId }`；
