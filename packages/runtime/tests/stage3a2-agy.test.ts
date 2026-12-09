@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -39,8 +38,9 @@ import {
   AGY_RESULT_LIMIT,
   AGY_SCHEMA,
   AGY_SETTINGS,
-  stageAgyHome,
+  prepareAgyHome,
 } from '../src/execution/agy-toolchain.js';
+import { requireAgentIsolation } from '../src/execution/isolation.js';
 import { Supervisor } from '../src/execution/supervisor.js';
 import { createWorkspace } from '../src/execution/workspace.js';
 import { DriverService, PluginRegistry } from '../src/index.js';
@@ -191,7 +191,7 @@ function submitParams(runId: string, confirmed: Awaited<ReturnType<typeof previe
 }
 
 function execution(runId: string) {
-  const db = new DatabaseSync(join(directory, 'adf.sqlite'), { readOnly: true });
+  const db = new DatabaseSync(join(driver.blobs.dataDir, 'adf.sqlite'), { readOnly: true });
   try {
     return db.prepare('SELECT * FROM executions WHERE run_id = ? ORDER BY rowid DESC').get(runId)!;
   } finally {
@@ -434,10 +434,7 @@ it('refuses Debug AGY without explicit AGY credentials before recording a run', 
   expect(existsSync(join(directory, 'probes'))).toBe(false);
 });
 
-it('stages only AGY scoped credentials, rejecting symlinks and omitting user settings', () => {
-  if (process.platform !== 'darwin') {
-    return;
-  }
+it('prepares only AGY scoped credentials, rejecting symlinks and omitting user settings', () => {
   const home = join(directory, 'credentials');
   const workspace = join(directory, 'staged');
   mkdirSync(home);
@@ -448,7 +445,7 @@ it('stages only AGY scoped credentials, rejecting symlinks and omitting user set
     codex: { OPENAI_API_KEY: 'codex-only', CODEX_HOME: home },
     agy: { AGY_HOME: home, GOOGLE_API_KEY: 'agy-only', OPENAI_API_KEY: 'invalid' },
   });
-  const env = stageAgyHome(workspace, scoped.agy!, true);
+  const env = prepareAgyHome(workspace, scoped.agy!, true);
   expect(env).toStrictEqual({
     AGY_HOME: join(workspace, AGY_HOME),
     HOME: join(workspace, AGY_HOME),
@@ -461,37 +458,24 @@ it('stages only AGY scoped credentials, rejecting symlinks and omitting user set
   symlinkSync(join(home, 'settings.json'), join(home, 'auth.json'));
   const second = join(directory, 'second');
   mkdirSync(second);
-  expect(() => stageAgyHome(second, scoped.agy!, true)).toThrow(
+  expect(() => prepareAgyHome(second, scoped.agy!, true)).toThrow(
     'AGY requires explicit debug credentials',
   );
 });
 
-function seatbeltAvailable(): boolean {
-  try {
-    execFileSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'], {
-      stdio: 'ignore',
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-it.skipIf(!seatbeltAvailable())(
-  'runs Debug AGY with staged credentials and denied host reads and writes',
-  async () => {
-    const auth = join(directory, 'auth');
-    mkdirSync(auth);
-    writeFileSync(join(auth, 'auth.json'), 'agy-private');
-    const secret = join(directory, 'host-secret');
-    writeFileSync(secret, 'host only');
-    const allowed = join(directory, 'allowed');
-    mkdirSync(allowed);
-    writeFileSync(join(allowed, 'readable'), 'allowed');
-    // The version probe deliberately does not write to the host.
-    writeFileSync(
-      executable,
-      `#!/bin/sh
+it('[os-agent] runs Debug AGY with staged credentials and denied host reads and writes', async () => {
+  const auth = join(directory, 'auth');
+  mkdirSync(auth);
+  writeFileSync(join(auth, 'auth.json'), 'agy-private');
+  const secret = join(directory, 'host-secret');
+  writeFileSync(secret, 'host only');
+  const allowed = join(directory, 'allowed');
+  mkdirSync(allowed);
+  writeFileSync(join(allowed, 'readable'), 'allowed');
+  // The version probe deliberately does not write to the host.
+  writeFileSync(
+    executable,
+    `#!/bin/sh
 if [ "$1" = "--version" ]; then echo 1.5.26; exit 0; fi
 test -z "$OPENAI_API_KEY$CODEX_HOME" || exit 1
 test "$GOOGLE_API_KEY" = agy-only || exit 2
@@ -499,28 +483,41 @@ test "$(cat "$AGY_HOME/auth.json")" = agy-private || exit 3
 test "$(cat "${allowed}/readable")" = allowed || exit 4
 if cat "${secret}" >/dev/null 2>&1; then exit 5; fi
 if touch "${allowed}/forbidden" 2>/dev/null; then exit 6; fi
+managed="$PWD"
+case "$PWD" in */.adf-agent-work) managed="$(dirname "$PWD")";; esac
+if cat "$managed/.adf-agy-result.json" 2>/dev/null; then exit 7; fi
+if (printf invalid > "$managed/.adf-agy-result.json") 2>/dev/null; then exit 8; fi
+if cat "$managed/.adf-supervisor.lock" 2>/dev/null; then exit 9; fi
+test -r "$PWD/.adf-agy-settings.json" || exit 10
+if (printf invalid > "$PWD/.adf-agy-settings.json") 2>/dev/null; then exit 11; fi
 printf '%s' '{"response":"isolated"}'
 `,
-      { mode: 0o700 },
-    );
-    closeDriver();
-    await connect({
-      allowReadRoots: [allowed],
-      debugCredentials: {
-        codex: { OPENAI_API_KEY: 'codex-only' },
-        agy: { AGY_HOME: auth, GOOGLE_API_KEY: 'agy-only' },
-      },
-    });
-    await start('debug', workflow(), 'debug');
-    await call('submit', submitParams('debug', await preview('debug')));
-    await driver.waitForIdle();
-    const state = await inspect('debug');
-    expect(state.run.status).toBe('completed');
-    expect(driver.blobs.read(state.outputs!.candidate!.digest).toString()).toBe('isolated');
-    expect(existsSync(join(allowed, 'forbidden'))).toBe(false);
-    expect(existsSync(join(String(execution('debug').workspace_path), AGY_HOME))).toBe(false);
-  },
-);
+    { mode: 0o700 },
+  );
+  closeDriver();
+  await connect({
+    dataDir: join(directory, 'data'),
+    allowReadRoots: [allowed],
+    debugCredentials: {
+      codex: { OPENAI_API_KEY: 'codex-only' },
+      agy: { AGY_HOME: auth, GOOGLE_API_KEY: 'agy-only' },
+    },
+  });
+  await start('debug', workflow(), 'debug');
+  await call('submit', submitParams('debug', await preview('debug')));
+  await driver.waitForIdle();
+  const state = await inspect('debug');
+  expect(state.run.status).toBe('completed');
+  expect(driver.blobs.read(state.outputs!.candidate!.digest).toString()).toBe('isolated');
+  expect(existsSync(join(allowed, 'forbidden'))).toBe(false);
+  const root = String(execution('debug').workspace_path);
+  const work = requireAgentIsolation() === 'bubblewrap' ? join(root, '.adf-agent-work') : root;
+  expect(existsSync(join(work, AGY_HOME))).toBe(false);
+  expect(JSON.parse(readFileSync(join(root, AGY_RESULT), 'utf8'))).toEqual({
+    response: 'isolated',
+  });
+  expect(readFileSync(join(auth, 'auth.json'), 'utf8')).toBe('agy-private');
+});
 
 it('does not inject either adapter credential domain into a Debug shell runner', async () => {
   closeDriver();

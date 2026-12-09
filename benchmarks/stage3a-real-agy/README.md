@@ -2,7 +2,7 @@
 
 The explicit host acceptance runs a single `agy@1` generation through
 `DriverService`, followed by an independent `shell-evaluator@1` using the
-frozen compiler-host harness, `/usr/bin/clang++ -O2 -std=c++17`, and **16
+frozen compiler-host harness, `${ADF_TEST_CXX:-clang++} -O2 -std=c++17`, and **16
 exact numerical equivalence cases**. The evaluator compiles and executes through
 the runtime's candidate sandbox; agent output is never treated as evaluation.
 
@@ -35,7 +35,7 @@ AGY_HOME=/absolute/canonical/private/agy-credentials \
   --run-real-agy --out benchmarks/stage3a-real-agy/evidence.redacted.json
 ```
 
-The real invocation uses `/Users/shaotong/.local/bin/agy` in Debug mode with
+The real invocation uses `${ADF_AGY_EXECUTABLE:-agy}` in Debug mode with
 macOS Seatbelt, explicit allowlisting, an isolated home, and a matching
 `expectedEnvelopeDigest` after preview. It requires working CLI auth/network and
 OS process/sandbox facilities on the host. It fails closed if isolation cannot be established.
@@ -44,3 +44,12 @@ status and evaluation evidence, never raw prompts, credentials, stdout, or
 host paths. Exit 0 in real mode requires a completed run and all 16 cases passing.
 A dry or mock result is not real-agent evidence; do not use it to claim the real
 acceptance has passed.
+
+
+### Linux/macOS host prerequisites
+
+Build the repository first (`pnpm build`). Set `ADF_TEST_CXX` (or `CXX`) and
+`ADF_PYTHON` for non-default tools. Candidate evaluation requires a real
+Seatbelt (macOS) or Bubblewrap + Landlock (Linux) backend; confirm with `pnpm isolation --require candidate`.
+Debug Agent runs additionally require an available real Agent isolation backend.
+No model service is invoked without explicit real-mode selection.

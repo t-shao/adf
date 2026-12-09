@@ -37,9 +37,14 @@ async function api(path, body) {
     ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
   });
   const policySynced = response.headers.get('X-ADF-Policy-Synced');
-  if (policySynced === 'false') {
-    element('policyStatus').textContent = 'External Driver · policy redaction not synchronized';
+  const statuses = [];
+  if (response.headers.get('X-ADF-Deployment') === 'trusted-only') {
+    statuses.push('Trusted-only · approved host tools (no Attempt OS isolation)');
   }
+  if (policySynced === 'false') {
+    statuses.push('External Driver · policy redaction not synchronized');
+  }
+  element('policyStatus').textContent = statuses.join(' · ');
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.error?.message ?? 'HTTP ' + response.status);
   return payload;

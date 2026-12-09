@@ -307,6 +307,14 @@ class Matrix(unittest.TestCase):
         self.fail(f"{run_id} did not reach a stable state")
 
     def test_C4(self):
+        if os.environ.get("ADF_TEST_PROFILE") == "portable":
+            self.skipTest("Portable profile: C4 requires a real candidate isolation backend")
+        probe = subprocess.run(
+            [os.environ.get("ADF_NODE", "node"), str(ROOT / "scripts/check-isolation.mjs"),
+             "--require", "candidate"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
         host = self.host
         host.open()
         host.call("run", **run_params("run", simple_workflow()))

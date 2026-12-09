@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { RpcServer, StdioRpcTransport } from '@adf/protocol';
 import { DriverService } from './driver.js';
 import { connectOwnerSocket, listenOwnerSocket, proxyStdio } from './ipc/socket-server.js';
-import { loadHostPolicy } from './policy.js';
+import { loadHostPolicy, trustedOnlyNotice } from './policy.js';
 import { normalizeDataDir, OwnerLock } from './storage/owner-lock.js';
 
 async function main(): Promise<void> {
@@ -24,6 +24,11 @@ async function main(): Promise<void> {
   const dataDir = normalizeDataDir(values['data-dir']);
   const owner = OwnerLock.tryAcquire(dataDir);
   if (!owner) {
+    if (values.policy !== undefined || values['policy-file'] !== undefined) {
+      process.stderr.write(
+        'ADF: attaching to the existing Driver owner; local policy is not applied. Check initialize deployment.\n',
+      );
+    }
     const path = join(dataDir, 'driver.sock');
     try {
       const socket = await connectOwnerSocket(path);
@@ -47,8 +52,9 @@ async function main(): Promise<void> {
       throw new Error('Specify only one of --policy and --policy-file');
     }
     const policyPath = values.policy ?? values['policy-file'];
+    const policy = policyPath === undefined ? undefined : loadHostPolicy(policyPath);
     const driver = new DriverService({
-      ...(policyPath === undefined ? {} : loadHostPolicy(policyPath)),
+      ...policy,
       dataDir,
       owner,
       allowReadRoots: values['allow-read-root'] ?? [],
@@ -65,6 +71,7 @@ async function main(): Promise<void> {
       ),
     });
     try {
+      if (policy?.trustedOnly) process.stderr.write(`${trustedOnlyNotice}\n`);
       await driver.recover();
       const server = await listenOwnerSocket(owner, driver);
       try {

@@ -21,6 +21,8 @@ import { RpcFault } from '@adf/protocol';
 import { AgyVersionProbe, TrustedAgyExecutables } from './execution/agy-toolchain.js';
 import { probeCodex, TrustedCodexExecutables } from './execution/codex-toolchain.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
+import { hostPython } from './execution/host-tools.js';
+import { candidateIsolationContract, requireAgentIsolation } from './execution/isolation.js';
 import type { PluginRegistry } from './plugins/registry.js';
 import type { BlobStore } from './storage/blob-store.js';
 
@@ -212,6 +214,9 @@ export class Compiler {
         ? {
             frozenToolchainFacts: {
               ...policy.frozenToolchainFacts,
+              ...(facts.baseline.runMode === 'debug'
+                ? { agentIsolation: requireAgentIsolation() }
+                : {}),
               ...probeCodex(
                 this.trustedCodexExecutables.resolve(intent.config.executable),
                 facts.baseline.runMode === 'debug',
@@ -222,6 +227,9 @@ export class Compiler {
           ? {
               frozenToolchainFacts: {
                 ...policy.frozenToolchainFacts,
+                ...(facts.baseline.runMode === 'debug'
+                  ? { agentIsolation: requireAgentIsolation() }
+                  : {}),
                 ...this.agyVersionProbe.probe(
                   this.trustedAgyExecutables.resolve(intent.config.executable),
                   facts.baseline.runMode === 'debug',
@@ -233,10 +241,25 @@ export class Compiler {
             ? {}
             : { frozenToolchainFacts: policy.frozenToolchainFacts }),
     };
-    if (intent.runner.id === 'shell-evaluator') {
-      verifyEvalManifest(this.blobs, String(intent.config.evalSpecDigest));
-    }
-    const envelope = this.registry.get(intent.runner).compile(freeze(structuredClone(input)));
+    const manifest =
+      intent.runner.id === 'shell-evaluator'
+        ? verifyEvalManifest(this.blobs, String(intent.config.evalSpecDigest))
+        : undefined;
+    const compiledInput = manifest
+      ? {
+          ...input,
+          frozenToolchainFacts: {
+            ...input.frozenToolchainFacts,
+            candidateIsolation: candidateIsolationContract(),
+            ...(manifest.toolchain.verifierExecutable === undefined
+              ? { verifierExecutable: hostPython() }
+              : {}),
+          },
+        }
+      : input;
+    const envelope = this.registry
+      .get(intent.runner)
+      .compile(freeze(structuredClone(compiledInput)));
     if (
       !validCompiledEnvelope(envelope) ||
       computeCanonicalDigest(envelope.plugin) !== computeCanonicalDigest(intent.runner) ||

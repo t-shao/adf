@@ -187,7 +187,10 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
     toolPermissions: {
       ...input.permissionPolicy,
       agy: {
-        isolation: input.runMode === 'debug' ? 'seatbelt' : 'attempt-workspace',
+        isolation:
+          input.runMode === 'debug'
+            ? (input.frozenToolchainFacts?.agentIsolation ?? 'unavailable')
+            : 'attempt-workspace',
         sandbox: config.sandbox ?? true,
         addDirectories: false,
         slashCommands: false,
@@ -277,7 +280,7 @@ async function collect(
   try {
     const config = configOf(envelope);
     const bytes = readBoundedPrivateFile(
-      join(capabilities.workspaceDir, AGY_RESULT),
+      join(capabilities.managedWorkspaceDir ?? capabilities.workspaceDir, AGY_RESULT),
       AGY_RESULT_LIMIT,
     );
     const response = responseOf(

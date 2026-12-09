@@ -349,7 +349,7 @@ export interface RunnerPlugin {
 - **隔离重建与防篡改铁律**：
   1. 每次评测 Attempt（含技术重试）强制使用**全新空构建目录**，从冻结的候选原件物化重建，绝不复用上一轮构建目录或旧可执行文件；
   2. **独立评测清单核验**：`compile` 与 `execute` 绝不盲信用户手填的 `config.evalSpecDigest` 字符串；Runtime 从不可变 CAS 解析冻结评测清单（`VerifiedEvalManifest`：包含受信验证器脚本/程序摘要、工具链版本与编译参数、冻结测试集与参考输出摘要、目标指标名、优化方向、聚合规则），计算其规范 SHA-256 并断言与 `config.evalSpecDigest` 精确相等，不符直接报错；
-  3. **测量交接保护**：验证器脚本、测试集与最终结果 JSON 路径置于 Runtime 控制的独立只读/交接路径，候选被测代码在独立构建子目录编译与运行，无权改写验证器或最终测量结果文件。受信验证器的进程调用契约：Runtime 注入 `ADF_CANDIDATE_RUNNER`，验证器必须通过该程序执行候选编译器及候选可执行文件（以命令与参数数组调用）；该程序在 macOS 使用 Seatbelt、Linux 使用 Landlock ABI ≥ 3 限制文件写入到候选构建子目录，隔离不可用、目标缺失或不可执行统一返回 125（基础设施失败，不得当作候选编译失败）；验证器将 125/126/127/71 视为基础设施失败。候选仅继承固定安全 PATH、专属 HOME/TMPDIR/XDG_CONFIG_HOME 与 LANG/LC_ALL，不继承验证器的显式 Debug 凭据。
+  3. **测量交接保护**：验证器脚本、测试集与最终结果 JSON 路径置于 Runtime 控制的独立只读/交接路径，候选被测代码在独立构建子目录编译与运行，无权改写验证器或最终测量结果文件。受信验证器的进程调用契约：Runtime 注入 `ADF_CANDIDATE_RUNNER`，验证器必须通过该程序执行候选编译器及候选可执行文件（以命令与参数数组调用）；该程序在 macOS 使用 Seatbelt、Linux 使用 Bubblewrap 私有 mount/PID/user/IPC/network namespace + Landlock ABI ≥ 3 双层限制候选构建子目录读写和宿主网络访问，隔离不可用、目标缺失或不可执行统一返回 125（基础设施失败，不得当作候选编译失败）；验证器将 125/126/127/71 视为基础设施失败。候选仅继承固定安全 PATH、专属 HOME/TMPDIR/XDG_CONFIG_HOME 与 LANG/LC_ALL，不继承验证器的显式 Debug 凭据。
 - **配置 Schema**：
   ```ts
   interface ShellEvaluatorConfig {
@@ -383,6 +383,14 @@ export interface RunnerPlugin {
 - **失败分类硬边界**：
   - 候选编译失败、数值等价失败、或被验证器捕获的候选单次超时（验证器正常退出并写出合法 `RawEvaluatorResult`）→ 返回 **`status: 'succeeded'`** + `hardGatePassed: false` 的负报告（安全保住上一轮 `Incumbent`）；
   - 验证器本身缺失、崩溃、被外层超时强杀导致无有效结果文件、JSON 损坏、指标含 `NaN`/`Infinity`、清单摘要失配或归因缺失 → 返回 **`status: 'failed'`**（基础设施故障，等待显式 `retry_step`）。
+
+**跨平台隔离预检与工具链**：Runtime 独立探测 Candidate 实际后端（Seatbelt / Bubblewrap + Landlock），
+在启动验证器前执行真实边界内的无副作用探针，带上超时和 stderr 诊断。
+无法建立边界时，Attempt 以 `candidate_isolation_unavailable` 基础设施错误失败，
+不得生成候选编译错误的评估报告。保留现有 verifier / testSet / expected 摘要复核。
+冻结清单应填入解释器绝对路径、工具链版本及参数；兼容旧清单未指定解释器的情形，
+首次编译时由 owner `ADF_PYTHON` 或绝对 PATH 查找并将解释器路径冻结进信封；
+缺少冻结解释器的旧信封拒绝执行而非动态切换解释器。运行平台不支持隔离时不允许回退为无隔离执行。
 
 #### (4) `codex@1`（Stage 2 最小非交互 Agent 适配器）
 - **执行形态**：仅支持单次非交互 `codex exec`（`shell: false`），由 Runtime 固定工作区、只读物化输入文件、输出候选收集路径、模型/审批/沙箱 CLI 参数与超时。
@@ -616,6 +624,10 @@ Driver 持锁启动后、对外接受新变更前，扫描全部未完成 `outbo
 ```
 > **分切片能力位约束**：各切片只宣告实际已实现的能力（**2A**：`blobStaging: true, preview: true, durableExecution: false, controlledCompare: false`；**2B**：`durableExecution: true`；**2C**：`controlledCompare: true`；整个 Stage 2 `productionFork: false`）。未握手调用业务方法返 `-32001 not_initialized`，版本无交集返 `-32002 incompatible_version`。
 
+宿主启用 trusted-only 部署时，initialize 响应额外包含顶层字段
+`"deployment": "trusted-only"`；标准部署省略该字段以保持兼容。它是实际 owner 的只读
+部署信息，不是请求参数、隔离证据或 RunMode。Web 通过 `X-ADF-Deployment` 显示实际 owner 策略。
+
 ### 6.3 完整方法清单
 
 | 方法 | 类型 | 幂等与 JSON-RPC 规则 | 核心参数与返回 |
@@ -786,3 +798,16 @@ pnpm test         # 全量 Vitest 确定性与回归测试
 - Codex 输入、输出及保留的最终消息文件以规范化相对路径核验冲突；输出目标在执行前不得存在，最终消息必须非空，缺失声明输出不得报告成功。
 - 受控对照检查目标 Loop 内每个已编译 Attempt 的权限摘要（包括生成器及路由器）；评测器还须匹配冻结清单。无 compiledContext 的编译失败或已取消 Attempt 不纳入权限核验。外部基线不能仅凭自报 provenance 判定可比：冻结 CAS 评测清单的可选 `verifiedBaselines` 必须包含匹配的 `candidateDigest`、`generatorEnvelopeDigest`（均为 SHA-256）和非空 `source`。2B 独立评测兼容未登记清单；有登记清单时必须匹配。
 - Web 响应按宿主根目录脱敏并保留相对后缀，未知敏感绝对路径使用稳定摘要区分；Fork 轨迹从恢复的 Loop 候选计数和 incumbent 索引重放，仅标记实际成为 incumbent 的新候选。
+
+
+### Linux Candidate 安全契约更新（目标 B）
+
+Linux 的生产和 Debug 候选均只看到尝试 build 子目录、受信系统工具和最小系统配置；
+不再给生产候选整棵宿主只读视图。验证器仍在受信宿主进程中读取冻结清单，并在独立
+build 下物化候选需要的输入；原验证器、测试集和 handoff 不挂载给候选。Linux
+候选运行器先要求 Landlock ABI ≥ 3，再通过固定系统 Bubblewrap 建立私有 namespace，
+内层原生入口必须成功施加 Landlock 才执行候选；不允许单层或空后端降级。
+两层失败、缺工具或内层状态证据缺失均返回 125。Linux 内部受信退出状态协议区分
+正常失败与 namespace 启动失败，外部正常非零候选失败统一返回 1，既有 125/126/127/71
+基础设施分类不变。冻结信封记录计划后端，执行时实际预检必须匹配；旧未冻结后端
+的未启动信封需重新编译确认。验收见 [Linux isolation](../engineering/linux-isolation-acceptance.md)。

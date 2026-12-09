@@ -8,8 +8,8 @@ the Driver's data directory and any host-owned policy options.
 | Language | Library | Example |
 | --- | --- | --- |
 | Python 3 | `python/adf_client.py` (stdlib only) | `python/example.py` |
-| C++17 (macOS) | `cpp/adf_client.hpp`, `adf_client.cpp`, `json.hpp`, `json.cpp` (POSIX + CommonCrypto) | `cpp/example.cpp` |
-| Rust (macOS) | `rust/src/lib.rs` (std + CommonCrypto, zero external crates) | `rust/examples/inspect.rs` |
+| C++17 (macOS/Linux) | `cpp/adf_client.hpp`, `adf_client.cpp`, `json.hpp`, `json.cpp` (POSIX + CommonCrypto / libcrypto) | `cpp/example.cpp` |
+| Rust (macOS/Linux) | `rust/src/lib.rs` (std + CommonCrypto / libcrypto, zero external crates) | `rust/examples/inspect.rs` |
 
 All expose `open`, `call`, `blob_put_bytes`, `blob_put_file`,
 `blob_get_bytes`, `blob_get_file`, `read_events`, `resolve_spill` and
@@ -23,8 +23,8 @@ Blob APIs select inline transport where it fits, otherwise use the negotiated
 Driver data directory's `staging/` directory, without deleting the caller's
 original file. Downloads are verified before being delivered or written to the
 requested destination. These are memory-based convenience APIs, not streaming
-large-file APIs; C++ and Rust use one-shot CommonCrypto (up to its 32-bit input
-length). The client and local Driver need access to the same staging directory.
+large-file APIs; C++ and Rust use one-shot platform SHA-256 (same 32-bit maximum input
+length on both platforms). The client and local Driver need access to the same staging directory.
 Treat a malformed or truncated response as a broken connection and reconnect.
 
 `read_events` returns a complete decoded page; there is no hidden mutable
@@ -34,20 +34,32 @@ and resolved before returning it.
 
 ## Build and run the shared conformance matrix
 
-From the repository root (macOS):
+From the repository root on macOS or a capable Linux host (Linux requires a C++17
+compiler and OpenSSL development headers / libcrypto; Rust requires a stable
+Cargo toolchain with lockfile v4 support):
 
 ```sh
-export PATH="/opt/homebrew/bin:/opt/homebrew/opt/rustup/bin:$PATH"
 pnpm build
-/opt/homebrew/bin/python3 clients/python/test_conformance.py
+pnpm isolation --require candidate
+python3 clients/python/test_conformance.py
 make -C clients/cpp all test
-(cd clients/rust && /opt/homebrew/opt/rustup/bin/cargo test --offline)
+cargo test --offline --manifest-path clients/rust/Cargo.toml
 ```
 
-The tests require permission to bind a private Unix socket and run the existing
-Driver's local process supervision and Seatbelt checks. The matrix uses isolated
-temporary data directories, no model providers, and only deterministic
-builtin/shell fixtures. `ADF_NODE` can select another Node executable.
+`CXX`, `ADF_PYTHON` and `ADF_NODE` select owner-installed tools. On a
+restricted Linux host, run the explicitly partial portable profile:
+
+```sh
+ADF_TEST_PROFILE=portable python3 clients/python/test_conformance.py
+ADF_TEST_PROFILE=portable make -C clients/cpp all test
+cargo test --offline --manifest-path clients/rust/Cargo.toml -- --skip c4_control_flow
+```
+
+C4 requires the actual Driver's Candidate isolation (Seatbelt on macOS,
+rootless Bubblewrap + Landlock ABI >= 3 on Linux). The full suite now preflights this capability;
+unsupported is not a C4 pass. The matrix also requires permission to bind a
+private Unix socket and run local process supervision. It uses isolated
+temporary data directories, no model providers, and deterministic builtin/shell fixtures.
 
 Each language executes the same four cases, C1–C4, via a native test adapter
 driven by `conformance/matrix.py`. All production RPC, encoding, staging,

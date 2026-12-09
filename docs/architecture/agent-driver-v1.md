@@ -1,7 +1,7 @@
 # ADF（Agent Driver Framework）v1 架构概设与核心契约
 
 > **文档状态**：`Architecture Concept & Core Contract Baseline (v1.0)`  
-> **适用范围**：`/Users/shaotong/code/adf` 单人单机、可嵌入的 Agent Driver 架构基准。  
+> **适用范围**：ADF 仓库 单人单机、可嵌入的 Agent Driver 架构基准。
 > **关联文档**：[产品蓝图](../prd/agent-driver-v1.md) · [Stage 1 Pure Kernel 详细规格](../design/stage1-kernel-spec.md)
 
 ---
@@ -127,3 +127,13 @@ flowchart TB
 | **Stage 1 · 零依赖纯内核** | `packages/kernel` + `fixtures/` | 跑通纯 DAG + 嵌套 `LoopNode` + `EvaluationReport`/`Incumbent` 四轮寻优 + `abort_iteration`/`cancel` + Loop 内静止检查点 `initFork` + 菱形全路径交集静态校验 + 逐批重启等价性测试；**冻结纯内核调度与选优语义**。 |
 | **Stage 2 · 单机调试闭环 + 编译器边界验证** | `packages/runtime`（SQLite + 内容存储 + 进程组停止 + `builtin:router`）+ `packages/protocol`（stdio JSON-RPC）+ `packages/cli` + 轻量 `localhost` Web + 1 个真实 Agent CLI & 编译器验证器 | 跑通免模型 `CompiledEnvelope` Diff、隔离 Fork 续测、崩溃恢复与停止核验；**拿 1 个真实 Python/C++/Rust 编译器 pass 实测 IR 导出与往返延迟**。 |
 | **Stage 3 · 多语言互操作与 RSI 提案闭环** | Python / C++ / Rust 薄客户端协议互操作用例 + Codex & AGY 双适配器 + 手写 `EvolutionProposal`/`EvalGate` 跑通标杆 A & B | 跑通两大标杆端到端验收后，**冻结 v1 跨语言协议与插件/评测契约**。 |
+
+
+### 跨平台架构约束
+
+Kernel、Protocol、Plugin SDK 业务规则独立于操作系统；原生工具链发现、隔离能力探测及
+Supervisor 由 Runtime 宿主层负责。Agent 的 Debug 隔离与 Candidate 的执行边界是不同
+能力，均须真实可用才能启动相应执行。实际 Agent Debug backend 纳入冻结权限摘要；
+工作区目录和环境变量净化不等价于 OS 隔离。Linux 开发支持不表示 Linux Agent 运行
+安全验收已完成，具体支持状态、测试入口和工具链配置见
+[Linux / macOS 兼容性](../engineering/linux-compatibility.md)。

@@ -1,7 +1,16 @@
 #include "adf_client.hpp"
 
+#ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
+#elif defined(__linux__)
+#include <openssl/sha.h>
+#include <pthread.h>
+#include <signal.h>
+#else
+#error Unsupported SHA-256 platform
+#endif
 #include <cerrno>
+#include <cstdint>
 #include <fstream>
 #include <fcntl.h>
 #include <iomanip>
@@ -17,14 +26,20 @@ RpcError::RpcError(const Json& error)
       message(error.at("message").string()), data(error.at("data")) {}
 
 std::string sha256(const std::string& bytes) {
-    if (bytes.size() > std::numeric_limits<CC_LONG>::max()) {
+    if (bytes.size() > std::numeric_limits<uint32_t>::max()) {
         throw std::runtime_error("Blob too large for one-shot SHA-256");
     }
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    unsigned char digest[32];
+#ifdef __APPLE__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     CC_SHA256(bytes.data(), static_cast<CC_LONG>(bytes.size()), digest);
 #pragma clang diagnostic pop
+#else
+    if (SHA256(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), digest) == nullptr) {
+        throw std::runtime_error("SHA-256 failed");
+    }
+#endif
     std::ostringstream result;
     for (auto byte : digest) {
         result << std::hex << std::setw(2) << std::setfill('0') << int(byte);
@@ -157,12 +172,14 @@ Client::Client(const std::vector<std::string>& command) {
         throw std::runtime_error("fork failed");
     }
     // A dead driver is a transport error, not grounds to terminate the host.
+#ifdef __APPLE__
     if (fcntl(to_child[1], F_SETNOSIGPIPE, 1) < 0) {
         ::close(to_child[1]);
         ::close(from_child[0]);
         close();
         throw std::runtime_error("Cannot suppress SIGPIPE");
     }
+#endif
     input = fdopen(to_child[1], "wb");
     output = fdopen(from_child[0], "rb");
     if (!input || !output) {
@@ -197,8 +214,48 @@ Json Client::initialize(const Json& info, int max_frame) {
     return initialized;
 }
 
+#ifdef __linux__
+// Block SIGPIPE on this calling thread only. Preserve any signal that was
+// already pending and do not change the embedding application's handler.
+static bool write_without_sigpipe(int fd, const std::string& bytes) {
+    sigset_t mask, original, pending;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &mask, &original) != 0) {
+        return false;
+    }
+    if (sigpending(&pending) != 0) {
+        pthread_sigmask(SIG_SETMASK, &original, nullptr);
+        return false;
+    }
+    const bool already_pending = sigismember(&pending, SIGPIPE) == 1;
+    std::size_t offset = 0;
+    bool broken_pipe = false;
+    while (offset < bytes.size()) {
+        ssize_t written = ::write(fd, bytes.data() + offset, bytes.size() - offset);
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+        if (written <= 0) {
+            broken_pipe = written < 0 && errno == EPIPE;
+            break;
+        }
+        offset += static_cast<std::size_t>(written);
+    }
+    if (broken_pipe && !already_pending) {
+        timespec timeout = {0, 0};
+        while (sigtimedwait(&mask, nullptr, &timeout) < 0 && errno == EINTR) {}
+    }
+    return pthread_sigmask(SIG_SETMASK, &original, nullptr) == 0 && offset == bytes.size();
+}
+#endif
+
 void Client::send(const std::string& bytes) {
+#ifdef __linux__
+    if (!input || !write_without_sigpipe(fileno(input), bytes)) {
+#else
     if (!input || fwrite(bytes.data(), 1, bytes.size(), input) != bytes.size() || fflush(input)) {
+#endif
         throw std::runtime_error("Driver write failed");
     }
 }

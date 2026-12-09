@@ -18,5 +18,16 @@
 pnpm check        # Biome format check + lint
 pnpm typecheck    # 严格 TypeScript 类型检查（含测试与夹具）
 pnpm build        # 编译产物构建
-pnpm test         # 全量 Vitest 确定性与回归测试
+pnpm isolation    # 真实 Agent / Candidate 隔离能力预检
+pnpm test         # 完整安全门禁 + 全量 Vitest 确定性与回归测试
 ```
+
+
+## 4. 跨平台开发门禁
+- 详细配置、测试分层与支持状态见 `docs/engineering/linux-compatibility.md`。
+- 受限 Linux 可执行 `pnpm test:portable`，但必须明确报告未执行的 OS 系统用例；它不替代完整 `pnpm test`。
+- Linux Candidate 使用 `pnpm test:candidate` 在同时具备 rootless Bubblewrap、Landlock ABI ≥ 3 的宿主验证；不得使用生产代码中的隔离绕过或无操作后端。
+- 新增真实系统依赖的测试标记为 `[os-agent]` 或 `[os-candidate]`；纯业务流程不得无理由依赖平台。
+- 工具链、临时目录与平台差异集中管理，禁止在可移植生产代码、测试或 Benchmark 中硬编码个人安装绝对路径。
+- 测试专用 synthetic host 只注册确定性 fixture 数据，使用明显的非 OS 证据标识，不执行 Agent / Candidate / verifier 脚本；生产配置和 RPC 不得选择该夹具。原系统安全断言仍由完整门禁执行。
+- Linux Agent 真实后端为 Bubblewrap；Candidate 为 Bubblewrap + Landlock；任何一层能力预检失败均拒绝。详细宿主条件与 12 项验收见 `docs/engineering/linux-isolation-acceptance.md`。

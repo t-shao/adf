@@ -1,6 +1,6 @@
 # ADF 工程编码规范与可读性基线
 
-> **适用范围**：`/Users/shaotong/code/adf` 全部 TypeScript 源码、测试夹具与测试文件。  
+> **适用范围**：ADF 仓库 全部 TypeScript 源码、测试夹具与测试文件。
 > **自动校验工具**：根目录统一采用 [Biome](../../biome.json)（格式化 + 静态 Lint）与严格 TypeScript（[tsconfig.base.json](../../tsconfig.base.json)）。
 
 ---
@@ -49,3 +49,11 @@
 
 1. **严格 TypeScript**：遵循 `strict`、`exactOptionalPropertyTypes`、`noUncheckedIndexedAccess`、`verbatimModuleSyntax`；禁止在生产源码中使用 `any`（`noExplicitAny: error`）。
 2. **精确断言**：测试中对空对象/空集合使用 `toStrictEqual({})` / `toStrictEqual([])`，禁止用会误绿的 `toMatchObject({})`；核心边界测试应覆盖拒绝返回码、零事件/零意图、精确 `idSeqAfter` 与 JSON 往返重放等价性。
+
+
+## 跨平台约束
+
+平台差异在 Runtime/宿主边界集中处理；Kernel 不感知 OS、不引入运行时依赖。
+工具链用 owner 配置选择并冻结绝对路径和版本，不能把调用者提供的 PATH 当作执行授权；
+安全隔离探测失败必须 fail closed。测试应区分纯逻辑、离线集成和真实系统隔离，
+不得以测试替身替代安全证明。参见 [跨平台开发与测试](linux-compatibility.md)。

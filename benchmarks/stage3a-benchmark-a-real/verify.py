@@ -27,7 +27,7 @@ def execute(*args):
 
 def compile_source(source, name):
     binary = Path(name).resolve()
-    compiled = execute("/usr/bin/clang++", *flags, source, harness, "-o", binary)
+    compiled = execute(test_set["compiler"], *flags, source, harness, "-o", binary)
     return binary, compiled
 
 
@@ -64,18 +64,21 @@ def performance_metrics(baseline_binary, candidate_binary):
 
 
 def evaluate():
+    # Establish that the known frozen baseline builds and runs within the real
+    # candidate boundary before interpreting a generated candidate's exit as a
+    # compile or correctness failure. A broken host toolchain is infrastructure.
+    baseline_binary, compiled = compile_source(baseline, "baseline")
+    if compiled.returncode:
+        raise RuntimeError("Frozen baseline compilation failed: " + compiled.stderr[:2048])
+    verified = execute(baseline_binary)
+    if verified.returncode or verified.stdout.strip() != reference:
+        raise RuntimeError("Frozen baseline correctness failed")
     binary, compiled = compile_source(candidate, "candidate")
     if compiled.returncode:
         return failure("candidate_compile_error", compiled.stderr)
     verified = execute(binary)
     if verified.returncode or verified.stdout.strip() != reference:
         return failure("correctness_failed", verified.stdout + verified.stderr)
-    baseline_binary, compiled = compile_source(baseline, "baseline")
-    if compiled.returncode:
-        raise RuntimeError("Frozen baseline compilation failed")
-    verified = execute(baseline_binary)
-    if verified.returncode or verified.stdout.strip() != reference:
-        raise RuntimeError("Frozen baseline correctness failed")
     if test_set["mode"] == "fixed":
         marker = candidate.read_text().splitlines()[0]
         metrics = {"speedup": test_set["scores"][marker]}

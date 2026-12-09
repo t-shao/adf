@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   existsSync,
@@ -9,6 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -26,6 +27,11 @@ import { type InspectRunResult, type MutationResult, RpcServer } from '@adf/prot
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { bundle, edge, graph } from '../../../fixtures/templates/kernel.js';
 import { DriverService } from '../src/driver.js';
+import {
+  hostCompiler as testCompiler,
+  hostPython as testPython,
+} from '../src/execution/host-tools.js';
+import { offlineEvaluationRegistry, registerNumericVerifier } from './fixtures/offline-host.js';
 import { bundleFor, router } from './fixtures/workflow.js';
 
 let directory: string;
@@ -231,7 +237,7 @@ function goldenBundle(evalSpecDigest: string): ReturnType<typeof bundle> {
 const goldenVerifier = `import json, subprocess, sys, pathlib, os
 candidate, tests, expected, result = sys.argv[1:5]
 runner = os.environ['ADF_CANDIDATE_RUNNER']
-compile = subprocess.run([runner, '/usr/bin/clang++', candidate, '-o', 'candidate', *sys.argv[5:]], capture_output=True)
+compile = subprocess.run([runner, ${JSON.stringify(testCompiler())}, candidate, '-o', 'candidate', *sys.argv[5:]], capture_output=True)
 if compile.returncode in (125, 126, 127, 71):
     raise RuntimeError('candidate isolation unavailable')
 if compile.returncode:
@@ -251,10 +257,8 @@ async function putManifest(verifier: string, toolchain?: Record<string, string>)
   const manifest = {
     verifierDigest,
     toolchain: toolchain ?? {
-      verifierExecutable: '/usr/bin/python3',
-      version: execFileSync('/usr/bin/clang++', ['--version'], { encoding: 'utf8' }).split(
-        '\n',
-      )[0]!,
+      verifierExecutable: testPython(),
+      version: execFileSync(testCompiler(), ['--version'], { encoding: 'utf8' }).split('\n')[0]!,
     },
     compilerArgs: [],
     testSetDigest,
@@ -265,7 +269,7 @@ async function putManifest(verifier: string, toolchain?: Record<string, string>)
   };
   return (await driver.blobs.putBytes(Buffer.from(canonicalJson(manifest)))).digest;
 }
-it('runs four real clang++ evaluation iterations, preserves C3 and reopens its CAS artifact', async () => {
+it('[os-candidate] runs four real clang++ evaluation iterations, preserves C3 and reopens its CAS artifact', async () => {
   const digest = await putManifest(goldenVerifier);
   await create('golden', goldenBundle(digest));
   await driver.waitForIdle();
@@ -314,7 +318,7 @@ it('runs four real clang++ evaluation iterations, preserves C3 and reopens its C
   const source = join(directory, 'recovered.cpp');
   writeFileSync(source, driver.blobs.read(candidate.digest));
   const executable = join(directory, 'recovered');
-  execFileSync('/usr/bin/clang++', [source, '-o', executable]);
+  execFileSync(testCompiler(), [source, '-o', executable]);
   expect(execFileSync(executable, { encoding: 'utf8' })).toBe('42 13');
 }, 30000);
 
@@ -751,21 +755,124 @@ it('keeps the entire stop fence when cancellation wins immediately after start p
   }
 });
 
-it('applies a real OS write boundary to candidate commands, not merely read-only file modes', () => {
+it('[os-candidate] applies a real OS write boundary to candidate commands, not merely read-only file modes', () => {
   const { pathname } = new URL('../dist/candidate-runner', import.meta.url);
   const build = join(driver.blobs.dataDir, 'sandbox-build');
   const handoff = join(driver.blobs.dataDir, 'protected.json');
   mkdirSync(build);
   mkdirSync(join(build, '.tmp'));
   writeFileSync(handoff, 'protected');
-  const script =
-    "const fs = require('node:fs'); fs.writeFileSync('inside', 'allowed'); try { fs.writeFileSync(process.argv[1], 'changed'); process.exit(9); } catch (error) { if (!['EPERM','EACCES'].includes(error.code)) throw error; }";
-  execFileSync(pathname, [process.execPath, '-e', script, handoff], {
-    env: { PATH: '/usr/bin:/bin', ADF_CANDIDATE_BUILD_DIR: build },
-  });
+  execFileSync(
+    pathname,
+    [
+      '/bin/sh',
+      '-c',
+      'printf allowed > inside && ! (printf changed > "$1") 2>/dev/null',
+      'fixture',
+      handoff,
+    ],
+    {
+      env: { PATH: '/usr/bin:/bin', ADF_CANDIDATE_BUILD_DIR: build },
+    },
+  );
   expect(readFileSync(join(build, 'inside'), 'utf8')).toBe('allowed');
   expect(readFileSync(handoff, 'utf8')).toBe('protected');
 });
+
+it('[os-candidate] protects the verifier inputs and results in the strict candidate boundary', async () => {
+  const { pathname } = new URL('../dist/candidate-runner', import.meta.url);
+  const build = join(driver.blobs.dataDir, 'strict-build');
+  const privateInput = join(driver.blobs.dataDir, 'fixture-private-input');
+  const protectedResult = join(driver.blobs.dataDir, 'fixture-protected-result');
+  mkdirSync(build);
+  mkdirSync(join(build, '.tmp'));
+  writeFileSync(privateInput, 'synthetic input');
+  writeFileSync(protectedResult, 'trusted result');
+  execFileSync(
+    pathname,
+    [
+      '/bin/sh',
+      '-c',
+      'printf allowed > inside && ! cat "$1" && ! (printf changed > "$2")',
+      'fixture',
+      privateInput,
+      protectedResult,
+    ],
+    {
+      env: {
+        ADF_CANDIDATE_BUILD_DIR: build,
+        ADF_CANDIDATE_STRICT_READ: '1',
+        ADF_DEBUG_TEST: 'synthetic',
+      },
+    },
+  );
+  expect(readFileSync(join(build, 'inside'), 'utf8')).toBe('allowed');
+  expect(readFileSync(privateInput, 'utf8')).toBe('synthetic input');
+  expect(readFileSync(protectedResult, 'utf8')).toBe('trusted result');
+  // Confirm that the same real strict boundary supports a trusted, static C++
+  // compilation and link. A true/metadata-only probe would miss Xcode SDK
+  // or compiler loader failures. All existing privacy/network assertions stay.
+  const compilerFixture = join(build, 'compiler-check.cpp');
+  const compilerBinary = join(build, 'compiler-check');
+  writeFileSync(
+    compilerFixture,
+    '#include <iostream>\n#include <vector>\nint main() { std::vector<int> v{1, 2}; std::cout << v.size(); }\n',
+  );
+  const strictEnvironment = {
+    ADF_CANDIDATE_BUILD_DIR: build,
+    ADF_CANDIDATE_STRICT_READ: '1',
+  };
+  execFileSync(
+    pathname,
+    [testCompiler(), '-O2', '-std=c++17', compilerFixture, '-o', compilerBinary],
+    { env: strictEnvironment, timeout: 15_000 },
+  );
+  expect(
+    execFileSync(pathname, [compilerBinary], {
+      env: strictEnvironment,
+      encoding: 'utf8',
+      timeout: 5_000,
+    }),
+  ).toBe('2');
+  // Owned loopback listener: the candidate must not join the host network.
+  const listener = createServer(socket => socket.end());
+  await new Promise<void>((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const port = (listener.address() as AddressInfo).port;
+    const source = join(build, 'network-check.cpp');
+    const binary = join(build, 'network-check');
+    writeFileSync(
+      source,
+      [
+        '#include <sys/socket.h>',
+        '#include <arpa/inet.h>',
+        '#include <unistd.h>',
+        'int main() {',
+        '  int fd = socket(AF_INET, SOCK_STREAM, 0);',
+        '  if (fd < 0) return 0;',
+        '  sockaddr_in target{};',
+        '  target.sin_family = AF_INET;',
+        '  target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);',
+        `  target.sin_port = htons(${port});`,
+        '  int result = connect(fd, reinterpret_cast<sockaddr*>(&target), sizeof(target));',
+        '  close(fd);',
+        '  return result == 0 ? 1 : 0;',
+        '}',
+      ].join('\n'),
+    );
+    execFileSync(testCompiler(), [source, '-o', binary]);
+    expect(spawnSync(binary, [], { timeout: 5000 }).status).toBe(1);
+    execFileSync(pathname, [binary], {
+      timeout: 5000,
+      env: { ADF_CANDIDATE_BUILD_DIR: build, ADF_CANDIDATE_STRICT_READ: '1' },
+    });
+  } finally {
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+  }
+}, 30_000);
 
 it('isolates inherited and explicitly configured agent credentials from shell Debug execution', async () => {
   const previous = process.env.OPENAI_API_KEY;
@@ -1061,7 +1168,32 @@ async function baselineCandidate(verified: boolean): Promise<ArtifactRef> {
   };
 }
 
-it('accepts only structurally verified external baseline attribution and hides Debug credentials from candidates', async () => {
+it('accepts only structurally verified external baseline attribution without executing candidate code', async () => {
+  driver.close();
+  const verifier = 'synthetic baseline attribution fixture';
+  registerNumericVerifier(verifier, { constantScore: 1, alwaysPass: true });
+  await connect({
+    dataDir: directory,
+    registry: offlineEvaluationRegistry(),
+    policy: () => ({ permissionPolicy: { trustedExecution: true } }),
+  });
+  const manifest = await putManifest(verifier);
+  for (const verified of [true, false]) {
+    const runId = verified ? 'baseline-verified' : 'baseline-missing';
+    await create(runId, externalEvaluation(manifest), 'debug', {
+      candidate: await baselineCandidate(verified),
+    });
+    await driver.waitForIdle();
+    expect(queryExecution(runId).phase).toBe(verified ? 'succeeded' : 'failed');
+    if (verified) {
+      expect((await inspect(runId)).outputs?.report?.evalReport?.generatorEnvelopeDigest).toBe(
+        'baseline-envelope',
+      );
+    }
+  }
+});
+
+it('[os-candidate] hides actual Debug credentials from verifier and candidate processes', async () => {
   driver.close();
   await connect({
     dataDir: directory,
@@ -1093,7 +1225,7 @@ pathlib.Path(sys.argv[4]).write_text(json.dumps({'hardGatePassed': True, 'metric
   }
 });
 
-it('classifies an unavailable compiler as infrastructure failure and rejects empty toolchain facts', async () => {
+it('rejects empty toolchain facts before accepting evaluation', async () => {
   const invalid = await putManifest(goldenVerifier, {});
   expect(
     await rpc('run', {
@@ -1105,8 +1237,11 @@ it('classifies an unavailable compiler as infrastructure failure and rejects emp
       idempotencyKey: 'empty',
     }),
   ).toMatchObject({ error: { code: -32022 } });
+});
+
+it('[os-candidate] classifies an unavailable compiler as infrastructure failure', async () => {
   const digest = await putManifest(
-    goldenVerifier.replace('/usr/bin/clang++', '/nonexistent/adf-test-clang'),
+    goldenVerifier.replace(testCompiler(), '/nonexistent/adf-test-clang'),
   );
   await create('missing-compiler', externalEvaluation(digest), 'production', {
     candidate: await baselineCandidate(true),
@@ -1300,7 +1435,7 @@ it('waits for an unobserved double-forked setsid writer via inherited sentinel p
     kind: 'exec',
     runner: { id: 'shell-exec', version: 1 },
     config: {
-      executable: '/opt/homebrew/bin/python3',
+      executable: testPython(),
       args: ['-c', pythonScript],
       outputSpecs: { candidate: { kind: 'file', relativePath: 'out.txt' } },
       successOutcome: 'ok',

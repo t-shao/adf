@@ -17,7 +17,11 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { RpcFault } from '@adf/protocol';
 import { openedPath } from '../storage/paths.js';
-import { codexIsolationAvailable } from './codex-toolchain.js';
+import {
+  type AgentControlPaths,
+  agentIsolationCapability,
+  isolatedAgentCommand,
+} from './isolation.js';
 import { TrustedExecutables } from './trusted-executables.js';
 
 export const AGY_RESULT = '.adf-agy-result.json';
@@ -32,49 +36,26 @@ export class TrustedAgyExecutables extends TrustedExecutables {
   }
 }
 
-const systemReadRoots = [
-  '/System/Library',
-  '/System/Cryptexes/OS',
-  '/System/Volumes/Preboot/Cryptexes/OS',
-  '/usr',
-  '/bin',
-  '/sbin',
-  '/Library/Apple',
-  '/Library/Preferences',
-  '/Library/Keychains',
-  '/Library/Security',
-  '/opt/homebrew',
-  '/private/etc',
-  '/dev',
-  '/private/var/db',
-  '/private/var/run',
-];
-
 export function isolatedAgyCommand(
   executable: string,
   args: readonly string[],
   workspace: string,
   allowedReadRoots: readonly string[] = [],
   probe = false,
+  control?: AgentControlPaths,
 ) {
-  if (!codexIsolationAvailable()) {
-    throw new RpcFault('debug_isolation_refused', 'AGY requires supported OS isolation');
-  }
-  const roots = [...systemReadRoots, ...allowedReadRoots, workspace];
-  const profile = [
-    '(version 1)(allow default)(deny file-read*)(deny file-write*)',
-    '(allow file-read-metadata)',
-    `(allow file-read* (literal "/") (literal ${JSON.stringify(executable)}) ${roots.map(root => `(subpath ${JSON.stringify(root)})`).join(' ')})`,
-    `(allow file-write* (subpath ${JSON.stringify(workspace)}) (literal "/dev/null"))`,
-    ...['.adf-supervisor', AGY_RESULT].map(
-      name => `(deny file-read* file-write* (prefix ${JSON.stringify(join(workspace, name))}))`,
-    ),
-    ...[AGY_SETTINGS, AGY_SCHEMA].map(
-      name => `(deny file-write* (literal ${JSON.stringify(join(workspace, name))}))`,
-    ),
-    ...(probe ? ['(deny network*)'] : []),
-  ].join('');
-  return { executable: '/usr/bin/sandbox-exec', args: ['-p', profile, executable, ...args] };
+  return isolatedAgentCommand({
+    executable,
+    args,
+    workspace,
+    additionalReadRoots: allowedReadRoots,
+    protectedPrefixes: probe
+      ? []
+      : ['.adf-supervisor', AGY_RESULT].map(name => join(control?.managedRoot ?? workspace, name)),
+    ...(control ? { privateReadRoots: control.privateReadRoots, supervised: true } : {}),
+    readOnlyFiles: [AGY_SETTINGS, AGY_SCHEMA].map(name => join(workspace, name)),
+    denyNetwork: probe,
+  });
 }
 
 /** Only explicitly exported credential files are staged, never user settings or plugins. */
@@ -126,17 +107,15 @@ function readCredentials(home: string): Readonly<Record<string, Buffer>> {
   return files;
 }
 
-export function requireAgyDebugCredentials(credentials: Readonly<Record<string, string>>): void {
+/** Validate and read only explicitly selected AGY credential files; no process is launched. */
+function validatedAgyCredentials(
+  credentials: Readonly<Record<string, string>>,
+): Readonly<Record<string, Buffer>> {
   try {
-    if (
-      !codexIsolationAvailable() ||
-      !(credentials.AGY_HOME || credentials.GOOGLE_API_KEY || credentials.GEMINI_API_KEY)
-    ) {
-      throw new Error('Missing AGY isolation or credentials');
+    if (!(credentials.AGY_HOME || credentials.GOOGLE_API_KEY || credentials.GEMINI_API_KEY)) {
+      throw new Error('Missing AGY credentials');
     }
-    if (credentials.AGY_HOME) {
-      readCredentials(credentials.AGY_HOME);
-    }
+    return credentials.AGY_HOME ? readCredentials(credentials.AGY_HOME) : {};
   } catch {
     throw new RpcFault(
       'debug_isolation_refused',
@@ -145,25 +124,42 @@ export function requireAgyDebugCredentials(credentials: Readonly<Record<string, 
   }
 }
 
+export function requireAgyDebugCredentials(credentials: Readonly<Record<string, string>>): void {
+  if (!agentIsolationCapability().available) {
+    throw new RpcFault(
+      'debug_isolation_refused',
+      'AGY requires explicit debug credentials and OS isolation',
+    );
+  }
+  validatedAgyCredentials(credentials);
+}
+
+/** Data-only home preparation. This does not provide or assert any isolation. */
+export function prepareAgyHome(
+  workspace: string,
+  credentials: Readonly<Record<string, string>>,
+  debug: boolean,
+): Readonly<Record<string, string>> {
+  const files = debug ? validatedAgyCredentials(credentials) : {};
+  const home = join(workspace, AGY_HOME);
+  mkdirSync(home, { mode: 0o700 });
+  for (const [name, bytes] of Object.entries(files)) {
+    const path = join(home, name);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 });
+  }
+  const { AGY_HOME: _sourceHome, ...secrets } = credentials;
+  return { ...(debug ? secrets : {}), HOME: home, AGY_HOME: home, XDG_CONFIG_HOME: home };
+}
+
 export function stageAgyHome(
   workspace: string,
   credentials: Readonly<Record<string, string>>,
   debug: boolean,
 ): Readonly<Record<string, string>> {
-  const home = join(workspace, AGY_HOME);
-  mkdirSync(home, { mode: 0o700 });
-  if (debug) {
-    requireAgyDebugCredentials(credentials);
-    if (credentials.AGY_HOME) {
-      for (const [name, bytes] of Object.entries(readCredentials(credentials.AGY_HOME))) {
-        const path = join(home, name);
-        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-        writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 });
-      }
-    }
-  }
-  const { AGY_HOME: _sourceHome, ...secrets } = credentials;
-  return { ...(debug ? secrets : {}), HOME: home, AGY_HOME: home, XDG_CONFIG_HOME: home };
+  // The production execution entry must always enforce the real OS boundary.
+  if (debug) requireAgyDebugCredentials(credentials);
+  return prepareAgyHome(workspace, credentials, debug);
 }
 
 export class AgyVersionProbe {

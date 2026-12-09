@@ -12,8 +12,13 @@
     "format": "biome format --write",
     "format:check": "biome format",
     "lint": "biome lint",
-    "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "test": "pnpm isolation --require all && ADF_TEST_PROFILE=system pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "isolation": "node scripts/check-isolation.mjs",
+    "test:portable": "pnpm isolation && ADF_TEST_PROFILE=portable pnpm -r test --testNamePattern='^(?!.*\\[os-)'",
+    "test:candidate": "pnpm isolation --require candidate && ADF_TEST_PROFILE=candidate pnpm -r test --testNamePattern='^(?!.*\\[os-agent\\])'",
+    "test:system": "pnpm test",
+    "test:isolation": "pnpm isolation --require all && ADF_TEST_PROFILE=system pnpm --filter @adf/runtime --filter @adf/cli -r test --testNamePattern='\\[os-(agent|candidate)\\]'"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",

@@ -1,6 +1,5 @@
 // Explicit host-only acceptance, never imported by deterministic CI.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { accessSync, constants, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -8,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, computeBundleDigest, computeGraphDigest } from '../../packages/kernel/dist/index.js';
 import { RpcServer } from '../../packages/protocol/dist/index.js';
-import { DriverService } from '../../packages/runtime/dist/index.js';
+import { DriverService, hostCompiler, hostPython, hostToolVersion } from '../../packages/runtime/dist/index.js';
 
 const { values } = parseArgs({ options: { 'run-real-codex': { type: 'boolean' }, out: { type: 'string' } } });
 function findCodex() {
@@ -57,12 +56,13 @@ async function put(bytes) {
   return (await driver.blobs.putBytes(Buffer.from(bytes))).digest;
 }
 
+const compiler = hostCompiler();
 const verifier = `import json, pathlib, subprocess, sys, os
 candidate, tests, expected, result = sys.argv[1:5]
 runner = os.environ["ADF_CANDIDATE_RUNNER"]
 harness = pathlib.Path("verify_harness.cpp")
 harness.write_bytes(pathlib.Path(tests).read_bytes())
-compiled = subprocess.run([runner, "/usr/bin/clang++", candidate, str(harness.resolve()), "-o", "candidate", *sys.argv[5:]], capture_output=True)
+compiled = subprocess.run([runner, ${JSON.stringify(compiler)}, candidate, str(harness.resolve()), "-o", "candidate", *sys.argv[5:]], capture_output=True)
 if compiled.returncode in (125, 126, 127, 71):
     raise RuntimeError("Candidate isolation unavailable")
 if compiled.returncode != 0:
@@ -84,8 +84,9 @@ async function manifest() {
     testSetDigest: await put(readFileSync(join(fixture, 'verify_harness.cpp'))),
     referenceOutputDigest: await put('16 exact numerical equivalence cases passed'),
     toolchain: {
-      version: execFileSync('/usr/bin/clang++', ['--version'], { encoding: 'utf8' }).split('\n')[0],
-      verifierExecutable: '/usr/bin/python3',
+      version: hostToolVersion(compiler),
+      verifierExecutable: hostPython(), compilerExecutable: compiler,
+      compilerRealPath: realpathSync(compiler),
     },
     compilerArgs: ['-O2', '-std=c++17'],
     metric: 'equivalence_cases',

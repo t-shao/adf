@@ -1,6 +1,13 @@
 export { type ControlledExperimentSpec, compareRuns } from './compare.js';
 export { type CompilePolicy, Compiler, type PolicyProvider } from './compiler.js';
 export { type DriverOptions, DriverService } from './driver.js';
+export {
+  hostCompiler,
+  hostPython,
+  hostToolVersion,
+  resolveHostTool,
+} from './execution/host-tools.js';
+export { inspectIsolationCapabilities, requireAgentIsolation } from './execution/isolation.js';
 export { agyPlugin } from './plugins/agy.js';
 export { codexPlugin } from './plugins/codex.js';
 export { PluginRegistry } from './plugins/registry.js';
@@ -12,5 +19,7 @@ export {
   type DebugCredentials,
   type HostPolicy,
   loadHostPolicy,
+  type TrustedOnlyPolicy,
+  trustedOnlyNotice,
 } from './policy.js';
 export { BlobStore } from './storage/blob-store.js';

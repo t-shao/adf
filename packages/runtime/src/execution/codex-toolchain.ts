@@ -1,8 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { RpcFault } from '@adf/protocol';
+import {
+  type AgentControlPaths,
+  type AgentIsolationRequest,
+  agentIsolationCapability,
+  isolatedAgentCommand,
+} from './isolation.js';
 import { TrustedExecutables } from './trusted-executables.js';
 
 export class TrustedCodexExecutables extends TrustedExecutables {
@@ -11,10 +17,8 @@ export class TrustedCodexExecutables extends TrustedExecutables {
   }
 }
 
-const quote = (path: string) => JSON.stringify(path);
-
 export function codexIsolationAvailable(): boolean {
-  return process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
+  return agentIsolationCapability().available;
 }
 
 export function requireCodexDebugCredentials(credentials: Readonly<Record<string, string>>): void {
@@ -41,60 +45,48 @@ export function requireCodexDebugCredentials(credentials: Readonly<Record<string
   }
 }
 
+/** Agent-specific permissions, independent of the host's isolation implementation. */
+export function codexIsolationPolicy(
+  executable: string,
+  args: readonly string[],
+  workspace: string,
+  control?: AgentControlPaths,
+  probe = false,
+): AgentIsolationRequest {
+  const binDir = dirname(executable);
+  const standalonePackagePattern =
+    /[/\\]\.codex[/\\]packages[/\\]standalone[/\\]releases[/\\][^/\\]+[/\\]bin$/;
+  const bundleRoot = standalonePackagePattern.test(binDir) ? dirname(binDir) : undefined;
+  return {
+    executable,
+    args,
+    workspace,
+    additionalReadFiles: ['codex-exec-server', 'codex-code-mode-host'].map(name =>
+      join(binDir, name),
+    ),
+    ...(bundleRoot ? { additionalReadRoots: [bundleRoot] } : {}),
+    protectedPrefixes: probe ? [] : [join(control?.managedRoot ?? workspace, '.adf-supervisor')],
+    ...(control ? { privateReadRoots: control.privateReadRoots, supervised: true } : {}),
+    ...(probe ? { denyNetwork: true } : {}),
+  };
+}
+
 /** Host-only boundary; the Codex CLI's own sandbox alone does not restrict host reads. */
 export function isolatedCodexCommand(
   executable: string,
   args: readonly string[],
   workspace: string,
+  control?: AgentControlPaths,
+  probe = false,
 ) {
-  if (!codexIsolationAvailable()) {
-    throw new RpcFault(
-      'debug_isolation_refused',
-      'Codex requires a supported OS isolation boundary',
-    );
-  }
-  const readRoots = [
-    '/System/Library',
-    '/System/Cryptexes/OS',
-    '/System/Volumes/Preboot/Cryptexes/OS',
-    '/usr',
-    '/bin',
-    '/sbin',
-    '/Library/Apple',
-    '/Library/Preferences',
-    '/Library/Keychains',
-    '/Library/Security',
-    '/opt/homebrew',
-    '/private/etc',
-    '/dev',
-    '/private/var/db',
-    '/private/var/run',
-    workspace,
-  ];
-  const binDir = dirname(executable);
-  const standalonePackagePattern =
-    /[/\\]\.codex[/\\]packages[/\\]standalone[/\\]releases[/\\][^/\\]+[/\\]bin$/;
-  const bundleRoot = standalonePackagePattern.test(binDir) ? dirname(binDir) : undefined;
-  const helperPaths = ['codex-exec-server', 'codex-code-mode-host'].map(name => join(binDir, name));
-  const executableReads = [
-    ...[executable, ...helperPaths].map(path => `(literal ${quote(path)})`),
-    ...(bundleRoot ? [`(subpath ${quote(bundleRoot)})`] : []),
-  ].join(' ');
-  const profile = [
-    '(version 1)(allow default)(deny file-read*)(deny file-write*)',
-    '(allow file-read-metadata)',
-    `(allow file-read* (literal "/") ${readRoots.map(path => `(subpath ${quote(path)})`).join(' ')} ${executableReads})`,
-    `(allow file-write* (subpath ${quote(workspace)}) (literal "/dev/null"))`,
-    `(deny file-read* file-write* (prefix ${quote(join(workspace, '.adf-supervisor'))}))`,
-  ].join('');
-  return { executable: '/usr/bin/sandbox-exec', args: ['-p', profile, executable, ...args] };
+  return isolatedAgentCommand(codexIsolationPolicy(executable, args, workspace, control, probe));
 }
 
 export function probeCodex(executable: string, debug: boolean): Readonly<Record<string, string>> {
   const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'adf-codex-probe-')));
   try {
     const command = debug
-      ? isolatedCodexCommand(executable, ['--version'], workspace)
+      ? isolatedCodexCommand(executable, ['--version'], workspace, undefined, true)
       : { executable, args: ['--version'] };
     const version = execFileSync(command.executable, command.args, {
       cwd: workspace,

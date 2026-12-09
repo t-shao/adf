@@ -1,7 +1,7 @@
 # Stage 3A · Benchmark A — compiler optimization
 
 Build first with `pnpm build`. Run from the repository root on a macOS host with
-`/usr/bin/clang++`, `/usr/bin/python3`, Node, and the runtime's native candidate
+`${ADF_TEST_CXX:-clang++}`, `${ADF_PYTHON:-python3}`, Node, and the runtime's native candidate
 runner. The host uses the public `adf serve-stdio` entrypoint and an owner-only
 policy file; it does not access Driver internals.
 
@@ -54,3 +54,12 @@ called by the automated tests.
 `--run-fixed` is the separate fixed-trajectory fixture, documented in
 [the fixed benchmark](../stage3a-benchmark-a/README.md). Its objective scores
 are fixture values rather than timings.
+
+
+### Linux/macOS host prerequisites
+
+Build the repository first (`pnpm build`). Set `ADF_TEST_CXX` (or `CXX`) and
+`ADF_PYTHON` for non-default tools. Candidate evaluation requires a real
+Seatbelt (macOS) or Bubblewrap + Landlock (Linux) backend; confirm with `pnpm isolation --require candidate`.
+Debug Agent runs additionally require an available real Agent isolation backend.
+No model service is invoked without explicit real-mode selection.

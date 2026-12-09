@@ -1,6 +1,9 @@
 #include "adf_client.hpp"
 #include <fcntl.h>
 #include <sys/wait.h>
+#include <signal.h>
+#include <chrono>
+#include <thread>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -182,6 +185,26 @@ static void test_closed_stdio_transport(const std::filesystem::path& root) {
     std::cout << "PASS closed-stdio pipe transport regression" << std::endl;
 }
 
+static void test_dead_driver_transport() {
+    struct sigaction before = {};
+    sigaction(SIGPIPE, nullptr, &before);
+    Client client({"/bin/sh", "-c", "exit 0"});
+    // Wait for the child's input pipe to close before attempting a large frame.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    bool failed = false;
+    try {
+        client.call("inspect", Json::Object{{"padding", std::string(65536, 'x')}});
+    } catch (const std::exception&) {
+        failed = true;
+    }
+    struct sigaction after = {};
+    sigaction(SIGPIPE, nullptr, &after);
+    if (!failed || before.sa_handler != after.sa_handler) {
+        throw std::runtime_error("Dead driver transport must fail without altering SIGPIPE handler");
+    }
+    std::cout << "PASS dead-driver transport regression" << std::endl;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--adapter") {
         return adapter();
@@ -192,19 +215,21 @@ int main(int argc, char** argv) {
     try {
         test_blob_file_inputs(clients.parent_path());
         test_closed_stdio_transport(clients.parent_path());
+        test_dead_driver_transport();
     } catch (const std::exception& error) {
         std::cerr << "Regression failed: " << error.what() << std::endl;
         return 1;
     }
     auto matrix = clients / "conformance" / "matrix.py";
+    const char* python = std::getenv("ADF_PYTHON");
     std::vector<std::string> command{
-        "/opt/homebrew/bin/python3", matrix.string(), "--language", "cpp",
+        python ? python : "python3", matrix.string(), "--language", "cpp",
         "--adapter", executable.string(), "--adapter-mode"
     };
     std::vector<char*> args;
     for (auto& item : command) args.push_back(item.data());
     args.push_back(nullptr);
-    execv(args[0], args.data());
+    execvp(args[0], args.data());
     std::cerr << "Could not start shared matrix\n";
     return 1;
 }

@@ -33,10 +33,17 @@ import type {
   PreviewResult,
   RpcResponse,
 } from '@adf/protocol';
+import { requireAgentIsolation, hostPython as testPython } from '@adf/runtime';
 import { expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { edge, graph, bundle as graphBundle } from '../../../fixtures/templates/kernel.js';
-import { startWebServer } from '../src/index.js';
+import {
+  FIXTURE_ISOLATION,
+  fixtureHostEnabled,
+  registerNumericVerifier,
+  registerOfflineAgent,
+} from '../../runtime/tests/fixtures/offline-host.js';
+import type { startWebServer } from '../src/index.js';
 import {
   expandTemplateConfig,
   parseTemplateYaml,
@@ -44,6 +51,7 @@ import {
 } from '../src/templates/index.js';
 import { OutcomeStates } from '../src/web/studio.js';
 import { benchmarkBWorkflow } from './fixtures/benchmark-b-workflow.js';
+import { startFixtureStudio } from './fixtures/offline-studio.js';
 import { digest, policyFile, publicDriver } from './fixtures/public-driver.js';
 
 type Config = Record<string, unknown>;
@@ -79,7 +87,7 @@ function defaults(templateId: string): Config {
 }
 
 async function studio(options: Parameters<typeof startWebServer>[0]) {
-  const web = await startWebServer(options);
+  const web = await startFixtureStudio(options);
   const origin = `http://127.0.0.1:${web.port}`;
   const headers = {
     'X-ADF-Session-Token': web.sessionToken,
@@ -211,6 +219,21 @@ function fakeCodex(directory: string) {
     ].join('\n'),
     { mode: 0o700 },
   );
+  registerOfflineAgent(
+    executable,
+    'codex',
+    'codex-cli fixture',
+    ({ instructions, hasIncumbent }) => ({
+      files: {
+        'codex-last-message.txt':
+          instructions.includes('improved') && instructions.includes('new memory')
+            ? '13'
+            : hasIncumbent
+              ? '7'
+              : '10',
+      },
+    }),
+  );
   return executable;
 }
 
@@ -229,17 +252,33 @@ function fakeAgy(directory: string) {
     ].join('\n'),
     { mode: 0o700 },
   );
+  registerOfflineAgent(executable, 'agy', '1.5.26', ({ instructions, hasIncumbent }) => ({
+    files: {
+      candidate:
+        instructions.includes('improved') && instructions.includes('new memory')
+          ? '13'
+          : hasIncumbent
+            ? '7'
+            : '10',
+    },
+    agyResponse: { response: 'done' },
+  }));
   return executable;
 }
 
-function verifier(directory: string) {
-  return [
+function verifier(directory: string, minimum = 10) {
+  const script = [
     'import json, pathlib, sys',
     'score = int(pathlib.Path(sys.argv[1]).read_text())',
-    'passed = score >= 10',
+    `passed = score >= ${minimum}`,
     `pathlib.Path("diagnostic.txt").write_text("Compiler diagnostic: ${directory}/source.cpp\\nOPENAI_API_KEY=offline-fixture\\n")`,
     'pathlib.Path(sys.argv[4]).write_text(json.dumps({"hardGatePassed": passed, "metrics": {"score":score} if passed else {}, "diagnosticsRelativePath":"build/diagnostic.txt"}))',
   ].join('\n');
+  registerNumericVerifier(script, {
+    minimum,
+    diagnostic: `Compiler diagnostic: ${directory}/source.cpp\nOPENAI_API_KEY=offline-fixture\n`,
+  });
+  return script;
 }
 
 function compilerConfig(executable: string, script: string, input: Config) {
@@ -461,9 +500,11 @@ it.each(['codex', 'agy'] as const)(
         const drift = await session.api<Experiment>(path('source', 'proposal-compare'), driftInput);
         await session.complete(drift.baselineRunId);
         await session.web.close();
+        const extraReadRoot = join(directory, 'extra-read-root');
+        mkdirSync(extraReadRoot);
         session = await studio({
           dataDir,
-          allowReadRoots: [assets, directory],
+          allowReadRoots: [assets, extraReadRoot],
           trustedAgyExecutables: [executable],
           policyPath,
         });
@@ -502,7 +543,7 @@ it.each(['codex', 'agy'] as const)(
         verifierDigest: digest(script),
         testSetDigest: digest('fixture'),
         referenceOutputDigest: digest('10'),
-        toolchain: { version: 'fixture', verifierExecutable: '/usr/bin/python3' },
+        toolchain: { version: 'fixture', verifierExecutable: testPython() },
         compilerArgs: [],
         metric: 'score',
         direction: 'maximize',
@@ -907,7 +948,7 @@ it('round-trips allowlisted asset paths in structured YAML and forks future non-
   }
 }, 30000);
 
-it('redacts one startup policy snapshot and identifies an attached owner', async () => {
+it('[os-agent] redacts one startup policy snapshot and identifies an attached owner', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'adf-studio-policy-'));
   let session: Awaited<ReturnType<typeof studio>> | undefined;
   let owner: Awaited<ReturnType<typeof publicDriver>> | undefined;
@@ -1904,7 +1945,10 @@ it('uses only attributed ancestor attempts across an edited fork-of-fork', async
     expect(experiment.spec.generatorPermissionPolicyDigest).toBe(
       computeCanonicalDigest({
         trustedExecution: true,
-        codex: { sandbox: 'read-only' },
+        codex: {
+          sandbox: 'read-only',
+          isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+        },
       }),
     );
     await session.complete(experiment.baselineRunId);
@@ -1937,7 +1981,7 @@ it('fails closed for pending attached AGY policy but accepts compiled and frozen
       verifierDigest: digest(script),
       testSetDigest: digest('fixture'),
       referenceOutputDigest: digest('10'),
-      toolchain: { version: 'fixture', verifierExecutable: '/usr/bin/python3' },
+      toolchain: { version: 'fixture', verifierExecutable: testPython() },
       compilerArgs: [],
       metric: 'score',
       direction: 'maximize',
@@ -2058,7 +2102,7 @@ it('fails closed for pending attached AGY policy but accepts compiled and frozen
       computeCanonicalDigest({
         trustedExecution: true,
         agy: {
-          isolation: 'seatbelt',
+          isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
           sandbox: true,
           addDirectories: false,
           slashCommands: false,
@@ -2242,7 +2286,13 @@ async function expectCodexComparison(
   expect(experiment.status).toBe('running');
   expect(experiment.proposal.proposedBundleDigest).toBe(proposed.bundleDigest);
   expect(experiment.spec.generatorPermissionPolicyDigest).toBe(
-    computeCanonicalDigest({ trustedExecution: true, codex: { sandbox: 'read-only' } }),
+    computeCanonicalDigest({
+      trustedExecution: true,
+      codex: {
+        sandbox: 'read-only',
+        isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+      },
+    }),
   );
   await session.complete(experiment.baselineRunId);
   await session.complete(experiment.proposedRunId);
@@ -3128,7 +3178,7 @@ it('matches deterministic best-evaluated exits for low, inherited high, and reje
           },
         );
       },
-      directory => verifier(directory).replace('passed = score >= 10', 'passed = score >= 3'),
+      directory => verifier(directory, 3),
     );
   }
 }, 60000);
@@ -3257,7 +3307,13 @@ it('replaces an earlier shell candidate when an optional Gate input is guarantee
       });
       expect(experiment.status).toBe('running');
       expect(experiment.spec.generatorPermissionPolicyDigest).toBe(
-        computeCanonicalDigest({ trustedExecution: true, codex: { sandbox: 'read-only' } }),
+        computeCanonicalDigest({
+          trustedExecution: true,
+          codex: {
+            sandbox: 'read-only',
+            isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+          },
+        }),
       );
       for (const forkId of [experiment.baselineRunId, experiment.proposedRunId]) {
         const atGate = await session.submit(forkId);
@@ -3583,7 +3639,13 @@ it('preserves guaranteed presence through chained optional Gate overwrites and r
         });
         expect(experiment.status).toBe('running');
         expect(experiment.spec.generatorPermissionPolicyDigest).toBe(
-          computeCanonicalDigest({ trustedExecution: true, codex: { sandbox: 'read-only' } }),
+          computeCanonicalDigest({
+            trustedExecution: true,
+            codex: {
+              sandbox: 'read-only',
+              isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+            },
+          }),
         );
         for (const forkId of [experiment.baselineRunId, experiment.proposedRunId]) {
           const atFirstGate = await session.submit(forkId);
@@ -3979,7 +4041,13 @@ it('preserves guaranteed seeded carry across an abort and replaces the shell can
       });
       expect(experiment.status).toBe('running');
       expect(experiment.spec.generatorPermissionPolicyDigest).toBe(
-        computeCanonicalDigest({ trustedExecution: true, codex: { sandbox: 'read-only' } }),
+        computeCanonicalDigest({
+          trustedExecution: true,
+          codex: {
+            sandbox: 'read-only',
+            isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+          },
+        }),
       );
       for (const forkId of [experiment.baselineRunId, experiment.proposedRunId]) {
         const first = await session.wait(forkId);

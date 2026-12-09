@@ -2,7 +2,7 @@ use std::process::Command;
 
 fn matrix(case: &str) {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../conformance/matrix.py");
-    let status = Command::new("/opt/homebrew/bin/python3")
+    let status = Command::new(std::env::var_os("ADF_PYTHON").unwrap_or_else(|| "python3".into()))
         .args([
             script,
             "--language",

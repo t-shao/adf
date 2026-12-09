@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { CompareResult, InspectRunResult, PreviewResult } from '@adf/protocol';
 import type { ControlledExperimentSpec } from '@adf/runtime';
+import { requireAgentIsolation, hostPython as testPython } from '@adf/runtime';
 import { expect, it } from 'vitest';
 import {
   type AssetRef,
@@ -17,6 +18,12 @@ import {
   resolveGraphOutputs,
   type WorkflowBundle,
 } from '../../kernel/src/index.js';
+import {
+  FIXTURE_ISOLATION,
+  fixtureHostEnabled,
+  registerNumericVerifier,
+  registerOfflineAgent,
+} from '../../runtime/tests/fixtures/offline-host.js';
 import { benchmarkBWorkflow } from './fixtures/benchmark-b-workflow.js';
 import {
   digest,
@@ -130,7 +137,10 @@ async function freezeExperiment(
     permissionPolicyDigest: computeCanonicalDigest({ trustedExecution: true }),
     generatorPermissionPolicyDigest: computeCanonicalDigest({
       trustedExecution: true,
-      codex: { sandbox: 'read-only' },
+      codex: {
+        sandbox: 'read-only',
+        isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+      },
     }),
     reportSelectionPolicy: 'final_incumbent_fresh_only',
     evalGateSpec: {
@@ -343,6 +353,19 @@ it.each(['prepare_baseline', 'B'] as const)(
       ].join('\n')}\n`,
       { mode: 0o700 },
     );
+    registerOfflineAgent(executable, 'codex', 'codex-cli mock', ({ instructions, readInput }) => {
+      expect(readInput('draft')).toBe('10');
+      const score = instructions.startsWith('baseline')
+        ? '10'
+        : instructions.startsWith('improved')
+          ? '13'
+          : instructions.startsWith('regressed')
+            ? '7'
+            : undefined;
+      if (score === undefined) throw new Error('Unknown Benchmark B fixture prompt');
+      return { files: { 'codex-last-message.txt': score } };
+    });
+    registerNumericVerifier(verifier, { allowedScores: [7, 10, 13] });
     const prompt = (content: string): AssetRef => ({
       id: 'candidate-prompt',
       version: 1,
@@ -355,7 +378,7 @@ it.each(['prepare_baseline', 'B'] as const)(
       verifierDigest: digest(verifier),
       testSetDigest: digest('[7,10,13]'),
       referenceOutputDigest: digest('[]'),
-      toolchain: { version: 'offline', verifierExecutable: '/usr/bin/python3' },
+      toolchain: { version: 'offline', verifierExecutable: testPython() },
       compilerArgs: [],
       metric: 'score',
       direction: 'maximize',
@@ -370,12 +393,11 @@ it.each(['prepare_baseline', 'B'] as const)(
     const tampered = build(improvedPrompt, position);
     const policy = join(directory, 'policy.json');
     policyFile(policy, [baseline, improved, regressed, tampered], verifier);
-    const driver = await publicDriver(dataDir, [
-      '--policy',
-      policy,
-      '--codex-executable',
-      executable,
-    ]);
+    const driver = await publicDriver(
+      dataDir,
+      ['--policy', policy, '--codex-executable', executable],
+      fixtureHostEnabled,
+    );
     let closed = false;
     try {
       for (const content of [
@@ -489,7 +511,7 @@ it.each(['prepare_baseline', 'B'] as const)(
       expect(workspaceSnapshot(workspace)).toStrictEqual(files);
       await driver.close();
       closed = true;
-      const restarted = await publicDriver(dataDir);
+      const restarted = await publicDriver(dataDir, [], fixtureHostEnabled);
       try {
         for (const experiment of [accepted, declined]) {
           expect(await restarted.call('compare', experiment.params)).toStrictEqual(

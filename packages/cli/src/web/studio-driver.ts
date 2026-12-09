@@ -3,6 +3,8 @@ import type { RpcResponse } from '@adf/protocol';
 export interface StudioDriver {
   call(method: string, params: Record<string, unknown>): Promise<RpcResponse>;
   blob(digest: string, maxBytes?: number): Promise<Buffer>;
+  /** Frozen host evidence for prospective permission digests, never execution authority. */
+  agentIsolationEvidence(): string;
 }
 
 export class StudioFault extends Error {
