@@ -1,8 +1,18 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { hostToolVersion, resolveHostTool } from '../src/execution/host-tools.js';
+import { hostCompiler, hostToolVersion, resolveHostTool } from '../src/execution/host-tools.js';
 import {
   agentIsolationCapability,
   candidateIsolationCapability,
@@ -32,6 +42,34 @@ it('resolves only executable regular files from owner-configured absolute paths'
   chmodSync(executable, 0o600);
   expect(() => resolveHostTool(executable)).toThrow('Host tool unavailable');
 });
+
+it('validates a compiler symlink target while preserving its invocation name', () => {
+  const target = join(directory, 'clang');
+  const alias = join(directory, 'clang++');
+  writeFileSync(target, '#!/bin/sh\nprintf "%s 1.2.3\\n" "$0"\n', { mode: 0o700 });
+  symlinkSync(target, alias);
+  vi.stubEnv('PATH', directory);
+  vi.stubEnv('ADF_TEST_CXX', 'clang++');
+  expect(resolveHostTool('clang++')).toBe(target);
+  expect(hostCompiler()).toBe(alias);
+  expect(hostToolVersion(hostCompiler())).toBe(`${alias} 1.2.3`);
+  chmodSync(target, 0o600);
+  expect(() => hostCompiler()).toThrow('Host tool unavailable');
+});
+
+it('links a trusted static C++ fixture with the configured host compiler driver', () => {
+  const source = join(directory, 'static.cpp');
+  const executable = join(directory, 'static');
+  // This is an owner-controlled test fixture; never execute candidate code here.
+  writeFileSync(
+    source,
+    '#include <iostream>\n#include <vector>\nint main() { std::vector<int> v{1, 2}; std::cout << v.size(); }\n',
+  );
+  execFileSync(hostCompiler(), ['-O2', '-std=c++17', source, '-o', executable], {
+    timeout: 15_000,
+  });
+  expect(existsSync(executable)).toBe(true);
+}, 20_000);
 
 it('reports actual capabilities without treating an unavailable backend as usable', () => {
   const capabilities = inspectIsolationCapabilities();

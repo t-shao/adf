@@ -86,6 +86,7 @@ async function manifest() {
     toolchain: {
       version: hostToolVersion(compiler),
       verifierExecutable: hostPython(), compilerExecutable: compiler,
+      compilerRealPath: realpathSync(compiler),
     },
     compilerArgs: ['-O2', '-std=c++17'],
     metric: 'equivalence_cases',

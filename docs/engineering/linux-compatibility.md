@@ -33,7 +33,10 @@ Bubblewrap 的基础能力检查也因 UID 映射不可用而失败。不得通�
 - `ADF_NODE_INCLUDE_DIR`：与 Node 运行时版本一致的原生头文件目录（包含 `node_api.h`）。
   默认使用 Node 可执行文件相邻的 `../include/node`。
 - 配置工具可使用绝对路径或 owner PATH 中的命令名，忽略相对 PATH 条目并解析 realpath；
-  模板/Benchmark 将具体解释器路径、工具版本和参数写入冻结清单。Debug 的信任仍由
+  模板/Benchmark 将具体解释器路径、工具版本和参数写入冻结清单。编译器保留实际
+  调用入口名（例如 clang++），验证其真实目标为可执行普通文件，并在新 Benchmark
+  清单中另记 compilerRealPath；不能把 clang++ 软链接解析为 clang 后直接调用，
+  因为两者的默认链接模式不同。Debug 的信任仍由
   精确 Node/Verifier 摘要与宿主策略授予，PATH 查找不等于授权。候选工具必须同时位于
   隔离后端允许的读/执行范围；禁止为了自定义安装位置任意暴露宿主目录。
 - `ADF_NODE`、`ADF_CODEX_EXECUTABLE`、`ADF_AGY_EXECUTABLE` 用于显式选择相应宿主工具；
@@ -96,7 +99,7 @@ Linux 真实 Agent + Candidate 双层方案、宿主前置条件、验证步骤�
 | 检查 | 实测结果 |
 |---|---|
 | `pnpm check`、`pnpm build`、`pnpm typecheck` | 通过 |
-| `pnpm test:portable` | 383 passed / 69 skipped / 0 failed（首轮）<br>445 passed / 12 skipped / 0 failed（目标 A 解耦后）<br>447 passed / 12 skipped / 0 failed（目标 B 后端实现后）<br>460 passed / 12 skipped / 0 failed（trusted-only 宿主策略后） |
+| `pnpm test:portable` | 383 passed / 69 skipped / 0 failed（首轮）<br>445 passed / 12 skipped / 0 failed（目标 A 解耦后）<br>447 passed / 12 skipped / 0 failed（目标 B 后端实现后）<br>460 passed / 12 skipped / 0 failed（trusted-only 宿主策略后）<br>462 passed / 12 skipped / 0 failed（编译器调用入口修复后） |
 | `pnpm test` / `pnpm test:candidate` | 隔离预检失败，未运行系统用例 |
 | Python / C++ / Rust C1–C3 | 三语言均通过 |
 | C4 | 真实 Candidate 隔离不可用；portable 明确排除 |

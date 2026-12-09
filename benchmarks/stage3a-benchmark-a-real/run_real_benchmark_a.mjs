@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { canonicalJson, computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
 import { hostCompiler, hostPython, hostToolVersion } from '../../packages/runtime/dist/index.js';
-import { advanceRounds, connect, digest, put, readEvents } from './host.mjs';
+import { advanceRounds, connect, digest, get, put, readEvents } from './host.mjs';
 import { workflow } from './workflow.mjs';
 
 const { values } = parseArgs({
@@ -46,6 +46,7 @@ const manifest = canonicalJson({
   toolchain: {
     version: hostToolVersion(compiler),
     verifierExecutable: hostPython(), compilerExecutable: compiler,
+    compilerRealPath: realpathSync(compiler),
   },
   compilerArgs: ['-O2', '-std=c++17'],
   metric: 'speedup',
@@ -202,7 +203,33 @@ async function run() {
         incumbentIteration: winner?.iteration ?? null,
       };
     });
-    assert(winner, 'No valid candidate');
+    if (!winner) {
+      const failures = loop.candidates.map(candidate => {
+        const report = candidate.reportRef.evalReport;
+        return {
+          iteration: candidate.iteration,
+          failureCategory: report.failureCategory,
+          diagnosticsDigest: report.diagnosticsRef?.digest,
+        };
+      });
+      // Only the fixed/mock fixtures may include compiler diagnostic text in CI.
+      // Real model-produced candidate diagnostics remain in CAS.
+      if (!real) {
+        const diagnostic = failures.find(failure => failure.diagnosticsDigest)?.diagnosticsDigest;
+        if (diagnostic) {
+          try {
+            const bytes = await get(call, diagnostic);
+            console.error('Benchmark A fixture diagnostic:', bytes.subarray(0, 2048).toString('utf8'));
+          } catch {
+            // Preserve the original benchmark failure and its CAS attribution.
+          }
+        }
+      }
+      assert(
+        winner,
+        `No valid candidate; compiler=${compiler}; realPath=${realpathSync(compiler)}; failures=${JSON.stringify(failures)}`,
+      );
+    }
     assert.deepEqual(loop.incumbent, winner);
     assert.deepEqual(state.outputs.bestCandidate, winner.candidateRef);
     assert.deepEqual(state.outputs.bestReport, winner.reportRef);

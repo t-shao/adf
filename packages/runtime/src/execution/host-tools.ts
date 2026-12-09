@@ -3,7 +3,7 @@ import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 
 /** Resolve an owner-configured tool. Never use this as authorization for workflow input. */
-export function resolveHostTool(configured: string): string {
+function resolveConfiguredHostTool(configured: string, preserveInvocationPath: boolean): string {
   const paths = isAbsolute(configured)
     ? [configured]
     : !configured || configured.includes('/') || configured.includes('\\')
@@ -17,13 +17,17 @@ export function resolveHostTool(configured: string): string {
       const resolved = realpathSync(path);
       accessSync(resolved, constants.X_OK);
       if (statSync(resolved).isFile()) {
-        return resolved;
+        return preserveInvocationPath ? path : resolved;
       }
     } catch {
       // Continue only through the owner's absolute PATH entries.
     }
   }
   throw new Error(`Host tool unavailable: ${configured}`);
+}
+
+export function resolveHostTool(configured: string): string {
+  return resolveConfiguredHostTool(configured, false);
 }
 
 export function hostToolVersion(executable: string): string {
@@ -46,5 +50,7 @@ export function hostPython(): string {
 }
 
 export function hostCompiler(): string {
-  return resolveHostTool(process.env.ADF_TEST_CXX ?? process.env.CXX ?? 'clang++');
+  // Compiler drivers such as Clang select C++ linking from the invocation name.
+  // Validate the resolved target, but retain the configured executable entrypoint.
+  return resolveConfiguredHostTool(process.env.ADF_TEST_CXX ?? process.env.CXX ?? 'clang++', true);
 }

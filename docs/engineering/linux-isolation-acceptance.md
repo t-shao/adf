@@ -136,3 +136,13 @@ capability 诊断、kernel/工具版本及 CI run 证据，才可把目标 B 标
 - 实际 Candidate probe: Landlock ABI probe failed: Function not implemented。
 - test:isolation / 完整系统门禁必须在预检失败处退出非零，12 项没有在当前实例执行。
 - Linux 正式运行平台安全验收未通过；真实 Linux Runner 和 macOS 回归仍为外部前置条件。
+
+### GitHub-hosted Linux Runner 验收记录（2026-12-09）
+
+在 [System / ubuntu-24.04](https://github.com/t-shao/adf/actions/runs/48272434759/job/148193446777)
+的真实预检中，Bubblewrap 已安装，但在私有 network namespace 初始化阶段返回
+`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`。
+Agent 与 Candidate 均因此拒绝，测试命令非零退出；12 项系统测试和完整 native C4 未执行。
+这与受限 Codex Cloud 实例的 Bubblewrap UID 映射 / Landlock ENOSYS 原因不同，
+不能由 Portable 成绩替代。该 Runner 尚不能承担真实 OS 隔离验收，
+须使用通过相同预检的专用 Linux Runner；不得关闭 namespace 或降低调用权限限制来通过测试。
