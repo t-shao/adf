@@ -2,7 +2,10 @@
 
 ## 1. 状态和选型
 
-已实现生产路径上的两个 Linux 后端，但尚未在支持对应内核能力的真实宿主完成安全验收。
+已实现两个生产 Linux 后端，并于 2026-12-09 在官方维护的 Ubuntu 22.04 GitHub-hosted
+Runner（6.8.0-1073-azure、Bubblewrap 0.13.1、匹配 ABI 的 Linux 6.8 UAPI）完成真实
+验收：Agent 与 Candidate 预检均通过，完整 System 474/474、原 12 项 OS 用例无跳过，
+三语言 C1–C4 通过。真实验收仅覆盖实测宿主，不免除其他宿主的逐次能力预检。
 受限云环境此前返回 Landlock ENOSYS、Bubblewrap UID mapping 不可用。不能把代码编译、
 portable regression 或命令参数检查当作真实 OS 安全证明。
 
@@ -135,7 +138,7 @@ capability 诊断、kernel/工具版本及 CI run 证据，才可把目标 B 标
   non-setuid /usr/bin/bwrap（当前云的 bwrap 所有权映射不符合宿主前置条件）。
 - 实际 Candidate probe: Landlock ABI probe failed: Function not implemented。
 - test:isolation / 完整系统门禁必须在预检失败处退出非零，12 项没有在当前实例执行。
-- Linux 正式运行平台安全验收未通过；真实 Linux Runner 和 macOS 回归仍为外部前置条件。
+- 上述为受限云实例的历史记录；该实例仍不具备真实隔离能力。后续合格 CI 验收见下文。
 
 ### GitHub-hosted Linux Runner 验收记录（2026-12-09）
 
@@ -149,7 +152,7 @@ Agent 与 Candidate 均因此拒绝，测试命令非零退出；12 项系统测
 
 ### 官方维护 Runner 兼容性验证
 
-Linux System CI 试用官方维护的 Ubuntu 22.04 镜像（官方镜像清单报告 6.8
+Linux System CI 使用官方维护的 Ubuntu 22.04 镜像（官方镜像清单报告 6.8
 内核），Ubuntu 24.04 继续运行 Portable。镜像版本不是验收证据：所有真实能力预检、
 系统用例、native C1–C4 及既有安全断言保持原样。不得为了成功修改宿主安全策略；
 若该镜像仍不满足能力要求，则必须使用符合原文档条件的专用 Runner。
@@ -161,4 +164,23 @@ linux-libc-dev 5.15 缺少 ABI 3 的 UAPI 声明，因此原预检正确拒绝�
 SELinux 支持、非 setuid root-owned 安装）和官方 Linux 6.8 的 Landlock UAPI
 头文件（固定 commit 与 SHA-256、仅编译期 include 路径）。不修改宿主 LSM、
 namespace、seccomp 或权限策略，也不修改 Runtime 原有能力判断。
-具体入口为 `scripts/ci-linux-isolation-toolchain.sh`；必须重新实测原完整门禁。
+具体入口为 `scripts/ci-linux-isolation-toolchain.sh`；每次运行必须实测原完整门禁。
+
+### 真实安全门禁通过（2026-12-09）
+
+实际 [Linux System PR CI](https://github.com/t-shao/adf/actions/runs/48281171283/job/148223824422)
+与 [push CI](https://github.com/t-shao/adf/actions/runs/48281156090/job/148223772098) 在
+提交 `b4c0322` 上均通过：
+
+- 实际 kernel 6.8.0-1073-azure x86_64，Bubblewrap 0.13.1，使用校验的 Linux 6.8 UAPI。
+- 原始预检：Agent available=true / bubblewrap；Candidate available=true / bubblewrap-landlock。
+- Kernel 134、Protocol 7、SDK 3、Runtime 187、CLI 143，共 474 passed / 0 skipped / 0 failed，
+  包含原 12 项真实 OS 用例、严格 C++ 编译及原读写/网络/凭据断言。
+- Python、C++、Rust 完整 C1–C4 均通过，无真实模型调用或 API Key。
+- [macOS System CI](https://github.com/t-shao/adf/actions/runs/48279297661/job/148217240300)
+  在 Xcode 工具链修复后同样 474/474 及完整 C1–C4 通过。
+- Ubuntu 24.04 hosted Runner 和受限 Codex Cloud 仍不具备已验证的真实隔离能力；
+  Portable 仅用于开发验证，不将镜像替换或构建结果当作安全证明。
+
+此记录满足目标 B 约定的真实 Linux 与 macOS 系统验收条件，不改变任意新宿主
+的 fail-closed 前置条件。保留完整原始 CI 记录，并持续运行同一安全门禁。

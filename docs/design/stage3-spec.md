@@ -135,7 +135,7 @@ Profile 由数据目录的实际 owner 决定，RPC/Bundle 无权切换。参见
   - 首版**不开放任意 `--add-dir`**，输入资产统一经 CAS 物化至 attempt 工作区；
   - 隔离 `HOME` / 配置目录（`.adf-agy-home`），受控超时（默认 300s，`timeoutMs` 范围 1000–900000，CLI 使用带 `s` 后缀的 duration）。
 - **跨平台 Debug 隔离底线**：
-  - 仅 `--sandbox` 与工作目录不足以证明读写隔离；Debug 模式下须复用与 `codex@1` 同级的真实 OS 沙箱包装（`isolatedAgyCommand`），验证允许读根、工作区写边界与 AGY 专用隔离凭据；边界无法建立时直接拒绝执行，绝不静默降级为非隔离执行。Agent capability 预检独立于 Candidate；macOS 保留 Seatbelt，Linux 实现 rootless Bubblewrap 私有 namespace，后端在真正的可用性探针通过后选择。Linux 后端尚待真实宿主安全验收。
+  - 仅 `--sandbox` 与工作目录不足以证明读写隔离；Debug 模式下须复用与 `codex@1` 同级的真实 OS 沙箱包装（`isolatedAgyCommand`），验证允许读根、工作区写边界与 AGY 专用隔离凭据；边界无法建立时直接拒绝执行，绝不静默降级为非隔离执行。Agent capability 预检独立于 Candidate；macOS 保留 Seatbelt，Linux 实现 rootless Bubblewrap 私有 namespace，后端在真正的可用性探针通过后选择。Linux 后端已在合格 Ubuntu 22.04 CI 完成真实宿主验收；其他宿主仍须预检。
 - **完整输出捕获与崩溃恢复**：
   - 鉴于 `supervisor-worker.mjs` 仅保留 4096 字节 stdout 预览，`agy@1` **不得依赖 stdout 预览解析 JSON**，而必须由受管输出文件捕获完整 JSON（设字节上限，例如 4 MiB），`collectResult` 区分 CLI 外层结构与模型结构化输出，校验声明端口与候选文件后生成带父血缘的 `ArtifactRef`；
   - 崩溃恢复复用同一 `collectResult`。
@@ -297,5 +297,5 @@ Runtime 保留持久 executions.workspace_path 为逻辑尝试根；Agent 可见
 恢复与凭据清理依据已冻结后端定位目录，不根据当前平台猜测。宽泛的、与数据目录或
 凭据源重叠的额外读根拒绝。Agent 仍具有既有模型网络权限；版本探针禁网；
 候选则始终独立网络 namespace。部署必须使用专用执行账户/宿主及受信系统工具。
-完整安全验收未通过前不宣称 Linux 正式运行平台，详见
+Linux 真实宿主验收证据、支持条件与持续门禁详见
 [Linux isolation acceptance](../engineering/linux-isolation-acceptance.md)。

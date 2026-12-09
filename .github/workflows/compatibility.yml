@@ -98,6 +98,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - name: Linux dedicated real isolation acceptance (12 tests)
+        if: runner.os == 'Linux'
+        run: pnpm test:isolation
       - name: Real OS isolation and offline integration
         run: pnpm test:${{ matrix.profile }}
       - name: Full native client conformance (C1–C4)

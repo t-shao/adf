@@ -6,11 +6,12 @@
 |---|---|---|---|
 | 格式、类型检查、构建、纯 Kernel / Protocol / SDK | 支持 | 支持 | 支持 |
 | Portable 离线业务测试 | 支持 | 支持 | 支持 |
-| Shell Evaluator 真实候选隔离 | Seatbelt | Bubblewrap + Landlock（实现，须真实验收） | 系统调用不支持时拒绝 |
-| Codex / AGY Debug 真实 Agent 隔离 | Seatbelt（须预检及系统测试） | Bubblewrap（实现，须真实验收） | 拒绝 |
+| Shell Evaluator 真实候选隔离 | Seatbelt | Bubblewrap + Landlock（Ubuntu 22.04 CI 已验收） | 系统调用不支持时拒绝 |
+| Codex / AGY Debug 真实 Agent 隔离 | Seatbelt（CI 已验收） | Bubblewrap（Ubuntu 22.04 CI 已验收） | 拒绝 |
 | 三语言客户端 | C1–C4 需候选隔离 | C1–C4 需候选隔离 | C1–C3；C4 需候选隔离 |
 
-此表描述实现与运行前置条件，不代表尚未运行的 CI 已通过。Linux 正式运行平台验收尚未完成。
+此表描述实现与运行前置条件。已在合格 Ubuntu 22.04 CI 与 macOS 15 CI 通过完整 System
+474/474 及三语言 C1–C4；每个其他宿主仍须独立通过预检，未检测环境不视为已验收。
 在现有云环境，真实 Candidate probe 输出 Landlock syscall `Function not implemented`；
 Bubblewrap 的基础能力检查也因 UID 映射不可用而失败。不得通过关闭隔离、改变运行
 策略或扩大宿主权限来规避该前置条件。
@@ -101,12 +102,14 @@ Linux 真实 Agent + Candidate 双层方案、宿主前置条件、验证步骤�
 授权、具备能力的自建 runner 可通过手动 readiness workflow 验收。仓库维护者在通过
 真实系统验收后配置合并门禁。
 
-## 后续未完成的安全工程
+## 真实系统验收记录与持续门禁
 
-- 在符合要求的真实 Linux VM 验证 Bubblewrap Agent 和 Bubblewrap + Landlock Candidate。
-  当前云不能提供真实隔离证据。
-- 复跑 Linux 完整 system、12 项安全门禁和三语言 C1–C4，macOS 全量回归。
-- 收集实际 CI 证据，确认正式运行平台验收与部署网络限制。
+- Linux：官方维护 Ubuntu 22.04、kernel 6.8.0-1073-azure、固定 Bubblewrap 0.13.1；
+  [CI 原始证据](https://github.com/t-shao/adf/actions/runs/48281171283/job/148223824422)。
+- macOS：[完整 System 及 native C1–C4](https://github.com/t-shao/adf/actions/runs/48279297661/job/148217240300)
+  已通过。两平台均完成全量 474 项测试以及原 12 项真实安全用例，无跳过。
+- Ubuntu 24.04 hosted Runner 不满足真实隔离预检，继续用于 Portable；受限云仍不能
+  提供真实隔离证据。任一实际部署环境必须通过相同隔离前置条件，不放宽安全策略。
 
 ## 2026-12-09 Linux 云环境验证记录（基于 de9f552 工作树改造）
 
@@ -119,7 +122,7 @@ Linux 真实 Agent + Candidate 双层方案、宿主前置条件、验证步骤�
 | C4 | 真实 Candidate 隔离不可用；portable 明确排除 |
 | C++ 原生文件与关闭 stdio、断开管道回归 | 通过 |
 | Stage 2A 真实 LLVM IR 离线 Benchmark | 通过；16 项数值等价校验通过 |
-| macOS System / Linux Candidate System CI | 已定义 workflow，未在本云实例运行 |
+| macOS System / Linux System CI | 远端合格 Runner 全量通过；未在本云实例运行 |
 
 验证使用 Node 24.22.3、pnpm 11.25.0、Clang 19.1.7、系统 Python 3 和 Rust 1.100.1，
 原生客户端 Cargo 测试使用 `--offline`。测试不使用真实模型服务或 API Key。
