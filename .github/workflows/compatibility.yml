@@ -71,7 +71,10 @@ jobs:
           cache: pnpm
       - name: Install Linux host toolchain
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang python3 libssl-dev bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y clang python3 libssl-dev libcap-dev libselinux1-dev meson ninja-build pkg-config xz-utils curl
+      - name: Provision pinned Linux isolation toolchain
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-linux-isolation-toolchain.sh
       - name: Report Linux isolation toolchain
         if: runner.os == 'Linux'
         run: |

@@ -153,3 +153,12 @@ Linux System CI 试用官方维护的 Ubuntu 22.04 镜像（官方镜像清单�
 内核），Ubuntu 24.04 继续运行 Portable。镜像版本不是验收证据：所有真实能力预检、
 系统用例、native C1–C4 及既有安全断言保持原样。不得为了成功修改宿主安全策略；
 若该镜像仍不满足能力要求，则必须使用符合原文档条件的专用 Runner。
+
+第一次 Ubuntu 22.04 验收（[CI](https://github.com/t-shao/adf/actions/runs/48280593434/job/148221798594)）：
+实际 kernel 为 6.8.0-1073-azure，但发行版 Bubblewrap 0.6.1 不支持 disable-userns，
+linux-libc-dev 5.15 缺少 ABI 3 的 UAPI 声明，因此原预检正确拒绝。
+该专用 CI runner 使用固定上游 Bubblewrap 0.13.1 发行包（SHA-256 校验、保留
+SELinux 支持、非 setuid root-owned 安装）和官方 Linux 6.8 的 Landlock UAPI
+头文件（固定 commit 与 SHA-256、仅编译期 include 路径）。不修改宿主 LSM、
+namespace、seccomp 或权限策略，也不修改 Runtime 原有能力判断。
+具体入口为 `scripts/ci-linux-isolation-toolchain.sh`；必须重新实测原完整门禁。
