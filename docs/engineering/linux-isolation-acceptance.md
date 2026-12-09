@@ -146,3 +146,10 @@ Agent 与 Candidate 均因此拒绝，测试命令非零退出；12 项系统测
 这与受限 Codex Cloud 实例的 Bubblewrap UID 映射 / Landlock ENOSYS 原因不同，
 不能由 Portable 成绩替代。该 Runner 尚不能承担真实 OS 隔离验收，
 须使用通过相同预检的专用 Linux Runner；不得关闭 namespace 或降低调用权限限制来通过测试。
+
+### 官方维护 Runner 兼容性验证
+
+Linux System CI 试用官方维护的 Ubuntu 22.04 镜像（官方镜像清单报告 6.8
+内核），Ubuntu 24.04 继续运行 Portable。镜像版本不是验收证据：所有真实能力预检、
+系统用例、native C1–C4 及既有安全断言保持原样。不得为了成功修改宿主安全策略；
+若该镜像仍不满足能力要求，则必须使用符合原文档条件的专用 Runner。

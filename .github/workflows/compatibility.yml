@@ -55,7 +55,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          # Use a separately maintained hosted image to test the unchanged
+          # rootless isolation contract. Ubuntu 24.04 remains in Portable.
+          - os: ubuntu-22.04
             profile: system
           - os: macos-15
             profile: system
@@ -70,6 +72,12 @@ jobs:
       - name: Install Linux host toolchain
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang python3 libssl-dev bubblewrap
+      - name: Report Linux isolation toolchain
+        if: runner.os == 'Linux'
+        run: |
+          uname -srm
+          /usr/bin/bwrap --version
+          dpkg-query -W linux-libc-dev
       - name: Select the preinstalled macOS Command Line Tools
         if: runner.os == 'macOS'
         shell: bash
