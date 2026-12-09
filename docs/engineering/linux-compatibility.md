@@ -48,6 +48,10 @@ pnpm isolation
 pnpm test:portable
 ```
 
+Codex Cloud 日常开发可使用 [可复用 Portable 环境配置](cloud-environment.md)
+中的 `bash scripts/cloud-portable.sh prepare` 和 `bash scripts/cloud-portable.sh verify`，
+无需重复手工设置本机工具链路径。
+
 ## 测试门禁
 
 | 命令 | 意义 |
