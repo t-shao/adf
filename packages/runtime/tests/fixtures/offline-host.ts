@@ -45,6 +45,8 @@ type MeasurementFixture = {
   readonly allowedScores?: readonly number[];
   readonly constantScore?: number;
   readonly equality?: boolean;
+  readonly metric?: string;
+  readonly failureCategory?: 'correctness_failed' | 'candidate_compile_error';
 };
 const agents = new Map<string, AgentFixture>();
 const verifiers = new Map<string, MeasurementFixture>();
@@ -198,7 +200,10 @@ function fixtureEvaluator(): RunnerPlugin {
             'handoff/result.json',
             JSON.stringify({
               hardGatePassed: passed,
-              metrics: passed ? { score } : {},
+              metrics: passed ? { [fixture.metric ?? 'score']: score } : {},
+              ...(!passed && fixture.failureCategory
+                ? { failureCategory: fixture.failureCategory }
+                : {}),
               ...(fixture.diagnostic !== undefined
                 ? { diagnosticsRelativePath: 'build/diagnostic.txt' }
                 : {}),
