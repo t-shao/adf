@@ -78,6 +78,21 @@ Stage 3A 补齐统一宿主配置装配（单写者启动时读取，只读不�
 
 ---
 
+#### 2.1.1 宿主级 trusted-only 部署（Linux / macOS）
+
+宿主策略可选 `"deployment": "trusted-only"`，并指定 `trustedBundles`（完整 Bundle
+摘要数组）及既有 `trustedExecution`（完整 Exec 节点摘要数组）。省略 deployment 或设为
+`"standard"` 保持原有行为；只有 trusted-only 接受 trustedBundles，空数组拒绝全部新工作流。
+
+此部署允许已批准的 router 以及固定的数据文件复制/检查操作，不依赖 Agent/Candidate OS
+隔离能力。Runtime 在 Production 和 Debug 的 run、fork、未来执行预览与后续执行前校验，
+遍历所有图（含未执行分支）。Agent、Candidate/Evaluator、任意解释器及 Git 产物执行路径
+不属于该部署，任何摘要授权都不能解除此限制。切换策略前检查未终结 Run 与持久化
+outbox：若存在不符合新策略的工作流，拒绝启动且保留状态。终结 Run 的只读查询不受影响。
+Profile 由数据目录的实际 owner 决定，RPC/Bundle 无权切换。参见
+[宿主执行策略使用说明](../engineering/trusted-only-deployment.md)。
+
+
 ### 2.2 三语言薄客户端与统一互操作矩阵（`clients/{python,cpp,rust}`）
 
 #### 目录布局与依赖原则

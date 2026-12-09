@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { computeCanonicalDigest, type ExecStepNode } from '@adf/kernel';
+import { computeCanonicalDigest, type ExecStepNode, type WorkflowBundle } from '@adf/kernel';
+import { RpcFault } from '@adf/protocol';
 import type { PolicyProvider } from './compiler.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
 
@@ -105,9 +106,110 @@ function trustedNode(node: ExecStepNode, rules: readonly TrustedNode[]): boolean
   );
 }
 
+export interface TrustedOnlyPolicy {
+  readonly trustedBundles: readonly string[];
+  readonly trustedNode: (node: ExecStepNode) => boolean;
+}
+
+export const trustedOnlyNotice =
+  'ADF trusted-only: approved deterministic workflows only; shell tools run with the Driver OS user, not Attempt OS isolation. Use a dedicated data directory and do not expose secrets or host management sockets.';
+
+function dataPort(port: { readonly kind: string }): boolean {
+  return ['text', 'json', 'file'].includes(port.kind);
+}
+
+// Only fixed data-file operations are supported in this deployment. Exact digest
+// approval does not turn an arbitrary executable into a safe host tool.
+function deterministicShell(node: ExecStepNode): boolean {
+  const { executable, args, inputFiles, outputSpecs } = node.config;
+  if (!Array.isArray(args) || !record(inputFiles) || !record(outputSpecs)) {
+    return false;
+  }
+  const inputs = Object.entries(inputFiles);
+  const outputs = Object.entries(outputSpecs);
+  const safeName = (value: unknown): value is string =>
+    typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
+  if (
+    inputs.length !== 1 ||
+    !Object.keys(node.inputs).every(port => Object.hasOwn(inputFiles, port)) ||
+    !safeName(inputs[0]?.[1]) ||
+    !node.inputs[inputs[0]![0]]?.required
+  ) {
+    return false;
+  }
+  const [inputPort, inputPath] = inputs[0]!;
+  const inputArg = `{{input.${inputPort}}}`;
+  if (executable === '/bin/cp' || executable === '/usr/bin/cp') {
+    const output = outputs[0];
+    return (
+      outputs.length === 1 &&
+      output !== undefined &&
+      record(output[1]) &&
+      safeName(output[1].relativePath) &&
+      inputPath !== output[1].relativePath &&
+      args.length === 2 &&
+      args[0] === inputArg &&
+      args[1] === `{{output.${output[0]}}}`
+    );
+  }
+  return (
+    (executable === '/bin/test' || executable === '/usr/bin/test') &&
+    outputs.length === 0 &&
+    Object.keys(node.outputs).length === 0 &&
+    args.length === 2 &&
+    (args[0] === '-f' || args[0] === '-s') &&
+    args[1] === inputArg
+  );
+}
+
+export function assertTrustedOnlyBundle(policy: TrustedOnlyPolicy, bundle: WorkflowBundle): void {
+  const refuse = (reason: string): never => {
+    throw new RpcFault('validation_failed', `trusted-only: ${reason}`);
+  };
+  if (!policy.trustedBundles.includes(bundle.bundleDigest)) {
+    refuse('bundle digest is not approved by the host');
+  }
+  for (const graph of Object.values(bundle.graphs)) {
+    if (
+      !Object.values(graph.inputs).every(dataPort) ||
+      !Object.values(graph.outcomes).every(outcome =>
+        Object.values(outcome.outputs).every(dataPort),
+      )
+    ) {
+      refuse('only data artifacts are supported');
+    }
+    for (const node of Object.values(graph.nodes)) {
+      if (
+        node.kind === 'gate' &&
+        (!Object.values(node.inputs).every(dataPort) ||
+          (node.rejectFeedbackOutput && !dataPort(node.rejectFeedbackOutput.spec)))
+      ) {
+        refuse('only data artifacts are supported');
+      }
+      if (node.kind !== 'exec') continue;
+      if (
+        !Object.values(node.inputs).every(dataPort) ||
+        !Object.values(node.outputs).every(dataPort)
+      ) {
+        refuse('only data artifacts are supported');
+      }
+      if (node.runner.id === 'builtin:router' && node.runner.version === 1) continue;
+      if (
+        node.runner.id !== 'shell-exec' ||
+        node.runner.version !== 1 ||
+        !policy.trustedNode(node) ||
+        !deterministicShell(node)
+      ) {
+        refuse('runner or command is not an approved deterministic host operation');
+      }
+    }
+  }
+}
+
 export interface HostPolicy {
   readonly policy: PolicyProvider;
   readonly debugCredentials: AdapterDebugCredentials;
+  readonly trustedOnly?: TrustedOnlyPolicy;
 }
 
 /** Exact template bindings include executable, arguments, ports and evaluator manifest digest. */
@@ -121,8 +223,20 @@ export function loadHostPolicy(path: string): HostPolicy {
   if (
     !record(raw) ||
     !Object.keys(raw).every(key =>
-      ['trustedExecution', 'trustedEvaluators', 'debugCredentials'].includes(key),
+      [
+        'trustedExecution',
+        'trustedEvaluators',
+        'debugCredentials',
+        'deployment',
+        'trustedBundles',
+      ].includes(key),
     ) ||
+    (raw.deployment !== undefined &&
+      raw.deployment !== 'standard' &&
+      raw.deployment !== 'trusted-only') ||
+    (raw.deployment === 'trusted-only'
+      ? !Array.isArray(raw.trustedBundles) || !raw.trustedBundles.every(isDigest)
+      : raw.trustedBundles !== undefined) ||
     !Array.isArray(raw.trustedExecution) ||
     !raw.trustedExecution.every(validRule) ||
     (raw.trustedEvaluators !== undefined &&
@@ -165,5 +279,16 @@ export function loadHostPolicy(path: string): HostPolicy {
       });
     return trusted ? { permissionPolicy: { trustedExecution: true } } : {};
   };
-  return { policy, debugCredentials };
+  return {
+    policy,
+    debugCredentials,
+    ...(raw.deployment === 'trusted-only'
+      ? {
+          trustedOnly: {
+            trustedBundles: raw.trustedBundles as readonly string[],
+            trustedNode: (node: ExecStepNode) => trustedNode(node, rules),
+          },
+        }
+      : {}),
+  };
 }

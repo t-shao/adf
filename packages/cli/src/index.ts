@@ -15,6 +15,7 @@ import type {
   MutationResult,
   RpcResponse,
 } from '@adf/protocol';
+import { loadHostPolicy } from '@adf/runtime';
 import { openBrowser, webSessionUrl } from './browser.js';
 import { formatCliSummary } from './summary.js';
 import { loadTemplate, uploadTemplateBlobs } from './template-run.js';
@@ -452,6 +453,22 @@ export async function runConnectedRpcCommand(
     irVersions: ['wf.ir/v1'],
     clientInfo: { name: 'adf-cli', version: '0.1.0', language: 'typescript' },
   });
+  if (
+    !('error' in init) &&
+    (init.result as InitializeResult).deployment !== 'trusted-only' &&
+    options.webOptions.policyPath &&
+    loadHostPolicy(options.webOptions.policyPath).trustedOnly
+  ) {
+    output.stderr(
+      'Requested trusted-only, but the existing Driver owner is standard; use a separate data directory.\n',
+    );
+    return 1;
+  }
+  if (!('error' in init) && (init.result as InitializeResult).deployment === 'trusted-only') {
+    output.stderr(
+      'ADF owner deployment: trusted-only (approved host tools; no Attempt OS isolation).\n',
+    );
+  }
   let params = options.params;
   if (template && !('error' in init)) {
     await uploadTemplateBlobs(client, template.blobs, init.result as InitializeResult);

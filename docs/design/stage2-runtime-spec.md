@@ -624,6 +624,10 @@ Driver 持锁启动后、对外接受新变更前，扫描全部未完成 `outbo
 ```
 > **分切片能力位约束**：各切片只宣告实际已实现的能力（**2A**：`blobStaging: true, preview: true, durableExecution: false, controlledCompare: false`；**2B**：`durableExecution: true`；**2C**：`controlledCompare: true`；整个 Stage 2 `productionFork: false`）。未握手调用业务方法返 `-32001 not_initialized`，版本无交集返 `-32002 incompatible_version`。
 
+宿主启用 trusted-only 部署时，initialize 响应额外包含顶层字段
+`"deployment": "trusted-only"`；标准部署省略该字段以保持兼容。它是实际 owner 的只读
+部署信息，不是请求参数、隔离证据或 RunMode。Web 通过 `X-ADF-Deployment` 显示实际 owner 策略。
+
 ### 6.3 完整方法清单
 
 | 方法 | 类型 | 幂等与 JSON-RPC 规则 | 核心参数与返回 |

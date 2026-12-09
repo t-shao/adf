@@ -71,6 +71,8 @@ export interface InitializeResult {
   readonly dataDir: string;
   readonly maxFrameBytes: number;
   readonly capabilities: Capabilities;
+  /** Owner-selected host policy; omitted for standard deployments. */
+  readonly deployment?: 'trusted-only';
 }
 export type BlobPutParams = (
   | { readonly sourcePath: string; readonly contentBase64?: never }

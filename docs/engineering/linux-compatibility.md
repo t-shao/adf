@@ -15,6 +15,12 @@
 Bubblewrap 的基础能力检查也因 UID 映射不可用而失败。不得通过关闭隔离、改变运行
 策略或扩大宿主权限来规避该前置条件。
 
+## 受限 Docker / Linux 的简化宿主执行策略
+
+需要在没有 Bubblewrap/Landlock 的宿主执行确定性数据工作流时，可启用
+[trusted-only 部署](trusted-only-deployment.md)（独立的宿主策略，不是 Agent/Candidate 的
+隔离降级或测试免除）。标准部署、Portable 测试和 12 项真实系统测试的验收条件保持不变。
+
 ## 开发工具链
 
 - Node.js ≥ 22（CI 固定 24.22.3）、pnpm 使用 `package.json` 的 `packageManager` 版本；
@@ -86,7 +92,7 @@ Linux 真实 Agent + Candidate 双层方案、宿主前置条件、验证步骤�
 | 检查 | 实测结果 |
 |---|---|
 | `pnpm check`、`pnpm build`、`pnpm typecheck` | 通过 |
-| `pnpm test:portable` | 383 passed / 69 skipped / 0 failed（首轮）<br>445 passed / 12 skipped / 0 failed（目标 A 解耦后）<br>447 passed / 12 skipped / 0 failed（目标 B 后端实现后） |
+| `pnpm test:portable` | 383 passed / 69 skipped / 0 failed（首轮）<br>445 passed / 12 skipped / 0 failed（目标 A 解耦后）<br>447 passed / 12 skipped / 0 failed（目标 B 后端实现后）<br>460 passed / 12 skipped / 0 failed（trusted-only 宿主策略后） |
 | `pnpm test` / `pnpm test:candidate` | 隔离预检失败，未运行系统用例 |
 | Python / C++ / Rust C1–C3 | 三语言均通过 |
 | C4 | 真实 Candidate 隔离不可用；portable 明确排除 |

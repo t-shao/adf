@@ -11,6 +11,7 @@ import {
   normalizeJsonValue,
   projectWaitingReasons,
   type Signal,
+  type WorkflowBundle,
 } from '@adf/kernel';
 import type { PluginExecuteResult } from '@adf/plugin-sdk';
 import {
@@ -41,8 +42,10 @@ import { requiresConfirmedSubmit } from './execution/trusted-executables.js';
 import { PluginRegistry } from './plugins/registry.js';
 import {
   type AdapterDebugCredentials,
+  assertTrustedOnlyBundle,
   type DebugCredentials,
   normalizeDebugCredentials,
+  type TrustedOnlyPolicy,
 } from './policy.js';
 import { accepted, preview, type RunSnapshot } from './preview.js';
 import { eventsPage, inspectRun, spill, summarize } from './queries.js';
@@ -61,6 +64,7 @@ export interface DriverOptions {
   readonly allowReadRoots?: readonly string[];
   readonly registry?: PluginRegistry;
   readonly policy?: PolicyProvider;
+  readonly trustedOnly?: TrustedOnlyPolicy;
   readonly repositories?: Readonly<Record<string, string>>;
   readonly stopGraceMs?: number;
   readonly debugCredentials?: DebugCredentials;
@@ -158,6 +162,7 @@ export class DriverService implements RpcMethodHandler {
   private readonly owner: OwnerLock;
   private readonly assets: RuntimeAssets;
   private readonly policy: PolicyProvider | undefined;
+  private readonly trustedOnly: TrustedOnlyPolicy | undefined;
   private readonly external: ExternalExecution;
   private readonly debugCredentials: AdapterDebugCredentials;
   private readonly jobs = new Set<Promise<void>>();
@@ -170,12 +175,22 @@ export class DriverService implements RpcMethodHandler {
       throw new RpcFault('driver_busy');
     }
     this.owner = owner;
+    this.trustedOnly = options.trustedOnly;
     this.ownsLock = options.owner === undefined;
     try {
       this.blobs = new BlobStore(owner.dataDir, options.allowReadRoots);
       this.store = new SqliteStore(owner);
       try {
         this.runs = this.store.loadRuns();
+        if (this.trustedOnly) {
+          // Check all unfinished runs before recovering or opening the owner socket.
+          const pendingRuns = new Set(this.store.pendingIntents().map(({ runId }) => runId));
+          for (const [runId, snapshot] of this.runs) {
+            if (snapshot.facts.status === 'running' || pendingRuns.has(runId)) {
+              this.validateDeployment(snapshot.facts.bundle);
+            }
+          }
+        }
       } catch (error) {
         this.store.close();
         throw error;
@@ -252,6 +267,10 @@ export class DriverService implements RpcMethodHandler {
     return task;
   }
 
+  private validateDeployment(bundle: WorkflowBundle): void {
+    if (this.trustedOnly) assertTrustedOnlyBundle(this.trustedOnly, bundle);
+  }
+
   async recover(): Promise<void> {
     for (const { runId, intent } of this.store.pendingIntents()) {
       const snapshot = this.getRun(runId);
@@ -323,6 +342,7 @@ export class DriverService implements RpcMethodHandler {
       irVersion: 'wf.ir/v1',
       driverVersion: '0.1.0',
       dataDir: this.blobs.dataDir,
+      ...(this.trustedOnly ? { deployment: 'trusted-only' as const } : {}),
       maxFrameBytes: Math.min(
         Number(params.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES),
         DEFAULT_MAX_FRAME_BYTES,
@@ -383,6 +403,16 @@ export class DriverService implements RpcMethodHandler {
         );
       case 'preview': {
         validatePreviewParams(params);
+        if (this.trustedOnly) {
+          const input = params as unknown as PreviewParams;
+          if (input.mode === 'draft') {
+            this.compiler.validateBundle(input.draftBundle);
+            this.validateDeployment(input.draftBundle);
+            this.validateDeployment(this.getRun(input.sourceRunId).facts.bundle);
+          } else if (input.mode === 'activation') {
+            this.validateDeployment(this.getRun(input.runId).facts.bundle);
+          }
+        }
         const result = preview(
           this.compiler,
           id => this.getRun(id),
@@ -482,12 +512,14 @@ export class DriverService implements RpcMethodHandler {
     if (method === 'run') {
       const input = params as unknown as RunParams;
       this.compiler.validateBundle(input.bundle);
+      this.validateDeployment(input.bundle);
       result = initRun(input, now());
       accepted(result);
       this.validateDebug(append(null, result));
       for (const ref of Object.values(input.entryArtifacts)) {
         try {
           if (ref.kind === 'git-ref') {
+            if (this.trustedOnly) throw new Error('trusted-only does not accept Git artifacts');
             this.assets.validateEntry(ref);
           } else {
             this.compiler.verifyArtifact(ref);
@@ -505,6 +537,8 @@ export class DriverService implements RpcMethodHandler {
       const input = params as unknown as ForkParams;
       const source = this.getRun(requiredString(params, 'sourceRunId'));
       this.compiler.validateBundle(input.draftBundle);
+      this.validateDeployment(input.draftBundle);
+      if (this.trustedOnly) this.validateDeployment(source.facts.bundle);
       const fork = initFork(
         {
           newRunId: runId,
@@ -630,6 +664,7 @@ export class DriverService implements RpcMethodHandler {
     params: Params,
     command: CommandReceipt,
   ): Promise<RunSnapshot> {
+    this.validateDeployment(before.facts.bundle);
     const signal = this.signal(method, params);
     if (signal.kind === 'FlowRequested' && signal.action === 'submit') {
       const activation = Object.hasOwn(before.facts.activations, signal.targetActivationId)
@@ -661,6 +696,9 @@ export class DriverService implements RpcMethodHandler {
     const result = advance(before.facts, signal, now());
     accepted(result);
     if ('feedbackRef' in signal && signal.feedbackRef) {
+      if (this.trustedOnly && signal.feedbackRef.kind === 'git-ref') {
+        throw new RpcFault('validation_failed', 'trusted-only does not accept Git artifacts');
+      }
       this.compiler.verifyArtifact(signal.feedbackRef);
     }
     if (method === 'submit' && params.expectedEnvelopeDigest !== undefined) {
@@ -714,6 +752,7 @@ export class DriverService implements RpcMethodHandler {
     snapshot: RunSnapshot,
     intents: readonly ActionIntent[],
   ): Promise<RunSnapshot> {
+    this.validateDeployment(snapshot.facts.bundle);
     const queue = [...intents];
     for (let index = 0; index < queue.length; index++) {
       const intent = queue[index]!;
@@ -927,6 +966,7 @@ export class DriverService implements RpcMethodHandler {
 
   private async recheck(params: Params): Promise<MutationResult> {
     const runId = requiredString(params, 'runId');
+    this.validateDeployment(this.getRun(runId).facts.bundle);
     const attemptId = requiredString(params, 'attemptId');
     requiredString(params, 'actorId');
     const key = requiredString(params, 'idempotencyKey');

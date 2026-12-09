@@ -19,5 +19,7 @@ export {
   type DebugCredentials,
   type HostPolicy,
   loadHostPolicy,
+  type TrustedOnlyPolicy,
+  trustedOnlyNotice,
 } from './policy.js';
 export { BlobStore } from './storage/blob-store.js';

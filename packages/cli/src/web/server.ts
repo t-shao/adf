@@ -15,7 +15,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { RpcResponse } from '@adf/protocol';
+import type { InitializeResult, RpcResponse } from '@adf/protocol';
 import { loadHostPolicy, requireAgentIsolation } from '@adf/runtime';
 import { webSessionUrl } from '../browser.js';
 import { driverEntry, RpcClient } from '../index.js';
@@ -582,18 +582,19 @@ function credentialSecrets(entries: readonly (readonly [string, string])[]): str
 }
 
 function policySnapshot(path: string | undefined) {
-  if (!path) return { secrets: [], path: undefined, cleanup: () => {} };
+  if (!path) return { secrets: [], path: undefined, trustedOnly: false, cleanup: () => {} };
   const directory = mkdtempSync(join(tmpdir(), 'adf-web-policy-'));
   const snapshotPath = join(directory, 'policy.json');
   const cleanup = () => rmSync(directory, { recursive: true, force: true });
   try {
     writeFileSync(snapshotPath, readFileSync(path), { mode: 0o600, flag: 'wx' });
-    const credentials = loadHostPolicy(snapshotPath).debugCredentials;
+    const policy = loadHostPolicy(snapshotPath);
+    const credentials = policy.debugCredentials;
     const secrets = credentialSecrets([
       ...Object.entries(credentials.codex ?? {}),
       ...Object.entries(credentials.agy ?? {}),
     ]);
-    return { secrets, path: snapshotPath, cleanup };
+    return { secrets, path: snapshotPath, trustedOnly: policy.trustedOnly !== undefined, cleanup };
   } catch (error) {
     cleanup();
     throw error;
@@ -652,6 +653,14 @@ export async function startWebServer(options: WebOptions) {
     await exited;
     throw new Error(init.error.message);
   }
+  const deployment = (init.result as InitializeResult).deployment ?? 'standard';
+  if (snapshot.trustedOnly && deployment !== 'trusted-only') {
+    child.stdin.end();
+    await exited;
+    throw new Error(
+      'Requested trusted-only, but the existing Driver owner is standard; use a separate data directory',
+    );
+  }
   // A proxy attaches to an existing owner's policy; do not claim synchronization.
   const policySynced = ownsDriver(options.dataDir, child.pid);
   snapshot.cleanup();
@@ -660,6 +669,7 @@ export async function startWebServer(options: WebOptions) {
     client,
     {
       policySynced,
+      deployment,
       policySecrets: snapshot.secrets,
       agentIsolationEvidence: requireAgentIsolation,
       close: async () => {
@@ -681,6 +691,7 @@ export async function serveStudioHttp(
   client: RpcClient,
   connection: {
     readonly policySynced: boolean;
+    readonly deployment?: 'standard' | 'trusted-only';
     readonly policySecrets: readonly string[];
     readonly agentIsolationEvidence: () => string;
     close(): Promise<void>;
@@ -696,6 +707,7 @@ export async function serveStudioHttp(
   const server = createServer((request, response) => {
     const port = (server.address() as AddressInfo).port;
     response.setHeader('X-ADF-Policy-Synced', String(policySynced));
+    response.setHeader('X-ADF-Deployment', connection.deployment ?? 'standard');
     void route(request, response, {
       driver,
       hosts: [`127.0.0.1:${port}`, `localhost:${port}`],
