@@ -70,6 +70,20 @@ jobs:
       - name: Install Linux host toolchain
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang python3 libssl-dev bubblewrap
+      - name: Select the preinstalled macOS Command Line Tools
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          developer=/Library/Developer/CommandLineTools
+          # Xcode.app on the hosted image is a versioned symlink. Use the
+          # canonical CLT installation already supported by strict Seatbelt.
+          test "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$developer")" = "$developer"
+          test -x "$developer/usr/bin/clang++"
+          sudo /usr/bin/xcode-select --switch "$developer"
+          test "$(/usr/bin/xcode-select -p)" = "$developer"
+          /usr/bin/clang++ --version
+          /usr/bin/xcrun --sdk macosx --show-sdk-path
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1

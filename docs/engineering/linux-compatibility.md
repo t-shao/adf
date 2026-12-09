@@ -15,6 +15,20 @@
 Bubblewrap 的基础能力检查也因 UID 映射不可用而失败。不得通过关闭隔离、改变运行
 策略或扩大宿主权限来规避该前置条件。
 
+## macOS 严格 Candidate 的 Xcode 工具链
+
+GitHub-hosted macOS 镜像的 Xcode.app 默认路径可能是版本化安装目录的软链接。
+严格 Seatbelt 已经允许固定系统 Xcode / 官方 Command Line Tools 目录，禁止通过
+软链接自动扩大读取范围。Candidate 仅选用真实路径与既有许可路径完全一致的工具链；
+若固定 Xcode 路径为版本化别名，则使用已安装的官方 Command Line Tools。
+如果没有可用的受支持工具链，仍保持原有隔离边界并拒绝无法执行的操作。
+
+macOS System CI 在运行测试前选用镜像内预装的官方 CLT，使宿主工具版本探测、
+Production 编译和严格 Debug 编译使用受支持的同一工具链。不增加 Seatbelt 读写、
+网络权限或候选环境变量授权。既有严格 Candidate 系统用例新增实际 C++ 编译、
+链接及运行断言；Benchmark A 在评价候选前先验证冻结的 baseline 可编译及运行，
+宿主工具链故障作为基础设施失败，而不是错误地给所有候选生成负评估报告。
+
 ## 受限 Docker / Linux 的简化宿主执行策略
 
 需要在没有 Bubblewrap/Landlock 的宿主执行确定性数据工作流时，可启用

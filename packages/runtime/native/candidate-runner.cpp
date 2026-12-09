@@ -65,6 +65,21 @@ std::string resolve_executable(const std::string& name) {
     return "";
 }
 
+#ifdef __APPLE__
+// Only select the real system toolchain directories already covered by the
+// strict Seatbelt policy. In particular, a versioned Xcode.app symlink must
+// not cause us to grant access to its target or inherit an arbitrary SDK root.
+bool canonical_developer_directory(const char* directory) {
+    char* resolved = realpath(directory, nullptr);
+    if (resolved == nullptr) return false;
+    const bool exact_path = std::strcmp(resolved, directory) == 0;
+    free(resolved);
+    struct stat info = {};
+    return exact_path && stat(directory, &info) == 0 && S_ISDIR(info.st_mode) &&
+        access(directory, X_OK) == 0;
+}
+#endif
+
 std::vector<std::string> candidate_environment(const std::string& build) {
     const std::string temporary = build + "/.tmp";
     std::vector<std::string> environment = {
@@ -79,7 +94,7 @@ std::vector<std::string> candidate_environment(const std::string& build) {
     if (strict_read_isolation()) {
         for (const char* developer : {"/Applications/Xcode.app/Contents/Developer",
                                       "/Library/Developer/CommandLineTools"}) {
-            if (access(developer, X_OK) == 0) {
+            if (canonical_developer_directory(developer)) {
                 environment.push_back(std::string("DEVELOPER_DIR=") + developer);
                 break;
             }

@@ -809,6 +809,31 @@ it('[os-candidate] protects the verifier inputs and results in the strict candid
   expect(readFileSync(join(build, 'inside'), 'utf8')).toBe('allowed');
   expect(readFileSync(privateInput, 'utf8')).toBe('synthetic input');
   expect(readFileSync(protectedResult, 'utf8')).toBe('trusted result');
+  // Confirm that the same real strict boundary supports a trusted, static C++
+  // compilation and link. A true/metadata-only probe would miss Xcode SDK
+  // or compiler loader failures. All existing privacy/network assertions stay.
+  const compilerFixture = join(build, 'compiler-check.cpp');
+  const compilerBinary = join(build, 'compiler-check');
+  writeFileSync(
+    compilerFixture,
+    '#include <iostream>\n#include <vector>\nint main() { std::vector<int> v{1, 2}; std::cout << v.size(); }\n',
+  );
+  const strictEnvironment = {
+    ADF_CANDIDATE_BUILD_DIR: build,
+    ADF_CANDIDATE_STRICT_READ: '1',
+  };
+  execFileSync(
+    pathname,
+    [testCompiler(), '-O2', '-std=c++17', compilerFixture, '-o', compilerBinary],
+    { env: strictEnvironment, timeout: 15_000 },
+  );
+  expect(
+    execFileSync(pathname, [compilerBinary], {
+      env: strictEnvironment,
+      encoding: 'utf8',
+      timeout: 5_000,
+    }),
+  ).toBe('2');
   // Owned loopback listener: the candidate must not join the host network.
   const listener = createServer(socket => socket.end());
   await new Promise<void>((resolve, reject) => {
@@ -847,7 +872,7 @@ it('[os-candidate] protects the verifier inputs and results in the strict candid
   } finally {
     await new Promise<void>(resolve => listener.close(() => resolve()));
   }
-});
+}, 30_000);
 
 it('isolates inherited and explicitly configured agent credentials from shell Debug execution', async () => {
   const previous = process.env.OPENAI_API_KEY;
