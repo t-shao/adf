@@ -9,6 +9,7 @@ import {
   type PluginExecuteResult,
   type RunnerPlugin,
 } from '@adf/plugin-sdk';
+import { validateAgentBlob } from './agent-output.js';
 import { normalizeSafeRelative, pointers } from './shell-exec.js';
 
 export const DEFAULT_CODEX_TIMEOUT_MS = 300_000;
@@ -134,7 +135,10 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
     ...(config.skills ? { skills: config.skills } : {}),
     ...(config.memories ? { memories: config.memories } : {}),
     ...(input.logicalWorkspaceSpec ? { workspaceSpec: input.logicalWorkspaceSpec } : {}),
-    ...(input.permissionPolicy ? { toolPermissions: input.permissionPolicy } : {}),
+    toolPermissions: {
+      ...input.permissionPolicy,
+      codex: { sandbox: config.sandbox ?? 'workspace-write' },
+    },
     lateBoundNotes: [`codexVersion: ${codexVersion}`],
     payload: {
       config,
@@ -168,12 +172,7 @@ async function collect(
       if (spec.fromLastMessage && blob.byteLength === 0) {
         throw new Error('Empty Codex final message');
       }
-      if (spec.kind !== 'file') {
-        const text = await capabilities.readBlobUtf8(blob.digest);
-        if (spec.kind === 'json') {
-          JSON.parse(text);
-        }
-      }
+      await validateAgentBlob(spec.kind, blob, capabilities);
       outputs[port] = {
         ...capabilities.allocateArtifactPointer(port, blob.digest),
         kind: spec.kind,

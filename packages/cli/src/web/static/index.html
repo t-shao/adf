@@ -5,57 +5,76 @@
     <meta name="viewport" content="width=device-width">
     <title>ADF Debug Studio</title>
     <link rel="stylesheet" href="/style.css">
-    <script defer src="/app.js"></script>
+    <script type="module" src="/app.js"></script>
   </head>
   <body>
     <header>
-      <h1>ADF <small>Debug Studio</small></h1>
-      <label>Run <select id="runs"></select></label>
-      <button id="refresh">Refresh</button><span id="status" role="status"></span>
+      <div><span class="eyebrow">ADF / LOCAL WORKSPACE</span><h1>Debug Studio</h1></div>
+      <span class="local">● Local session</span>
+      <span id="policyStatus" class="quiet"></span>
+      <span id="status" role="status" aria-live="polite"></span>
+      <button id="refresh" class="secondary">Refresh</button>
     </header>
     <main>
-      <section>
-        <h2>01 · Trajectory / Loop &amp; Incumbent</h2>
-        <div id="trajectory"></div>
-        <h3>Events</h3>
-        <pre id="events"></pre>
-      </section>
-      <section>
-        <h2>02 · Envelope preview / Diff</h2>
-        <label
-          >Mode
-          <select id="mode">
-            <option>recorded</option>
-            <option>activation</option>
-            <option>draft</option>
-          </select></label
-        >
-        <label>Attempt / Activation / Node ID <input id="target"></label>
-        <label>Draft bundle JSON <textarea id="draft"></textarea></label>
-        <button id="preview">Preview</button
-        ><button id="reference">Use as diff reference</button>
-        <div id="diff"></div>
-        <pre id="envelope"></pre>
-      </section>
-      <section>
-        <h2>03 · Checkpoint / Controlled EvalGate</h2>
-        <label>Resumable checkpoint <select id="checkpoint"></select></label>
-        <label>New debug run <input id="newRun"></label
-        ><label>Experiment digest <input id="experiment"></label>
-        <button id="freeze">Freeze experiment JSON</button
-        ><textarea id="spec" placeholder="ControlledExperimentSpec JSON"></textarea>
-        <button id="fork">Create debug fork</button>
-        <label>Baseline run <input id="baseline"></label
-        ><label>Proposed run <input id="proposed"></label>
-        <button id="compare">Compare</button>
-        <pre id="comparison"></pre>
-      </section>
-      <section>
-        <h2>04 · Human Gate / Controls</h2>
-        <div id="controls"></div>
-        <button class="danger" id="cancel">Cancel entire run</button>
-        <pre id="action"></pre>
-      </section>
+      <aside>
+        <section>
+          <h2>Runs</h2>
+          <label>Search <input id="search" type="search" placeholder="Run ID"></label>
+          <label>Status <select id="statusFilter"><option value="">All statuses</option><option>running</option><option>completed</option><option>failed</option><option>cancelled</option></select></label>
+          <label for="runs">Select a run</label>
+          <select id="runs" size="8"></select>
+          <p class="quiet" id="runCount"></p>
+        </section>
+        <section>
+          <h2>Launch wizard</h2>
+          <p class="quiet">Start an isolated debug run. External execution requires an independently configured host policy.</p>
+          <label>Template <select id="template"></select></label>
+          <label>Run ID <input id="runId" required></label>
+          <label>Registered repository (optional) <select id="repo"></select></label>
+          <label>Base commit <input id="baseCommit" placeholder="Commit SHA" disabled></label>
+          <div id="launchFields"></div>
+          <div class="buttons">
+            <button id="start">Start run</button>
+            <button id="exportTemplate" class="secondary">Export YAML</button>
+            <label class="file-upload">Import YAML <input id="importTemplate" type="file" accept=".yaml,.yml"></label>
+          </div>
+          <p id="launchResult" role="status"></p>
+        </section>
+      </aside>
+      <article>
+        <section>
+          <h2>01 <span>Trajectory / Loop &amp; Incumbent</span></h2>
+          <div id="trajectory" class="empty">Select or launch a run to explore its trajectory.</div>
+          <details><summary>Event timeline</summary><div id="events" class="event-list"></div></details>
+          <div id="diagnostic" class="diagnostic" hidden></div>
+        </section>
+        <section>
+          <h2>02 <span>Envelope preview / Diff</span></h2>
+          <div class="row"><label>Mode <select id="mode"><option>recorded</option><option>activation</option></select></label>
+          <label>Attempt / Activation ID <input id="target"></label></div>
+          <div class="buttons"><button id="preview">Preview</button><button id="reference" class="secondary">Use as diff reference</button></div>
+          <div id="diff"></div><div id="envelope"></div>
+        </section>
+        <section>
+          <h2>03 <span>Checkpoint / Controlled EvalGate</span></h2>
+          <label>Resumable checkpoint <select id="checkpoint"></select></label>
+          <div id="frozen"></div>
+          <div id="draft" class="empty">Choose a checkpoint to edit future nodes.</div>
+          <div class="buttons">
+            <button id="proposalPreview" disabled>Preview envelope diff</button>
+            <button id="proposalFork" disabled>Create single debug fork</button>
+            <button id="proposalCompare" disabled>Run controlled A/B compare</button>
+          </div>
+          <div id="proposalResult"></div>
+          <div id="comparison" aria-live="polite"></div>
+        </section>
+        <section>
+          <h2>04 <span>Human Gate / Controls</span></h2>
+          <div id="controls"></div>
+          <button class="danger" id="cancel">Cancel entire run</button>
+          <div id="action" role="status"></div>
+        </section>
+      </article>
     </main>
   </body>
 </html>

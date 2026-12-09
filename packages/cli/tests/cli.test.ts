@@ -419,3 +419,72 @@ it('passes both repository flags through an actual CLI Run and records the froze
     rmSync(directory, { recursive: true, force: true });
   }
 }, 15000);
+
+it('recommends a valid reject decision for a nested reject-only Gate in the inspect summary', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { computeGraphDigest } = await import('@adf/kernel');
+  const { bundle, edge, graph } = await import('../../../fixtures/templates/kernel.js');
+  const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+  const directory = mkdtempSync(join(tmpdir(), 'adf-cli-reject-only-'));
+  const invoke = (command: string, params: Record<string, unknown>, machine = false) =>
+    execFileSync(
+      process.execPath,
+      [
+        bin,
+        command,
+        '--data-dir',
+        directory,
+        '--params',
+        JSON.stringify(params),
+        ...(machine ? ['--json'] : []),
+      ],
+      { encoding: 'utf8' },
+    );
+  try {
+    const child = graph(
+      'reject-only-child',
+      { gate: { kind: 'gate', inputs: {}, outcomes: ['reject'] } },
+      [edge('gate', 'reject', 'done', true)],
+    );
+    const root = graph(
+      'root',
+      {
+        review: {
+          kind: 'call',
+          graphDigest: computeGraphDigest(child),
+          inputMap: {},
+          outputMaps: { done: {} },
+        },
+      },
+      [edge('review', 'done', 'done', true)],
+    );
+    const runId = 'reject-only';
+    invoke('run', { runId, bundle: bundle(root, child) }, true);
+    const human = invoke('inspect', { runId });
+    const gate = JSON.parse(invoke('inspect', { runId }, true)).openGates[0];
+    expect(human).toContain(`Human gate: ${gate.gateInstanceId} (reject)`);
+    const recommendation = human.split('\n').find(line => line.startsWith('Next: adf gate '))!;
+    expect(recommendation).toContain('--outcome reject');
+    expect(recommendation).not.toContain('--outcome pass');
+    const accepted = JSON.parse(
+      invoke(
+        'gate',
+        {
+          runId,
+          gateInstanceId: gate.gateInstanceId,
+          bindingDigest: gate.bindingDigest,
+          decisionId: 'reject',
+          outcome: 'reject',
+        },
+        true,
+      ),
+    );
+    expect(accepted.status).toBe('completed');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 15000);

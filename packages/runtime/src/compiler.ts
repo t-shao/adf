@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import {
   type ActionIntent,
   type ArtifactRef,
@@ -17,6 +18,7 @@ import {
   validCompiledEnvelope,
 } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
+import { AgyVersionProbe, TrustedAgyExecutables } from './execution/agy-toolchain.js';
 import { probeCodex, TrustedCodexExecutables } from './execution/codex-toolchain.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
 import type { PluginRegistry } from './plugins/registry.js';
@@ -27,7 +29,11 @@ export type CompilePolicy = Pick<
   PluginCompileInput,
   'logicalWorkspaceSpec' | 'permissionPolicy' | 'frozenToolchainFacts'
 >;
-export type PolicyProvider = (facts: RunFactsProjection, nodeId: string) => CompilePolicy;
+export type PolicyProvider = (
+  facts: RunFactsProjection,
+  nodeId: string,
+  blobs?: BlobStore,
+) => CompilePolicy;
 
 function freeze<T>(value: T): T {
   if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -58,6 +64,9 @@ export function assetRefs(value: unknown): AssetRef[] {
 
 export class Compiler {
   readonly trustedCodexExecutables: TrustedCodexExecutables;
+  readonly trustedAgyExecutables: TrustedAgyExecutables;
+  readonly agyVersionProbe = new AgyVersionProbe();
+  readonly agyReadRoots: readonly string[];
 
   constructor(
     readonly registry: PluginRegistry,
@@ -66,11 +75,15 @@ export class Compiler {
     private readonly gitVerifier?: (ref: ArtifactRef) => void,
     trustedCodexExecutables?: readonly string[],
     allowSystemCodex = true,
+    trustedAgyExecutables?: readonly string[],
+    allowReadRoots: readonly string[] = [],
   ) {
     this.trustedCodexExecutables = new TrustedCodexExecutables(
       trustedCodexExecutables,
       allowSystemCodex,
     );
+    this.trustedAgyExecutables = new TrustedAgyExecutables(trustedAgyExecutables);
+    this.agyReadRoots = allowReadRoots.map(root => realpathSync(root)).sort();
   }
 
   validateBundle(bundle: WorkflowBundle): void {
@@ -159,6 +172,7 @@ export class Compiler {
     const { logicalWorkspaceSpec, permissionPolicy, frozenToolchainFacts } = this.policy(
       facts,
       attempt.nodeId,
+      this.blobs,
     );
     const policy: CompilePolicy = {
       ...(logicalWorkspaceSpec === undefined
@@ -204,9 +218,20 @@ export class Compiler {
               ),
             },
           }
-        : policy.frozenToolchainFacts === undefined
-          ? {}
-          : { frozenToolchainFacts: policy.frozenToolchainFacts }),
+        : intent.runner.id === 'agy'
+          ? {
+              frozenToolchainFacts: {
+                ...policy.frozenToolchainFacts,
+                ...this.agyVersionProbe.probe(
+                  this.trustedAgyExecutables.resolve(intent.config.executable),
+                  facts.baseline.runMode === 'debug',
+                ),
+                agyReadRoots: JSON.stringify(this.agyReadRoots),
+              },
+            }
+          : policy.frozenToolchainFacts === undefined
+            ? {}
+            : { frozenToolchainFacts: policy.frozenToolchainFacts }),
     };
     if (intent.runner.id === 'shell-evaluator') {
       verifyEvalManifest(this.blobs, String(intent.config.evalSpecDigest));

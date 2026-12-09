@@ -72,6 +72,7 @@ export function prepareBlobPins(
     const manifest = verifyEvalManifest(blobs, spec.evalSpecManifestDigest);
     for (const digest of [
       experimentDigest,
+      ...(spec.proposalRef ? [spec.proposalRef.blobDigest] : []),
       spec.evalGateSpec.evalSpecDigest,
       spec.evalSpecManifestDigest,
       manifest.verifierDigest,

@@ -11,17 +11,25 @@ import {
 import { dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import type { ActionIntent, RunFactsProjection } from '@adf/kernel';
+import type { ActionIntent, CompiledEnvelope, RunFactsProjection } from '@adf/kernel';
 import type {
   ManagedProcessResult,
   ManagedProcessSpec,
   PluginExecuteResult,
 } from '@adf/plugin-sdk';
 import type { Compiler } from '../compiler.js';
+import type { AdapterDebugCredentials } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { FileLock } from '../storage/owner-lock.js';
 import type { RuntimeAssets } from '../storage/runtime-assets.js';
 import type { ExecutionRow, SqliteStore } from '../storage/sqlite-store.js';
+import {
+  AGY_HOME,
+  AGY_RESULT,
+  AGY_RESULT_LIMIT,
+  isolatedAgyCommand,
+  stageAgyHome,
+} from './agy-toolchain.js';
 import { createCapabilities, workspaceFile } from './capabilities.js';
 import { isolatedCodexCommand, requireCodexDebugCredentials } from './codex-toolchain.js';
 import { decideRecovery } from './recovery.js';
@@ -33,6 +41,7 @@ import {
   type SupervisorMarker,
   stopSupervisor,
   verifySupervisor,
+  waitForGroupStopped,
 } from './supervisor.js';
 import {
   createWorkspace,
@@ -133,7 +142,7 @@ export class ExternalExecution {
     private readonly blobs: BlobStore,
     private readonly assets: RuntimeAssets,
     private readonly graceMs: number,
-    private readonly debugCredentials: Readonly<Record<string, string>> = {},
+    private readonly debugCredentials: AdapterDebugCredentials = {},
   ) {}
 
   private key(facts: RunFactsProjection, intent: StartIntent): string {
@@ -171,7 +180,7 @@ export class ExternalExecution {
     facts: RunFactsProjection,
     workspace: Workspace,
     spec: ManagedProcessSpec,
-    codex: boolean,
+    envelope: CompiledEnvelope,
   ): SupervisorCommand {
     if (
       spec.extraEnv &&
@@ -180,10 +189,13 @@ export class ExternalExecution {
       throw new Error('Environment variable not permitted');
     }
     const debug = facts.baseline.runMode === 'debug';
-    const { CODEX_HOME, ...credentials } = this.debugCredentials;
+    const codex = envelope.plugin.id === 'codex';
+    const agy = envelope.plugin.id === 'agy';
+    const codexCredentials = this.debugCredentials.codex ?? {};
+    const { CODEX_HOME, ...credentials } = codexCredentials;
     const codexHome = join(workspace.path, '.adf-codex-home');
     if (debug && codex) {
-      requireCodexDebugCredentials(this.debugCredentials);
+      requireCodexDebugCredentials(codexCredentials);
       mkdirSync(codexHome, { mode: 0o700 });
       if (CODEX_HOME) {
         const auth = join(codexHome, 'auth.json');
@@ -193,11 +205,32 @@ export class ExternalExecution {
     }
     const executable = codex
       ? this.compiler.trustedCodexExecutables.resolve(spec.executable)
-      : spec.executable;
+      : agy
+        ? this.compiler.trustedAgyExecutables.resolve(spec.executable)
+        : spec.executable;
+    if (agy) {
+      const probe = this.compiler.agyVersionProbe.probe(executable, debug);
+      if (
+        probe.agyVersion !== envelope.payload.agyVersion ||
+        executable !== envelope.payload.executable
+      ) {
+        throw new Error('AGY toolchain changed after confirmation');
+      }
+      const frozenRoots = (envelope.toolPermissions?.agy as { readRoots?: unknown } | undefined)
+        ?.readRoots;
+      if (JSON.stringify(frozenRoots) !== JSON.stringify(this.compiler.agyReadRoots)) {
+        throw new Error('AGY read roots changed after confirmation');
+      }
+    }
+    const agyEnvironment = agy
+      ? stageAgyHome(workspace.path, this.debugCredentials.agy ?? {}, debug)
+      : {};
     const command =
-      debug && codex
-        ? isolatedCodexCommand(executable, spec.args, workspace.path)
-        : { executable, args: spec.args };
+      debug && agy
+        ? isolatedAgyCommand(executable, spec.args, workspace.path, this.compiler.agyReadRoots)
+        : debug && codex
+          ? isolatedCodexCommand(executable, spec.args, workspace.path)
+          : { executable, args: spec.args };
     return {
       ...command,
       cwd: spec.cwdRelative ? workspaceFile(workspace.path, spec.cwdRelative) : workspace.path,
@@ -205,12 +238,16 @@ export class ExternalExecution {
         ...workspace.env,
         ...this.candidateEnvironment(workspace, spec, debug),
         ...spec.extraEnv,
-        ...(debug ? credentials : {}),
+        ...agyEnvironment,
+        ...(debug && codex ? credentials : {}),
         ...(debug && codex ? { CODEX_HOME: codexHome } : {}),
       },
       graceMs: this.graceMs,
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
-      ...(spec.stdoutRelativePath
+      ...(agy
+        ? { stdoutPath: join(workspace.path, AGY_RESULT), stdoutByteLimit: AGY_RESULT_LIMIT }
+        : {}),
+      ...(!agy && spec.stdoutRelativePath
         ? { stdoutPath: workspaceFile(workspace.path, spec.stdoutRelativePath, true) }
         : {}),
       ...(spec.stderrRelativePath
@@ -262,12 +299,7 @@ export class ExternalExecution {
         facts.baseline.runMode,
         intent.envelope.toolPermissions?.trustedExecution === true,
       );
-      const command = this.commandFor(
-        facts,
-        workspace,
-        spec,
-        intent.envelope.plugin.id === 'codex',
-      );
+      const command = this.commandFor(facts, workspace, spec, intent.envelope);
       const supervisor =
         this.supervisors.get(this.key(facts, intent)) ??
         (await this.openSession(facts, intent, workspace, signal));
@@ -297,9 +329,11 @@ export class ExternalExecution {
     }
   }
 
-  private clearCodexCredentials(intent: StartIntent, row: ExecutionRow): void {
+  private clearAdapterCredentials(intent: StartIntent, row: ExecutionRow): void {
     if (intent.envelope.plugin.id === 'codex' && row.workspace_path) {
       rmSync(join(row.workspace_path, '.adf-codex-home'), { recursive: true, force: true });
+    } else if (intent.envelope.plugin.id === 'agy' && row.workspace_path) {
+      rmSync(join(row.workspace_path, AGY_HOME), { recursive: true, force: true });
     }
   }
 
@@ -339,7 +373,7 @@ export class ExternalExecution {
         this.store.isolate(facts.runId, intent.attemptId, 'Group stop proof unavailable');
         return undefined;
       }
-      this.clearCodexCredentials(intent, row);
+      this.clearAdapterCredentials(intent, row);
       return { result };
     } catch (error) {
       try {
@@ -356,7 +390,7 @@ export class ExternalExecution {
         this.store.isolate(facts.runId, intent.attemptId, 'Group stop proof unavailable');
         return undefined;
       }
-      this.clearCodexCredentials(intent, row);
+      this.clearAdapterCredentials(intent, row);
       return { result: { status: 'failed', error: String(error) }, unknown: !!marker };
     } finally {
       this.active.delete(key);
@@ -378,20 +412,20 @@ export class ExternalExecution {
     marker = markerOf(row);
     if (marker) {
       this.store.markExternalUnknown(facts.runId, intent.attemptId);
-      if (!groupStopped(marker)) {
+      if (!(await waitForGroupStopped(marker))) {
         return false;
       }
-      this.clearCodexCredentials(intent, row);
+      this.clearAdapterCredentials(intent, row);
       return true;
     }
     if (persistedGroupAbsent(row)) {
       this.store.markExternalUnknown(facts.runId, intent.attemptId);
-      this.clearCodexCredentials(intent, row);
+      this.clearAdapterCredentials(intent, row);
       return true;
     }
     const stopped = unreleased(row);
     if (stopped) {
-      this.clearCodexCredentials(intent, row);
+      this.clearAdapterCredentials(intent, row);
     }
     return stopped;
   }
@@ -538,10 +572,16 @@ export class ExternalExecution {
       }
     }
     row = this.row(facts, intent);
-    if (row.stop_fence || !groupStopped(marker)) {
+    if (row.stop_fence) {
       return undefined;
     }
-    this.clearCodexCredentials(intent, row);
+    const stopped = wait ? await waitForGroupStopped(marker) : groupStopped(marker);
+    // A cancellation may have fenced the attempt during the bounded teardown wait.
+    row = this.row(facts, intent);
+    if (row.stop_fence || !stopped) {
+      return undefined;
+    }
+    this.clearAdapterCredentials(intent, row);
     return this.recoverStopped(facts, intent, row);
   }
 

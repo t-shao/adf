@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -548,6 +549,119 @@ it('reconnects to an orphaned live supervisor without automatically re-launching
   expect(queryExecution('live').phase).toBe('succeeded');
 });
 
+it('waits only for released terminal proof and still requires the group to disappear', async () => {
+  const { groupStopped, waitForGroupStopped } = await import('../src/execution/supervisor.js');
+  const { FileLock } = await import('../src/storage/owner-lock.js');
+  const workspace = join(directory, 'teardown-fixture');
+  mkdirSync(workspace);
+  // Hold the process group alive until the test permits exit, independently of
+  // host scheduling. The fixture models the interval after sentinel release.
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      "process.stdin.resume(); process.stdin.on('end', () => setTimeout(() => process.exit(0), 50));",
+    ],
+    { detached: true, stdio: ['pipe', 'ignore', 'ignore'] },
+  );
+  const exited = once(child, 'exit');
+  child.stdin.on('error', () => {});
+  try {
+    await once(child, 'spawn');
+    const pid = child.pid!;
+    const marker = {
+      pid,
+      pgid: pid,
+      startTime: execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+        encoding: 'utf8',
+      }).trim(),
+      lockPath: join(workspace, '.adf-supervisor.lock'),
+      launchToken: 'teardown-fixture',
+    };
+    writeFileSync(marker.lockPath, JSON.stringify({ pid, launchToken: marker.launchToken }));
+    const proofPath = join(workspace, '.adf-supervisor-proof.json');
+    const writeProof = (state: string, launchToken = marker.launchToken) =>
+      writeFileSync(proofPath, JSON.stringify({ state, launchToken }));
+
+    writeProof('stopped');
+    const held = FileLock.tryAcquire(marker.lockPath, false)!;
+    try {
+      expect(await waitForGroupStopped(marker)).toBe(false);
+    } finally {
+      held.release();
+    }
+    for (const state of ['active', 'running']) {
+      writeProof(state);
+      expect(await waitForGroupStopped(marker)).toBe(false);
+    }
+    writeProof('stopped', 'different-token');
+    expect(await waitForGroupStopped(marker)).toBe(false);
+    writeProof('stopped');
+    expect(await waitForGroupStopped({ ...marker, startTime: 'unverifiable' })).toBe(false);
+
+    // Even a matching terminal proof cannot excuse a surviving process group.
+    writeProof('unreleased');
+    expect(groupStopped(marker)).toBe(false);
+    expect(await waitForGroupStopped(marker)).toBe(false);
+    expect(child.exitCode).toBeNull();
+
+    writeProof('stopped');
+    const stopped = waitForGroupStopped(marker);
+    child.stdin.end();
+    expect(await stopped).toBe(true);
+    expect(groupStopped(marker)).toBe(true);
+    expect(await exited).toStrictEqual([0, null]);
+  } finally {
+    child.stdin.end();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  }
+}, 15000);
+
+it('settles terminal supervisor teardown on the cancel path without requiring another recovery', async () => {
+  const { groupStopped, stopSupervisor } = await import('../src/execution/supervisor.js');
+  const workspace = join(directory, 'cancel-teardown-fixture');
+  mkdirSync(workspace);
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      "process.stdin.resume(); process.stdin.on('end', () => setTimeout(() => process.exit(0), 100));",
+    ],
+    { detached: true, stdio: ['pipe', 'ignore', 'ignore'] },
+  );
+  const exited = once(child, 'exit');
+  child.stdin.on('error', () => {});
+  try {
+    await once(child, 'spawn');
+    const pid = child.pid!;
+    const marker = {
+      pid,
+      pgid: pid,
+      startTime: execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+        encoding: 'utf8',
+      }).trim(),
+      lockPath: join(workspace, '.adf-supervisor.lock'),
+      launchToken: 'cancel-teardown-fixture',
+    };
+    writeFileSync(marker.lockPath, JSON.stringify({ pid, launchToken: marker.launchToken }));
+    writeFileSync(
+      join(workspace, '.adf-supervisor-proof.json'),
+      JSON.stringify({ state: 'stopped', launchToken: marker.launchToken }),
+    );
+    expect(groupStopped(marker)).toBe(false);
+    const stopping = stopSupervisor(marker);
+    child.stdin.end();
+    expect(await stopping).toBe(true);
+    expect(await exited).toStrictEqual([0, null]);
+    expect(groupStopped(marker)).toBe(true);
+  } finally {
+    child.stdin.end();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  }
+}, 15000);
+
 it('isolates uncertain process identity, permits other runs, then rechecks new stop evidence', async () => {
   const seeded = await seedCrash('uncertain', 'unknown');
   await driver.waitForIdle();
@@ -653,18 +767,22 @@ it('applies a real OS write boundary to candidate commands, not merely read-only
   expect(readFileSync(handoff, 'utf8')).toBe('protected');
 });
 
-it('isolates inherited credentials and only injects explicitly configured Debug credentials', async () => {
+it('isolates inherited and explicitly configured agent credentials from shell Debug execution', async () => {
   const previous = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'host-test-value';
   try {
     driver.close();
     await connect({
       dataDir: directory,
-      debugCredentials: { ADF_DEBUG_TEST: 'explicit-debug' },
+      debugCredentials: {
+        ADF_DEBUG_TEST: 'explicit-debug',
+        OPENAI_API_KEY: 'fixture',
+        CODEX_HOME: '/fixture',
+      },
       policy: () => ({ permissionPolicy: { trustedExecution: true } }),
     });
     const script =
-      "const fs = require('node:fs'); if (process.env.OPENAI_API_KEY || process.env.SSH_AUTH_SOCK || process.env.ADF_DEBUG_TEST !== 'explicit-debug') process.exit(19); fs.writeFileSync('candidate.cpp', JSON.stringify({home:process.env.HOME,tmp:process.env.TMPDIR,config:process.env.XDG_CONFIG_HOME}));";
+      "const fs = require('node:fs'); if (process.env.OPENAI_API_KEY || process.env.SSH_AUTH_SOCK || process.env.ADF_DEBUG_TEST || process.env.CODEX_HOME) process.exit(19); fs.writeFileSync('candidate.cpp', JSON.stringify({home:process.env.HOME,tmp:process.env.TMPDIR,config:process.env.XDG_CONFIG_HOME}));";
     const node = shell(['-e', script], true);
     const workflow = bundle(
       graph('debug-env', { tool: node }, [edge('tool', 'ok', 'done', true)], {
@@ -947,11 +1065,14 @@ it('accepts only structurally verified external baseline attribution and hides D
   driver.close();
   await connect({
     dataDir: directory,
-    debugCredentials: { ADF_DEBUG_TEST: 'synthetic' },
+    debugCredentials: {
+      codex: { ADF_DEBUG_TEST: 'synthetic', OPENAI_API_KEY: 'fixture', CODEX_HOME: '/fixture' },
+      agy: { AGY_HOME: '/fixture', GEMINI_API_KEY: 'fixture' },
+    },
     policy: () => ({ permissionPolicy: { trustedExecution: true } }),
   });
   const verifier = `import json, os, subprocess, sys, pathlib
-assert os.environ['ADF_DEBUG_TEST'] == 'synthetic'
+assert not any(name in os.environ for name in ('ADF_DEBUG_TEST', 'OPENAI_API_KEY', 'CODEX_HOME', 'AGY_HOME', 'GEMINI_API_KEY'))
 candidate_env = subprocess.check_output([os.environ['ADF_CANDIDATE_RUNNER'], '/usr/bin/env']).decode()
 assert 'ADF_DEBUG_TEST=' not in candidate_env
 pathlib.Path(sys.argv[4]).write_text(json.dumps({'hardGatePassed': True, 'metrics': {'score': 1}}))

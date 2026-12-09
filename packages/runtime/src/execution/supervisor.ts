@@ -58,6 +58,37 @@ function lockHeld(path: string): boolean {
   return false;
 }
 
+// Call only while holding the sentinel; an unreleased proof is not terminal
+// until the supervisor has relinquished the lock.
+function terminalProofMatches(lockPath: string, launchToken: string): boolean {
+  const proof = JSON.parse(
+    readFileSync(join(dirname(lockPath), '.adf-supervisor-proof.json'), 'utf8'),
+  ) as { launchToken: string; state: string };
+  return proof.launchToken === launchToken && ['stopped', 'unreleased'].includes(proof.state);
+}
+
+function hasTerminalProof(marker: SupervisorMarker): boolean {
+  if (
+    marker.startTime === 'unverifiable' ||
+    marker.pid !== marker.pgid ||
+    !Number.isSafeInteger(marker.pgid) ||
+    marker.pgid <= 1
+  ) {
+    return false;
+  }
+  try {
+    const lock = FileLock.tryAcquire(marker.lockPath, false);
+    if (!lock) return false;
+    try {
+      return terminalProofMatches(marker.lockPath, marker.launchToken);
+    } finally {
+      lock.release();
+    }
+  } catch {
+    return false;
+  }
+}
+
 export function verifySupervisor(marker: SupervisorMarker): boolean {
   try {
     if (
@@ -97,10 +128,7 @@ export function groupAbsent(pgid: number, lockPath: string, launchToken: string)
     try {
       // Read the durable proof after acquiring the sentinel. A pre-GO proof
       // sampled before the worker releases its lock is not terminal evidence.
-      const proof = JSON.parse(
-        readFileSync(join(dirname(lockPath), '.adf-supervisor-proof.json'), 'utf8'),
-      ) as { launchToken: string; state: string };
-      if (proof.launchToken !== launchToken || !['stopped', 'unreleased'].includes(proof.state)) {
+      if (!terminalProofMatches(lockPath, launchToken)) {
         return false;
       }
       const rows = groupRows();
@@ -128,12 +156,28 @@ export function groupStopped(marker: SupervisorMarker): boolean {
   return groupAbsent(marker.pgid, marker.lockPath, marker.launchToken);
 }
 
+export async function waitForGroupStopped(marker: SupervisorMarker): Promise<boolean> {
+  if (groupStopped(marker)) return true;
+  if (!hasTerminalProof(marker)) return false;
+
+  // The worker writes terminal proof and releases the sentinel before its
+  // process exits. Allow briefly for that teardown, never for unproved writers.
+  const deadline = performance.now() + 1000;
+  while (performance.now() < deadline) {
+    await setTimeout(25);
+    if (groupStopped(marker)) return true;
+    if (!hasTerminalProof(marker)) return false;
+  }
+  return false;
+}
+
 export interface SupervisorCommand {
   readonly executable: string;
   readonly args: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly stdoutPath?: string;
+  readonly stdoutByteLimit?: number;
   readonly stderrPath?: string;
   readonly timeoutMs?: number;
   readonly graceMs?: number;
@@ -236,14 +280,14 @@ export async function stopSupervisor(marker: SupervisorMarker, graceMs = 5000): 
     return true;
   }
   if (!verifySupervisor(marker)) {
-    return false;
+    return waitForGroupStopped(marker);
   }
   // Ask the verified supervisor to drain its tracked tree. It retains the sentinel
   // through TERM and KILL of its writers; killing the supervisor would lose proof.
   try {
     process.kill(marker.pid, 'SIGTERM');
   } catch {
-    return groupStopped(marker);
+    return waitForGroupStopped(marker);
   }
   const deadline = performance.now() + graceMs + 5000;
   while (performance.now() < deadline) {
@@ -251,9 +295,9 @@ export async function stopSupervisor(marker: SupervisorMarker, graceMs = 5000): 
       return true;
     }
     if (!verifySupervisor(marker)) {
-      return groupStopped(marker);
+      return waitForGroupStopped(marker);
     }
     await setTimeout(25);
   }
-  return groupStopped(marker);
+  return waitForGroupStopped(marker);
 }

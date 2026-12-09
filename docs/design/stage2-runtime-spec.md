@@ -274,8 +274,9 @@ export interface RunnerPlugin {
 2. **显式激活预览模式（`mode: 'activation'`）**：给定 `{ runId, targetActivationId }`（支持普通 Run 的首个 `awaiting_submit` `exec` 节点，无需已有检查点）：
    - Runtime 在当前投影副本上于内存中模拟 `FlowRequested(submit)`，捕获生成的 `compile` 意图与真实冻结 `bindings`；
    - 解析并校验资产后调用同一纯 `plugin.compile(input)`，返回完整 `CompiledEnvelope` 与 `envelopeDigest`（若 `targetActivationId` 不是 `exec` 节点，返回明确结构说明而非伪造信封）。
-3. **检查点草稿模式（`mode: 'draft'`）**：给定 `{ sourceRunId, checkpointId, draftBundle, simulateSubmit?: boolean, targetNodeId?: string }`：
+3. **检查点草稿模式（`mode: 'draft'`）**：给定 `{ sourceRunId, checkpointId, draftBundle, simulateSubmit?: boolean, targetNodeId?: string, targetGraphPath?: readonly GraphPathStep[] }`：
    - Runtime 先校验 `draftBundle` 与全部插件的 `validateConfig`；
+   - 可选 `targetGraphPath` 为 `{ nodeId: string, slot: 'call' | 'loop_body' }[]`；当省略时按既有规则匹配首个符合 `targetNodeId` 的意图/激活/静态节点，传入时精确限定至目标调用帧路径以区分不同嵌套子图内的同名节点；
    - 使用与源 Run 及全部 `ancestorRunIds` 互异的临时预览 ID（如 `__preview__:<random>`）与确定性 `meta.now`，在内存中调用纯函数 `initFork({ newRunId, sourceEvents, checkpointId, draftBundle, runMode: 'debug' }, { now })`；
    - 若到达 `awaiting_submit` 且 `simulateSubmit !== false`，在内存中模拟 `FlowRequested(submit)`；
    - 捕获生成的 `compile` 意图，调用同一 `plugin.compile()` 得到确定性 `CompiledEnvelope`；
@@ -531,7 +532,7 @@ CREATE INDEX IF NOT EXISTS idx_pins_object ON pins(object_kind, object_ref);
 2. **`baseline.runMode === 'debug'` 最小权限隔离**：
    - 源仓库只读保护；凡需写 Git 元数据时创建**独立仓库副本**（独立 `.git`，严禁使用共享源库 refs/config 的 linked worktree）；
    - 为子进程分配本次 Attempt 专属空 `HOME`、`XDG_CONFIG_HOME`、`TMPDIR`；环境变量走严格白名单（剥离云凭据、生产 API Key、`SSH_AUTH_SOCK`、生产 Agent socket 与隐式全局配置）；
-   - 需要真实模型调用的调试插件（如 `codex@1`）仅经显式调试凭据通道授权，绝不静默继承宿主机生产凭据；Runtime 宿主可显式配置 `DriverOptions.debugCredentials`，仅向已授权 Debug 执行传入调试凭据，不接受 RPC 载荷覆盖；
+   - 需要真实模型调用的调试插件（如 `codex@1`）仅经显式调试凭据通道授权，绝不静默继承宿主机生产凭据；Runtime 宿主可显式配置 `DriverOptions.debugCredentials`，仅向已授权 Debug Agent adapter 传入该 adapter 的调试凭据，不接受 RPC 载荷覆盖；Stage 3 起兼容的旧平铺配置仅属于 Codex，shell 执行器和评测器不注入 Agent 凭据；
    - 对会执行不受信任任意代码的插件，在同一 OS 用户下仅清理环境变量与独立目录不足以阻断其读取宿主机用户文件；若未配置实际 OS 级文件系统隔离边界，Runtime 在 `debug` 模式下必须返回 `-32040 / debug_isolation_refused` 拒绝执行。
 
 ### 5.5 POSIX 受监督进程组、全路径停写证明与防逃逸协议
@@ -624,7 +625,7 @@ Driver 持锁启动后、对外接受新变更前，扫描全部未完成 `outbo
 | `blob.get` | 导出 | 受信客户端 | `{ digest, inlineBase64? }` → 校验摘要后写出到 `<dataDir>/staging/` 新文件并返回 `{ digest, byteLength, stagedPath }`（或内联 base64） |
 | `run` | 变更 | 必带 `id` 与 `idempotencyKey` | `{ idempotencyKey, runId, bundle, runMode, parameters, repositories?, entryArtifacts, experimentSpecDigest? }` → `{ accepted, runId, headEventSeq, status, waitingReasons }` |
 | `fork` | 变更 | 必带 `id` 与 `idempotencyKey` | `{ idempotencyKey, newRunId, sourceRunId, checkpointId, draftBundle, proposalId?, experimentSpecDigest?, runMode? }` → Stage 2 对 `'production'` 统一返 `-32021` |
-| `inspect` | 只读 | — | `{ runId? }`：无 `runId` 列出 `runs`；有 `runId` 返回 `{ run, factsSummary, frames, openGates, trajectory, checkpoints, waitingReasons, outputs?, executionsSummary, headEventSeq }`（终态完成时 `outputs` 直接复用 `resolveGraphOutputs`；Web 隐藏敏感字段） |
+| `inspect` | 只读 | — | `{ runId? }`：无 `runId` 列出 `runs`；有 `runId` 返回 `{ run, experimentSpecDigest?, factsSummary, frames, openGates, trajectory, checkpoints, waitingReasons, outputs?, executionsSummary, headEventSeq }`（绑定受控实验时提供已冻结的 `experimentSpecDigest`；终态完成时 `outputs` 直接复用 `resolveGraphOutputs`；Web 隐藏敏感字段） |
 | `events` | 只读补读 | — | `{ runId, afterEventSeq, limit?, maxBytes? }` → 严格返回 `eventSeq > afterEventSeq` 的有序事件（或单条超限 CAS 溢出对象）、`nextCursor`、`headEventSeq`、`hasMore` |
 | `preview` | 只读预览 | — | `mode: 'recorded' | 'activation' | 'draft'`（详见 §4.2）→ `{ status, envelope?, pendingBindings?, diff?, dryRun? }`（全程零模型调用） |
 | `compare` *(2C)* | 只读对照 | — | `{ experimentSpecDigest, baselineRunId, proposedRunId, evalGateSpec? }` → `{ comparable, reasons, controlEvidence, baselineSelection?, proposedSelection?, verdict?: EvalGateVerdict }` |
@@ -679,6 +680,7 @@ Driver 持锁启动后、对外接受新变更前，扫描全部未完成 `outbo
      ```ts
      interface ControlledExperimentSpec {
        readonly experimentId: string;
+       readonly proposalRef?: { readonly proposalId: string; readonly blobDigest: string }; // Stage 3: CAS 完整提案
        readonly sourceRunId: string;
        readonly sourceCheckpointId: string;
        readonly sourceEventSeq: number;
@@ -687,6 +689,7 @@ Driver 持锁启动后、对外接受新变更前，扫描全部未完成 `outbo
        readonly targetLoopNodeId: string;                 // 命中多实例时报错而非猜选
        readonly evalSpecManifestDigest: string;           // 独立冻结的验证器/工具链/用例/指标清单摘要
        readonly evalGateSpec: EvalGateSpec;               // 含 direction、minImprovement、evalSpecDigest 等全部规则
+       readonly generatorPermissionPolicyDigest?: string; // 可选的生成器独立权限摘要
        readonly permissionPolicyDigest: string;           // 排除临时物理目录后的稳定权限与工具链策略摘要
        readonly reportSelectionPolicy: 'final_incumbent_fresh_only' | 'final_incumbent_allow_inherited';
      }
@@ -696,10 +699,11 @@ Driver 持锁启动后、对外接受新变更前，扫描全部未完成 `outbo
      2. 两条 Run 均绑定同一已验证 `experimentSpecDigest`（若请求额外传入 `evalGateSpec`，必须与冻结清单逐字段相等）；
      3. 两条 Run 的 `forkOrigin` 完全匹配冻结的 `sourceRunId`、`sourceCheckpointId`、`sourceEventSeq`、`sourceBundleDigest`；
      4. 两条 Run 冻结基线（`parameters`、`entryArtifacts`、`repositories`）完全一致；
-     5. 按 `targetLoopPath + targetLoopNodeId` 唯一定位两侧对应 Loop 实例（命中多个返回歧义错误），核对**比较起点（检查点时刻）**的已耗轮次、`maxIterations` 与剩余预算完全相等（终局实际消耗分别展示，支持合法早停）；
-     6. 两侧实际执行的评测清单与生效权限策略摘要（排除临时物理目录）均等于冻结的 `evalSpecManifestDigest` 与 `permissionPolicyDigest`；
+     5. 按 `targetLoopPath + targetLoopNodeId` 唯一定位两侧对应 Loop 实例（命中多个返回歧义错误），核对**比较起点（检查点时刻）**的已耗轮次、`maxIterations` 与剩余预算完全相等（终局实际消耗分别展示，支持合法早停）；Stage 3 支持 Loop 前检查点，此时两侧首个 LoopOpened 必须为零消耗且无继承 Incumbent，初始预算一致；
+     6. 两侧实际执行的评测清单与生效权限策略摘要（排除临时物理目录）均等于冻结的 `evalSpecManifestDigest` 与 `permissionPolicyDigest`（生成器使用可选的 `generatorPermissionPolicyDigest`，缺省沿用基础摘要；Codex 与 AGY 扩展权限不适用于同轨迹的辅助 Shell/内置路由器；Codex 信封的权限摘要包含生效的 sandbox，缺省为 workspace-write）是否一致；
      7. 按 `reportSelectionPolicy` 确定性选出双方报告（禁止事后任挑一轮），并核验每份报告对应的 Loop 实例、候选指针、生产者归因及事件记录：若最终胜者继承自检查点前，沿 `recordedSourceRunId + recordedEventSeq` 溯源并显式标注 `inherited: true`（在 `final_incumbent_fresh_only` 策略下返 `comparable: false`）；
      8. 两份报告的 `evalReport.evalSpecDigest` 均等于 `evalGateSpec.evalSpecDigest`。
+   - **Stage 3 提案归因补充**：若实验绑定 `proposalRef`，创建时 pin 提案 Blob；比较时按 [Stage 3 §2.4](./stage3-spec.md#24-标杆-a--标杆-b-端到端公开入口验收) 核对提案 ID、左右首事件 Bundle 摘要、评测摘要，并在控制证据记录提案 ID/摘要。
    - **判分出口**：任一项不符 → 返回 `comparable: false` 与完整 `reasons[]`，UI 展示 **“不可作受控对照”** 且**绝不调用 `evaluateEvalGate`**；全部满足 → 将两份完整 `ArtifactRef` 传入 `@adf/kernel` 的 `evaluateEvalGate(evalGateSpec, baselineReportRef, proposedReportRef)`，完整保留 Kernel 的 `accept`/`reject` 及 `reasonCode`（如 `proposed_hard_gate_failed`、`insufficient_improvement`）。
 4. **人工 Gate 与控制动作**：展示 Gate 冻结输入与 `bindingDigest`；`decide_gate` 携带 `decisionId + gateInstanceId + bindingDigest`；`abort_iteration` 携带当前 `expectedIterationFrameId`；`cancel` 明确作用于整个 Run；陈旧标签页操作返回 `stale_conflict` 与具体 `kernelCode`。
 

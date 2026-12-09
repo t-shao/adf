@@ -8,6 +8,7 @@ import {
   canonicalJson,
   computeCanonicalDigest,
   computeGraphDigest,
+  type EvolutionProposal,
   type ExecStepNode,
   type GateNode,
   type KernelEvent,
@@ -20,6 +21,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bundle, edge, graph } from '../../../fixtures/templates/kernel.js';
 import { type ControlledExperimentSpec, compareRuns, DriverService } from '../src/index.js';
 import { codexPlugin, DEFAULT_CODEX_TIMEOUT_MS } from '../src/plugins/codex.js';
+import { candidatePort, preLoopWorkflow, workflow } from './fixtures/compare-workflow.js';
 import { bundleFor, router } from './fixtures/workflow.js';
 
 let directory: string;
@@ -95,83 +97,6 @@ async function start(
     parameters: { route: { score: 12 } },
     entryArtifacts,
   });
-}
-
-const candidatePort = { kind: 'file' } as const;
-const reportPort = { kind: 'eval-report' } as const;
-
-function workflow(digest: string, score: number, maxIterations = 2) {
-  const generator: ExecStepNode = {
-    kind: 'exec',
-    runner: { id: 'shell-exec', version: 1 },
-    activationMode: 'explicit',
-    inputs: {},
-    outputs: { candidate: candidatePort },
-    outcomes: ['ok'],
-    config: {
-      executable: process.execPath,
-      args: ['-e', `require('node:fs').writeFileSync('candidate', '${score}')`],
-      outputSpecs: { candidate: { kind: 'file', relativePath: 'candidate' } },
-      successOutcome: 'ok',
-    },
-  };
-  const evaluator: ExecStepNode = {
-    kind: 'exec',
-    runner: { id: 'shell-evaluator', version: 1 },
-    inputs: { candidate: { ...candidatePort, required: true } },
-    outputs: { report: reportPort },
-    outcomes: ['ok'],
-    config: {
-      candidatePort: 'candidate',
-      reportOutputPort: 'report',
-      evalSpecDigest: digest,
-      passOutcome: 'ok',
-      failOutcome: 'ok',
-    },
-  };
-  const body = graph(
-    'body',
-    { pre: router(undefined, 'auto'), G: generator, E: evaluator },
-    [
-      edge('pre', 'pass', 'G'),
-      edge('pre', 'reject', 'G'),
-      edge('G', 'ok', 'E'),
-      edge('E', 'ok', 'again', true),
-    ],
-    { again: { outputs: { candidate: candidatePort, report: reportPort } } },
-  );
-  const loop: LoopNode = {
-    kind: 'loop',
-    bodyGraphDigest: computeGraphDigest(body),
-    inputMap: {},
-    carry: {},
-    budget: { maxIterations },
-    continueOutcomes: ['again'],
-    stopOutcomes: [],
-    selection: {
-      kind: 'best_evaluated',
-      candidateBodyPort: 'candidate',
-      reportBodyPort: 'report',
-      evalSpecDigest: digest,
-      objectiveMetric: 'score',
-      direction: 'maximize',
-      bestCandidateParentPort: 'best',
-      bestReportParentPort: 'bestReport',
-    },
-  };
-  return bundle(
-    graph(
-      'root',
-      { search: loop },
-      [
-        edge('search', 'completed_with_incumbent', 'done', true),
-        edge('search', 'target_met', 'done', true),
-        edge('search', 'no_valid_candidate', 'bad', true),
-      ],
-      { done: { outputs: { best: candidatePort, bestReport: reportPort } }, bad: { outputs: {} } },
-    ),
-    body,
-  );
 }
 
 async function evaluatorManifest(
@@ -254,6 +179,7 @@ async function fork(
   checkpoint: RunCheckpoint,
   draftBundle: ReturnType<typeof bundle>,
   experimentSpecDigest: string,
+  proposalId?: string,
 ) {
   await call('fork', {
     newRunId: runId,
@@ -261,6 +187,7 @@ async function fork(
     checkpointId: checkpoint.checkpointId,
     draftBundle,
     experimentSpecDigest,
+    ...(proposalId === undefined ? {} : { proposalId }),
     idempotencyKey: runId,
   });
 }
@@ -664,6 +591,127 @@ printf isolated > candidate.cpp
   }
 }, 15000);
 
+it.each([true, false])(
+  'checks separate generator and evaluator permission digests (drift=%s)',
+  async drift => {
+    const manifest = await evaluatorManifest();
+    const generatorPermissions = { ...permissions, network: false };
+    driver.close();
+    driver = new DriverService({
+      dataDir: directory,
+      policy: (facts, nodeId) => ({
+        permissionPolicy:
+          nodeId === 'G'
+            ? { ...generatorPermissions, network: drift && facts.runId === 'right' }
+            : nodeId === 'pre'
+              ? generatorPermissions
+              : permissions,
+      }),
+    });
+    server = new RpcServer(driver);
+    await call('initialize', {
+      protocolVersion: 'adf.rpc/v1',
+      irVersions: ['wf.ir/v1'],
+      clientInfo: { name: 'separate-permissions', version: '1', language: 'typescript' },
+    });
+    const original = workflow(manifest, 10, 1);
+    await start('source', original);
+    const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+      item => item.completedNodeId === 'pre',
+    )!;
+    const { spec } = await frozenSpec(checkpoint, manifest);
+    const digest = await put(
+      canonicalJson({
+        ...spec,
+        generatorPermissionPolicyDigest: computeCanonicalDigest(generatorPermissions),
+      }),
+    );
+    await fork('left', checkpoint, original, digest);
+    await fork('right', checkpoint, workflow(manifest, 13, 1), digest);
+    await submit('left');
+    await submit('right');
+    const result = await compare(digest, 'left', 'right');
+    expect(result.comparable).toBe(!drift);
+    if (drift) {
+      expect(result.reasons).toContain('eval_manifest_or_policy_mismatch');
+      expect(result.verdict).toBeUndefined();
+    } else {
+      expect(result.verdict).toMatchObject({ decision: 'accept' });
+    }
+  },
+);
+
+it('rejects Codex sandbox drift between otherwise comparable Debug forks', async () => {
+  const manifest = await evaluatorManifest();
+  const executable = join(directory, 'codex-debug');
+  writeFileSync(
+    executable,
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli fixture"; exit 0; fi\nprintf 10 > candidate.cpp\n',
+    { mode: 0o700 },
+  );
+  driver.close();
+  driver = new DriverService({
+    dataDir: directory,
+    debugCredentials: { OPENAI_API_KEY: 'offline-fixture' },
+    trustedCodexExecutables: [executable],
+    policy: () => ({ permissionPolicy: permissions }),
+  });
+  server = new RpcServer(driver);
+  await call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'codex-sandbox-drift', version: '1', language: 'typescript' },
+  });
+  const original = preLoopWorkflow(manifest, 10);
+  const root = original.graphs[original.entry]!;
+  const search = root.nodes.search as LoopNode;
+  const body = original.graphs[search.bodyGraphDigest]!;
+  const generator = fakeNode(executable);
+  const withSandbox = (sandbox: 'read-only' | 'workspace-write') => {
+    const changedBody = {
+      ...body,
+      nodes: { ...body.nodes, G: { ...generator, config: { ...generator.config, sandbox } } },
+    };
+    return bundle(
+      {
+        ...root,
+        nodes: {
+          ...root.nodes,
+          search: { ...search, bodyGraphDigest: computeGraphDigest(changedBody) },
+        },
+      },
+      changedBody,
+    );
+  };
+  const baseline = withSandbox('read-only');
+  await start('source', baseline, 'debug');
+  const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+    item => item.completedNodeId === 'prepare_baseline',
+  )!;
+  const { spec } = await frozenSpec(checkpoint, manifest);
+  const experimentDigest = await put(
+    canonicalJson({
+      ...spec,
+      generatorPermissionPolicyDigest: computeCanonicalDigest({
+        ...permissions,
+        codex: { sandbox: 'read-only' },
+      }),
+    }),
+  );
+  await fork('left', checkpoint, baseline, experimentDigest);
+  await fork('same', checkpoint, baseline, experimentDigest);
+  await fork('right', checkpoint, withSandbox('workspace-write'), experimentDigest);
+  for (const runId of ['left', 'same', 'right']) {
+    await submit(runId);
+    expect((await inspect(runId)).run.status).toBe('completed');
+  }
+  expect((await compare(experimentDigest, 'left', 'same')).comparable).toBe(true);
+  const result = await compare(experimentDigest, 'left', 'right');
+  expect(result.comparable).toBe(false);
+  expect(result.reasons).toContain('eval_manifest_or_policy_mismatch');
+  expect(result.verdict).toBeUndefined();
+});
+
 it('rejects generator permission drift even with identical evaluator permissions', async () => {
   const manifest = await evaluatorManifest();
   await start('source', workflow(manifest, 10, 1));
@@ -1045,3 +1093,795 @@ it('does not grant parent dir reads for non-standalone bin dirs and rejects non-
     }),
   ).toMatchObject({ error: { code: -32602, data: { code: 'invalid_params' } } });
 });
+
+it('compares fresh pre-loop forks and refuses unequal initial iteration budgets', async () => {
+  const manifest = await evaluatorManifest();
+  const original = preLoopWorkflow(manifest, 10);
+  await start('source', original);
+  const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+    item => item.completedNodeId === 'prepare_baseline',
+  )!;
+  const { digest } = await frozenSpec(checkpoint, manifest);
+  for (const [runId, score, maxIterations] of [
+    ['baseline', 10, 1],
+    ['better', 13, 1],
+    ['larger-budget', 13, 2],
+  ] as const) {
+    await fork(runId, checkpoint, preLoopWorkflow(manifest, score, maxIterations), digest);
+    for (let round = 0; round < maxIterations; round++) {
+      await submit(runId);
+    }
+  }
+  expect(await compare(digest, 'baseline', 'better')).toMatchObject({
+    comparable: true,
+    reasons: [],
+    verdict: { decision: 'accept' },
+    controlEvidence: {
+      loop_budget_mismatch: {
+        valid: true,
+        evidence: {
+          sourceBudget: null,
+          startBudgets: [
+            { maxIterations: 1, startedIterations: 0, remaining: 1 },
+            { maxIterations: 1, startedIterations: 0, remaining: 1 },
+          ],
+        },
+      },
+    },
+  });
+  expect((await compare(digest, 'baseline', 'larger-budget')).reasons).toStrictEqual([
+    'loop_budget_mismatch',
+  ]);
+
+  const baseline = snapshot('baseline');
+  const proposed = snapshot('better');
+  const source = snapshot('source');
+  const tampered = {
+    ...proposed,
+    events: proposed.events.map(event =>
+      event.kind === 'LoopOpened'
+        ? { ...event, loop: { ...event.loop, startedIterations: 1 } }
+        : event,
+    ),
+  };
+  expect(
+    compareRuns(
+      { experimentSpecDigest: digest, baselineRunId: 'baseline', proposedRunId: 'better' },
+      driver.blobs,
+      runId => (runId === 'source' ? source : runId === 'baseline' ? baseline : tampered),
+      () => digest,
+    ).reasons,
+  ).toStrictEqual(['loop_budget_mismatch']);
+});
+
+it('pins and verifies CAS proposal attribution across DriverService restarts', async () => {
+  const manifest = await evaluatorManifest();
+  const baselineBundle = preLoopWorkflow(manifest, 10);
+  const proposedBundle = preLoopWorkflow(manifest, 13);
+  await start('source', baselineBundle);
+  const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+    item => item.completedNodeId === 'prepare_baseline',
+  )!;
+  const { spec } = await frozenSpec(checkpoint, manifest);
+  const proposal: EvolutionProposal = {
+    proposalId: 'proposal-1',
+    baselineBundleDigest: baselineBundle.bundleDigest,
+    proposedBundleDigest: proposedBundle.bundleDigest,
+    evalSpecDigest: manifest,
+    targetChangeSummary: 'Improve candidate score',
+    evidenceRunIds: ['source'],
+  };
+  const proposalDigest = await put(canonicalJson(proposal));
+  const bound = {
+    ...spec,
+    proposalRef: { proposalId: proposal.proposalId, blobDigest: proposalDigest },
+  };
+  const digest = await put(canonicalJson(bound));
+  await fork('baseline', checkpoint, baselineBundle, digest);
+  await fork('better', checkpoint, proposedBundle, digest, proposal.proposalId);
+  await submit('baseline');
+  await submit('better');
+  const result = await compare(digest, 'baseline', 'better');
+  expect(result).toMatchObject({
+    comparable: true,
+    reasons: [],
+    verdict: { decision: 'accept' },
+    controlEvidence: {
+      proposalId: proposal.proposalId,
+      proposalDigest,
+      proposal_mismatch: {
+        valid: true,
+        evidence: { proposalId: proposal.proposalId, proposalDigest },
+      },
+    },
+  });
+  expect((await compare(digest, 'better', 'baseline')).reasons).toContain(
+    'proposal_bundle_mismatch',
+  );
+
+  const left = snapshot('baseline');
+  const right = snapshot('better');
+  const source = snapshot('source');
+  const assertRejected = async (changed: ControlledExperimentSpec, reason: string) => {
+    const changedDigest = await put(canonicalJson(changed));
+    const result = compareRuns(
+      { experimentSpecDigest: changedDigest, baselineRunId: 'baseline', proposedRunId: 'better' },
+      driver.blobs,
+      runId => (runId === 'source' ? source : runId === 'baseline' ? left : right),
+      () => changedDigest,
+    );
+    expect(result.reasons).toStrictEqual([reason]);
+    expect(result.comparable).toBe(false);
+    expect(result.verdict).toBeUndefined();
+  };
+  for (const [modified, reason] of [
+    [{ ...proposal, evalSpecDigest: '0'.repeat(64) }, 'proposal_eval_spec_mismatch'],
+    [
+      { ...proposal, proposedBundleDigest: baselineBundle.bundleDigest },
+      'proposal_bundle_mismatch',
+    ],
+    [{ ...proposal, proposalId: 'other-proposal' }, 'proposal_mismatch'],
+    [{ proposalId: proposal.proposalId }, 'proposal_invalid'],
+  ] as const) {
+    await assertRejected(
+      {
+        ...bound,
+        proposalRef: { ...bound.proposalRef, blobDigest: await put(canonicalJson(modified)) },
+      },
+      reason,
+    );
+  }
+  await assertRejected(
+    {
+      ...bound,
+      proposalRef: { ...bound.proposalRef, blobDigest: '0'.repeat(64) },
+    },
+    'proposal_not_found',
+  );
+  await assertRejected(
+    { ...bound, proposalRef: { ...bound.proposalRef, blobDigest: await put('{') } },
+    'proposal_invalid',
+  );
+  const alteredOrigin = {
+    ...right,
+    events: right.events.map(event =>
+      event.kind === 'RunInitialized'
+        ? {
+            ...event,
+            baseline: {
+              ...event.baseline,
+              forkOrigin: { ...event.baseline.forkOrigin!, proposalId: 'wrong-id' },
+            },
+          }
+        : event,
+    ),
+  };
+  expect(
+    compareRuns(
+      { experimentSpecDigest: digest, baselineRunId: 'baseline', proposedRunId: 'better' },
+      driver.blobs,
+      runId => (runId === 'source' ? source : runId === 'baseline' ? left : alteredOrigin),
+      () => digest,
+    ).reasons,
+  ).toStrictEqual(['proposal_mismatch']);
+
+  const db = new DatabaseSync(join(directory, 'adf.sqlite'), { readOnly: true });
+  try {
+    for (const runId of ['baseline', 'better']) {
+      expect(
+        db
+          .prepare('SELECT object_ref FROM pins WHERE owner_id = ? AND object_ref = ?')
+          .get(runId, proposalDigest)?.object_ref,
+      ).toBe(proposalDigest);
+    }
+  } finally {
+    db.close();
+  }
+  driver.close();
+  driver = new DriverService({ dataDir: directory });
+  await driver.recover();
+  server = new RpcServer(driver);
+  await call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'restart', version: '1', language: 'typescript' },
+  });
+  expect(await compare(digest, 'baseline', 'better')).toStrictEqual(result);
+});
+
+it('compares upstream Codex candidates with base-policy auxiliary shell attempts inside the loop', async () => {
+  const manifest = await evaluatorManifest();
+  const executable = join(directory, 'codex-debug');
+  writeFileSync(
+    executable,
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli fixture"; exit 0; fi\nprintf 10 > candidate.cpp\n',
+    { mode: 0o700 },
+  );
+  driver.close();
+  driver = new DriverService({
+    dataDir: directory,
+    debugCredentials: { OPENAI_API_KEY: 'offline-fixture' },
+    trustedCodexExecutables: [executable],
+    policy: (facts, nodeId) => ({
+      permissionPolicy:
+        facts.runId === 'aux-drift' && nodeId === 'helper'
+          ? { ...permissions, network: true }
+          : permissions,
+    }),
+  });
+  server = new RpcServer(driver);
+  await call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'upstream-generator', version: '1', language: 'typescript' },
+  });
+
+  const original = preLoopWorkflow(manifest, 10);
+  const root = original.graphs[original.entry]!;
+  const search = root.nodes.search as LoopNode;
+  const body = original.graphs[search.bodyGraphDigest]!;
+  const upstream = fakeNode(executable);
+  const helper: ExecStepNode = {
+    kind: 'exec',
+    runner: { id: 'shell-exec', version: 1 },
+    inputs: {},
+    outputs: {},
+    outcomes: ['ok'],
+    config: { executable: '/bin/sh', args: ['-c', 'true'], outputSpecs: {}, successOutcome: 'ok' },
+  };
+  const evaluateOnly = graph(
+    'upstream-evaluation',
+    { helper, E: body.nodes.E! },
+    [edge('helper', 'ok', 'E'), edge('E', 'ok', 'again', true)],
+    body.outcomes,
+    { candidate: { ...candidatePort, required: true } },
+  );
+  const upstreamWorkflow = bundle(
+    {
+      ...root,
+      nodes: {
+        ...root.nodes,
+        upstream: { ...upstream, config: { ...upstream.config, sandbox: 'read-only' } },
+        search: {
+          ...search,
+          bodyGraphDigest: computeGraphDigest(evaluateOnly),
+          inputMap: { candidate: 'candidate' },
+        },
+      },
+      edges: [
+        edge('prepare_baseline', 'pass', 'upstream'),
+        edge('prepare_baseline', 'reject', 'upstream'),
+        edge('upstream', 'ok', 'search'),
+        ...root.edges.filter(route => route.from !== 'prepare_baseline'),
+      ],
+    },
+    evaluateOnly,
+  );
+
+  await start('source', upstreamWorkflow, 'debug');
+  await submit('source');
+  const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+    item => item.completedNodeId === 'upstream',
+  )!;
+  const { spec } = await frozenSpec(checkpoint, manifest);
+  const frozen = {
+    ...spec,
+    generatorPermissionPolicyDigest: computeCanonicalDigest({
+      ...permissions,
+      codex: { sandbox: 'read-only' },
+    }),
+  };
+  const digest = await put(canonicalJson(frozen));
+  for (const runId of ['left', 'right', 'aux-drift']) {
+    await fork(runId, checkpoint, upstreamWorkflow, digest);
+    await driver.waitForIdle();
+    const state = await inspect(runId);
+    expect(state.run.status).toBe('completed');
+    expect(
+      state.trajectory.attempts.some(
+        attempt => attempt.nodeId === 'helper' && attempt.status === 'succeeded',
+      ),
+    ).toBe(true);
+  }
+  const accepted = await compare(digest, 'left', 'right');
+  expect(accepted.comparable).toBe(true);
+  expect(accepted.reasons).toStrictEqual([]);
+  const rejected = await compare(digest, 'left', 'aux-drift');
+  expect(rejected.comparable).toBe(false);
+  expect(rejected.reasons).toContain('eval_manifest_or_policy_mismatch');
+});
+
+it('rejects a losing upstream Codex candidate whose policy differs from the winning candidate', async () => {
+  const manifest = await evaluatorManifest();
+  const losingExecutable = join(directory, 'codex-writer');
+  const winningExecutable = join(directory, 'codex-debug');
+  for (const [executable, score] of [
+    [losingExecutable, 10],
+    [winningExecutable, 20],
+  ] as const) {
+    writeFileSync(
+      executable,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli fixture"; exit 0; fi\nprintf ${score} > candidate.cpp\n`,
+      { mode: 0o700 },
+    );
+  }
+  driver.close();
+  driver = new DriverService({
+    dataDir: directory,
+    debugCredentials: { OPENAI_API_KEY: 'offline-fixture' },
+    trustedCodexExecutables: [losingExecutable, winningExecutable],
+    policy: () => ({ permissionPolicy: permissions }),
+  });
+  server = new RpcServer(driver);
+  await call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'upstream-policy-drift', version: '1', language: 'typescript' },
+  });
+
+  const original = preLoopWorkflow(manifest, 10);
+  const root = original.graphs[original.entry]!;
+  const search = root.nodes.search as LoopNode;
+  if (search.selection.kind !== 'best_evaluated') throw new Error('Expected evaluated loop');
+  const body = original.graphs[search.bodyGraphDigest]!;
+  const evaluator = body.nodes.E as ExecStepNode;
+  const upstream = (executable: string, port: string, sandbox: string): ExecStepNode => {
+    const generator = fakeNode(executable);
+    return {
+      ...generator,
+      outputs: { [port]: candidatePort },
+      config: {
+        ...generator.config,
+        sandbox,
+        outputSpecs: { [port]: { kind: 'file', relativePath: 'candidate.cpp' } },
+      },
+    };
+  };
+  const evaluateOnly = graph(
+    'winner-evaluation',
+    { E: evaluator },
+    [edge('E', 'ok', 'again', true)],
+    body.outcomes,
+    { candidate: { ...candidatePort, required: true } },
+  );
+  const workflow = bundle(
+    {
+      ...root,
+      nodes: {
+        ...root.nodes,
+        loser: upstream(losingExecutable, 'losingCandidate', 'workspace-write'),
+        evaluateLoser: {
+          ...evaluator,
+          inputs: { candidate: { ...candidatePort, required: true, fromPort: 'losingCandidate' } },
+          outputs: { losingReport: evaluator.outputs.report! },
+          config: { ...evaluator.config, reportOutputPort: 'losingReport' },
+        },
+        winner: upstream(winningExecutable, 'winningCandidate', 'read-only'),
+        search: {
+          ...search,
+          bodyGraphDigest: computeGraphDigest(evaluateOnly),
+          inputMap: { candidate: 'winningCandidate' },
+          selection: {
+            ...search.selection,
+            baselineCandidateParentPort: 'losingCandidate',
+            baselineReportParentPort: 'losingReport',
+          },
+        },
+      },
+      edges: [
+        edge('prepare_baseline', 'pass', 'loser'),
+        edge('prepare_baseline', 'reject', 'loser'),
+        edge('loser', 'ok', 'evaluateLoser'),
+        edge('evaluateLoser', 'ok', 'winner'),
+        edge('winner', 'ok', 'search'),
+        ...root.edges.filter(route => route.from !== 'prepare_baseline'),
+      ],
+    },
+    evaluateOnly,
+  );
+
+  await start('source', workflow, 'debug');
+  await submit('source');
+  await submit('source');
+  const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+    item => item.completedNodeId === 'winner',
+  )!;
+  const { spec } = await frozenSpec(checkpoint, manifest);
+  const digest = await put(
+    canonicalJson({
+      ...spec,
+      generatorPermissionPolicyDigest: computeCanonicalDigest({
+        ...permissions,
+        codex: { sandbox: 'read-only' },
+      }),
+    }),
+  );
+  for (const runId of ['left', 'right']) {
+    await fork(runId, checkpoint, workflow, digest);
+    await driver.waitForIdle();
+    const state = await inspect(runId);
+    expect(state.run.status).toBe('completed');
+    expect(
+      state.trajectory.loops[0]?.candidates.map(candidate => candidate.objectiveScore),
+    ).toStrictEqual([10, 20]);
+    expect(state.outputs?.best?.digest).toBe(await put('20'));
+  }
+  const result = await compare(digest, 'left', 'right');
+  expect(result.comparable).toBe(false);
+  expect(result.reasons).toStrictEqual(['eval_manifest_or_policy_mismatch']);
+  expect(result.verdict).toBeUndefined();
+}, 30000);
+
+it.each([false, true])(
+  'compares upstream Shell candidates with a distinct base policy for auxiliary Shell steps (guaranteed Gate overwrite=%s)',
+  async overwrite => {
+    const manifest = await evaluatorManifest();
+    const generatorPermissions = { ...permissions, network: false };
+    driver.close();
+    driver = new DriverService({
+      dataDir: directory,
+      policy: (facts, nodeId) => ({
+        permissionPolicy:
+          nodeId === 'upstream' || (nodeId === 'helper' && facts.runId === 'aux-drift')
+            ? generatorPermissions
+            : permissions,
+      }),
+    });
+    server = new RpcServer(driver);
+    await call('initialize', {
+      protocolVersion: 'adf.rpc/v1',
+      irVersions: ['wf.ir/v1'],
+      clientInfo: { name: 'upstream-shell-policy', version: '1', language: 'typescript' },
+    });
+
+    const original = preLoopWorkflow(manifest, 10);
+    const root = original.graphs[original.entry]!;
+    const search = root.nodes.search as LoopNode;
+    const body = original.graphs[search.bodyGraphDigest]!;
+    const generator = body.nodes.G as ExecStepNode;
+    const upstream: ExecStepNode = overwrite
+      ? {
+          ...generator,
+          outputs: { raw: candidatePort },
+          config: {
+            ...generator.config,
+            outputSpecs: { raw: { kind: 'file', relativePath: 'candidate' } },
+          },
+        }
+      : generator;
+    const helper: ExecStepNode = {
+      kind: 'exec',
+      runner: { id: 'shell-exec', version: 1 },
+      inputs: {},
+      outputs: overwrite ? { candidate: candidatePort } : {},
+      outcomes: ['ok'],
+      config: {
+        executable: '/bin/sh',
+        args: ['-c', overwrite ? 'printf 99 > candidate' : 'true'],
+        outputSpecs: overwrite ? { candidate: { kind: 'file', relativePath: 'candidate' } } : {},
+        successOutcome: 'ok',
+      },
+    };
+    const gate: GateNode = {
+      kind: 'gate',
+      outcomes: ['pass'],
+      inputs: { candidate: { ...candidatePort, required: false, fromPort: 'raw' } },
+    };
+    const inputPort = overwrite ? 'raw' : 'candidate';
+    const evaluateOnly = graph(
+      'upstream-shell-evaluation',
+      { helper, ...(overwrite ? { gate } : {}), E: body.nodes.E! },
+      [
+        edge('helper', 'ok', overwrite ? 'gate' : 'E'),
+        ...(overwrite ? [edge('gate', 'pass', 'E')] : []),
+        edge('E', 'ok', 'again', true),
+      ],
+      body.outcomes,
+      { [inputPort]: { ...candidatePort, required: true } },
+    );
+    const upstreamWorkflow = bundle(
+      {
+        ...root,
+        nodes: {
+          ...root.nodes,
+          upstream,
+          search: {
+            ...search,
+            bodyGraphDigest: computeGraphDigest(evaluateOnly),
+            inputMap: { [inputPort]: inputPort },
+          },
+        },
+        edges: [
+          edge('prepare_baseline', 'pass', 'upstream'),
+          edge('prepare_baseline', 'reject', 'upstream'),
+          edge('upstream', 'ok', 'search'),
+          ...root.edges.filter(route => route.from !== 'prepare_baseline'),
+        ],
+      },
+      evaluateOnly,
+    );
+    await start('source', upstreamWorkflow, 'debug');
+    await submit('source');
+    const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+      item => item.completedNodeId === 'upstream',
+    )!;
+    const { spec } = await frozenSpec(checkpoint, manifest);
+    const digest = await put(
+      canonicalJson({
+        ...spec,
+        generatorPermissionPolicyDigest: computeCanonicalDigest(generatorPermissions),
+      }),
+    );
+    for (const runId of ['left', 'right', 'aux-drift']) {
+      await fork(runId, checkpoint, upstreamWorkflow, digest);
+      await driver.waitForIdle();
+      if (overwrite) {
+        const gate = (await inspect(runId)).openGates[0]!;
+        expect(gate.bindings[0]?.ref.digest).toBe(await put('10'));
+        await call('decide_gate', {
+          runId,
+          idempotencyKey: gate.gateInstanceId,
+          decisionId: gate.gateInstanceId,
+          gateInstanceId: gate.gateInstanceId,
+          bindingDigest: gate.bindingDigest,
+          actorId: 'test',
+          outcome: 'pass',
+        });
+        await driver.waitForIdle();
+      }
+      const state = await inspect(runId);
+      expect(state.outputs?.best?.digest).toBe(await put('10'));
+      expect(state.run.status).toBe('completed');
+      expect(
+        state.trajectory.attempts.some(
+          attempt => attempt.nodeId === 'helper' && attempt.status === 'succeeded',
+        ),
+      ).toBe(true);
+    }
+    const accepted = await compare(digest, 'left', 'right');
+    expect(accepted.comparable).toBe(true);
+    expect(accepted.reasons).toStrictEqual([]);
+    const rejected = await compare(digest, 'left', 'aux-drift');
+    expect(rejected.comparable).toBe(false);
+    expect(rejected.reasons).toStrictEqual(['eval_manifest_or_policy_mismatch']);
+  },
+  30000,
+);
+
+it('preserves Shell producer correlation across a diamond into an optional Gate', async () => {
+  const manifest = await evaluatorManifest();
+  const generatorPermissions = { ...permissions, network: false };
+  driver.close();
+  driver = new DriverService({
+    dataDir: directory,
+    policy: (facts, nodeId) => ({
+      permissionPolicy:
+        nodeId === 'upstream' ||
+        nodeId === 'generateRaw' ||
+        (nodeId === 'auxiliary' && facts.runId === 'aux-drift')
+          ? generatorPermissions
+          : permissions,
+    }),
+  });
+  server = new RpcServer(driver);
+  await call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'diamond-policy', version: '1', language: 'typescript' },
+  });
+  const original = preLoopWorkflow(manifest, 10);
+  const root = original.graphs[original.entry]!;
+  const search = root.nodes.search as LoopNode;
+  const body = original.graphs[search.bodyGraphDigest]!;
+  const upstream = body.nodes.G as ExecStepNode;
+  const auxiliary: ExecStepNode = {
+    kind: 'exec',
+    runner: { id: 'shell-exec', version: 1 },
+    inputs: {},
+    outputs: { candidate: candidatePort },
+    outcomes: ['ok'],
+    config: {
+      executable: '/bin/sh',
+      args: ['-c', 'printf 99 > candidate'],
+      outputSpecs: { candidate: { kind: 'file', relativePath: 'candidate' } },
+      successOutcome: 'ok',
+    },
+  };
+  const generateRaw: ExecStepNode = {
+    ...auxiliary,
+    outputs: { raw: candidatePort },
+    config: {
+      ...auxiliary.config,
+      args: ['-c', 'printf 20 > candidate'],
+      outputSpecs: { raw: { kind: 'file', relativePath: 'candidate' } },
+    },
+  };
+  const gate: GateNode = {
+    kind: 'gate',
+    outcomes: ['pass'],
+    inputs: { candidate: { ...candidatePort, required: false, fromPort: 'raw' } },
+  };
+  const diamond = graph(
+    'diamond-optional-gate',
+    { branch: router(undefined, 'auto'), auxiliary, generateRaw, gate, E: body.nodes.E! },
+    [
+      edge('branch', 'pass', 'auxiliary'),
+      edge('branch', 'reject', 'gate'),
+      edge('auxiliary', 'ok', 'generateRaw'),
+      edge('generateRaw', 'ok', 'gate'),
+      edge('gate', 'pass', 'E'),
+      edge('E', 'ok', 'again', true),
+    ],
+    body.outcomes,
+    { candidate: { ...candidatePort, required: true } },
+  );
+  const workflow = bundle(
+    {
+      ...root,
+      nodes: {
+        ...root.nodes,
+        upstream,
+        search: {
+          ...search,
+          bodyGraphDigest: computeGraphDigest(diamond),
+          inputMap: { candidate: 'candidate' },
+        },
+      },
+      edges: [
+        edge('prepare_baseline', 'pass', 'upstream'),
+        edge('prepare_baseline', 'reject', 'upstream'),
+        edge('upstream', 'ok', 'search'),
+        ...root.edges.filter(route => route.from !== 'prepare_baseline'),
+      ],
+    },
+    diamond,
+  );
+  await start('source', workflow, 'debug');
+  await submit('source');
+  const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+    item => item.completedNodeId === 'upstream',
+  )!;
+  const { spec } = await frozenSpec(checkpoint, manifest);
+  const digest = await put(
+    canonicalJson({
+      ...spec,
+      generatorPermissionPolicyDigest: computeCanonicalDigest(generatorPermissions),
+    }),
+  );
+  for (const runId of ['left', 'right', 'aux-drift']) {
+    await fork(runId, checkpoint, workflow, digest);
+    await driver.waitForIdle();
+    const waiting = await inspect(runId);
+    const gate = waiting.openGates[0]!;
+    expect(gate.bindings[0]?.ref.digest).toBe(await put('20'));
+    expect(
+      waiting.trajectory.attempts.some(
+        attempt => attempt.nodeId === 'auxiliary' && attempt.status === 'succeeded',
+      ),
+    ).toBe(true);
+    await call('decide_gate', {
+      runId,
+      idempotencyKey: gate.gateInstanceId,
+      decisionId: gate.gateInstanceId,
+      gateInstanceId: gate.gateInstanceId,
+      bindingDigest: gate.bindingDigest,
+      actorId: 'test',
+      outcome: 'pass',
+    });
+    await driver.waitForIdle();
+    const state = await inspect(runId);
+    expect(state.run.status).toBe('completed');
+    expect(state.outputs?.best?.digest).toBe(await put('20'));
+  }
+  const accepted = await compare(digest, 'left', 'right');
+  expect(accepted.comparable).toBe(true);
+  expect(accepted.reasons).toStrictEqual([]);
+  const rejected = await compare(digest, 'left', 'aux-drift');
+  expect(rejected.comparable).toBe(false);
+  expect(rejected.reasons).toStrictEqual(['eval_manifest_or_policy_mismatch']);
+}, 30000);
+
+it('distinguishes auxiliary and candidate call sites sharing the same Shell graph', async () => {
+  const manifest = await evaluatorManifest();
+  const generatorPermissions = { ...permissions, network: false };
+  driver.close();
+  driver = new DriverService({
+    dataDir: directory,
+    policy: (facts, nodeId) => ({
+      permissionPolicy:
+        nodeId === 'shared' &&
+        (facts.runId === 'aux-drift' ||
+          Object.values(facts.frames).some(
+            frame =>
+              frame.status === 'active' && frame.graphPath.at(-1)?.nodeId === 'candidateCall',
+          ))
+          ? generatorPermissions
+          : permissions,
+    }),
+  });
+  server = new RpcServer(driver);
+  await call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'shared-call-policy', version: '1', language: 'typescript' },
+  });
+  const original = preLoopWorkflow(manifest, 10);
+  const root = original.graphs[original.entry]!;
+  const search = root.nodes.search as LoopNode;
+  const body = original.graphs[search.bodyGraphDigest]!;
+  const shared = graph(
+    'shared-shell',
+    { shared: { ...(body.nodes.G as ExecStepNode), activationMode: 'auto' } },
+    [edge('shared', 'ok', 'done', true)],
+    { done: { outputs: { candidate: candidatePort } } },
+  );
+  const graphDigest = computeGraphDigest(shared);
+  const calledBody = graph(
+    'two-call-sites',
+    {
+      auxiliaryCall: { kind: 'call', graphDigest, inputMap: {}, outputMaps: { done: {} } },
+      candidateCall: {
+        kind: 'call',
+        graphDigest,
+        inputMap: {},
+        outputMaps: { done: { candidate: 'candidate' } },
+      },
+      E: body.nodes.E!,
+    },
+    [
+      edge('auxiliaryCall', 'done', 'candidateCall'),
+      edge('candidateCall', 'done', 'E'),
+      edge('E', 'ok', 'again', true),
+    ],
+    body.outcomes,
+  );
+  const workflow = bundle(
+    {
+      ...root,
+      nodes: {
+        ...root.nodes,
+        search: { ...search, bodyGraphDigest: computeGraphDigest(calledBody) },
+      },
+    },
+    calledBody,
+    shared,
+  );
+  await start('source', workflow, 'debug');
+  await driver.waitForIdle();
+  const checkpoint = Object.values((await inspect('source')).checkpoints).find(
+    item => item.completedNodeId === 'prepare_baseline',
+  )!;
+  const { spec } = await frozenSpec(checkpoint, manifest);
+  const digest = await put(
+    canonicalJson({
+      ...spec,
+      generatorPermissionPolicyDigest: computeCanonicalDigest(generatorPermissions),
+    }),
+  );
+  for (const runId of ['left', 'right', 'aux-drift']) {
+    await fork(runId, checkpoint, workflow, digest);
+    await driver.waitForIdle();
+    const state = await inspect(runId);
+    expect(state.run.status).toBe('completed');
+    expect(state.outputs?.best?.digest).toBe(await put('10'));
+    const paths = state.trajectory.attempts
+      .filter(attempt => attempt.nodeId === 'shared')
+      .map(attempt => state.frames[attempt.frameInstanceId]!.graphPath);
+    expect(paths).toStrictEqual([
+      [
+        { nodeId: 'search', slot: 'loop_body' },
+        { nodeId: 'auxiliaryCall', slot: 'call' },
+      ],
+      [
+        { nodeId: 'search', slot: 'loop_body' },
+        { nodeId: 'candidateCall', slot: 'call' },
+      ],
+    ]);
+  }
+  const accepted = await compare(digest, 'left', 'right');
+  expect(accepted.comparable).toBe(true);
+  expect(accepted.reasons).toStrictEqual([]);
+  const rejected = await compare(digest, 'left', 'aux-drift');
+  expect(rejected.comparable).toBe(false);
+  expect(rejected.reasons).toStrictEqual(['eval_manifest_or_policy_mismatch']);
+}, 30000);

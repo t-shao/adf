@@ -5,6 +5,7 @@ import type {
   EvalGateSpec,
   EvalGateVerdict,
   GateState,
+  GraphPathStep,
   InitRunInput,
   KernelEvent,
   RunFactsProjection,
@@ -116,6 +117,7 @@ export interface InspectParams {
 }
 export interface InspectRunResult {
   readonly run: RunSummary;
+  readonly experimentSpecDigest?: string;
   readonly factsSummary: Readonly<Record<string, unknown>>;
   readonly frames: RunFactsProjection['frames'];
   readonly openGates: readonly GateState[];
@@ -159,6 +161,7 @@ export type PreviewParams =
       readonly draftBundle: WorkflowBundle;
       readonly simulateSubmit?: boolean;
       readonly targetNodeId?: string;
+      readonly targetGraphPath?: readonly GraphPathStep[];
     };
 export interface EnvelopeDiffDto {
   readonly entries: readonly {

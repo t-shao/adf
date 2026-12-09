@@ -1,0 +1,169 @@
+{
+  "mode": "real",
+  "modelInvoked": true,
+  "runId": "benchmark-a",
+  "evalSpecDigest": "bd7580ce6269983946dcaccce85edace5c2df556b5c02e3f01bcbecc3a030889",
+  "sourceDigest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6",
+  "stopReason": "budget_exhausted",
+  "rounds": [
+    {
+      "iteration": 1,
+      "candidateRef": {
+        "id": "artifact-10903d5f83b27f9cea0ad38b4f8ffcaf64ea1640d168a9d86eecf3b2e4ee8b01",
+        "version": 1,
+        "digest": "b60982c35d0d1041941f8589d420a9b71f5d76828afc5f68ef42925cd7ff8de9",
+        "kind": "file",
+        "producerAttemptId": "benchmark-a:attempt:6",
+        "parents": [
+          {
+            "id": "source",
+            "version": 1,
+            "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+          },
+          {
+            "id": "source",
+            "version": 1,
+            "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+          }
+        ],
+        "meta": {
+          "codexVersion": "codex-cli 0.174.0"
+        }
+      },
+      "reportDigest": "822f3be31231f619f5bd651a7aeda09c015783e4a06c6f618dac4a4e03f10fbf",
+      "metrics": {
+        "baselineMs": 17.975375000000238,
+        "candidateMs": 18.485915999999936,
+        "speedup": 0.9723821638051531,
+        "equivalence_cases": 16
+      },
+      "hardGatePassed": true,
+      "incumbentIteration": 1
+    },
+    {
+      "iteration": 2,
+      "candidateRef": {
+        "id": "artifact-917bc3244864d5e7328d4370cec4200f198201630ef02e9ff8da5605e6bf5e7e",
+        "version": 1,
+        "digest": "f1e7288c24638a97ae140580093fa8bec8d87253e107a4568d866bf34aaeba98",
+        "kind": "file",
+        "producerAttemptId": "benchmark-a:attempt:17",
+        "parents": [
+          {
+            "id": "artifact-10903d5f83b27f9cea0ad38b4f8ffcaf64ea1640d168a9d86eecf3b2e4ee8b01",
+            "version": 1,
+            "digest": "b60982c35d0d1041941f8589d420a9b71f5d76828afc5f68ef42925cd7ff8de9"
+          },
+          {
+            "id": "source",
+            "version": 1,
+            "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+          }
+        ],
+        "meta": {
+          "codexVersion": "codex-cli 0.174.0"
+        }
+      },
+      "reportDigest": "8a0daef1c9b9116ac673ff83add16841cd09eb483fd6c9cfd1b705cb24486a4f",
+      "metrics": {
+        "baselineMs": 18.47504199999994,
+        "candidateMs": 17.46716699999995,
+        "speedup": 1.05770111432495,
+        "equivalence_cases": 16
+      },
+      "hardGatePassed": true,
+      "incumbentIteration": 2
+    },
+    {
+      "iteration": 3,
+      "candidateRef": {
+        "id": "artifact-4dbe47f313ed53a2682fee45a4d09e4fa636eb676ef51b9b303540e1dacb4131",
+        "version": 1,
+        "digest": "8d26ad9b70b58131ce6ff2356d08a0110e5bb03e5cb49c2ec596c3d402b4ec73",
+        "kind": "file",
+        "producerAttemptId": "benchmark-a:attempt:28",
+        "parents": [
+          {
+            "id": "artifact-917bc3244864d5e7328d4370cec4200f198201630ef02e9ff8da5605e6bf5e7e",
+            "version": 1,
+            "digest": "f1e7288c24638a97ae140580093fa8bec8d87253e107a4568d866bf34aaeba98"
+          },
+          {
+            "id": "source",
+            "version": 1,
+            "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+          }
+        ],
+        "meta": {
+          "codexVersion": "codex-cli 0.174.0"
+        }
+      },
+      "reportDigest": "1897e47819929c8103b16c6b5327fc8a8dfa23332158edc50c6cbd592db9e0cc",
+      "metrics": {
+        "baselineMs": 18.366749999999765,
+        "candidateMs": 17.0662909999999,
+        "speedup": 1.076200446834047,
+        "equivalence_cases": 16
+      },
+      "hardGatePassed": true,
+      "incumbentIteration": 3
+    }
+  ],
+  "bestCandidateRef": {
+    "id": "artifact-4dbe47f313ed53a2682fee45a4d09e4fa636eb676ef51b9b303540e1dacb4131",
+    "version": 1,
+    "digest": "8d26ad9b70b58131ce6ff2356d08a0110e5bb03e5cb49c2ec596c3d402b4ec73",
+    "kind": "file",
+    "producerAttemptId": "benchmark-a:attempt:28",
+    "parents": [
+      {
+        "id": "artifact-917bc3244864d5e7328d4370cec4200f198201630ef02e9ff8da5605e6bf5e7e",
+        "version": 1,
+        "digest": "f1e7288c24638a97ae140580093fa8bec8d87253e107a4568d866bf34aaeba98"
+      },
+      {
+        "id": "source",
+        "version": 1,
+        "digest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6"
+      }
+    ],
+    "meta": {
+      "codexVersion": "codex-cli 0.174.0"
+    }
+  },
+  "bestReportRef": {
+    "id": "artifact-1c0601ebbb51c79956e6a31e22748acc65e28a95717c82c56c06dd9d78141e9e",
+    "version": 1,
+    "digest": "1897e47819929c8103b16c6b5327fc8a8dfa23332158edc50c6cbd592db9e0cc",
+    "kind": "eval-report",
+    "producerAttemptId": "benchmark-a:attempt:33",
+    "parents": [
+      {
+        "id": "artifact-4dbe47f313ed53a2682fee45a4d09e4fa636eb676ef51b9b303540e1dacb4131",
+        "version": 1,
+        "digest": "8d26ad9b70b58131ce6ff2356d08a0110e5bb03e5cb49c2ec596c3d402b4ec73"
+      }
+    ],
+    "evalReport": {
+      "candidatePointer": {
+        "id": "artifact-4dbe47f313ed53a2682fee45a4d09e4fa636eb676ef51b9b303540e1dacb4131",
+        "version": 1,
+        "digest": "8d26ad9b70b58131ce6ff2356d08a0110e5bb03e5cb49c2ec596c3d402b4ec73"
+      },
+      "generatorEnvelopeDigest": "4d6e5c686919a075de9443f179d4294fb541058efd982eac8fa341e5d601310b",
+      "evaluator": {
+        "id": "shell-evaluator",
+        "version": 1,
+        "envelopeDigest": "c3284903e24ed82720546a45728555d1525463f5ecf342915a70c4e7a3aab795"
+      },
+      "evalSpecDigest": "bd7580ce6269983946dcaccce85edace5c2df556b5c02e3f01bcbecc3a030889",
+      "hardGatePassed": true,
+      "metrics": {
+        "baselineMs": 18.366749999999765,
+        "candidateMs": 17.0662909999999,
+        "speedup": 1.076200446834047,
+        "equivalence_cases": 16
+      }
+    }
+  }
+}

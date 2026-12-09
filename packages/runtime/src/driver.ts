@@ -34,9 +34,16 @@ import {
 } from '@adf/protocol';
 import { compareRuns, readExperiment } from './compare.js';
 import { Compiler, type PolicyProvider } from './compiler.js';
+import { requireAgyDebugCredentials } from './execution/agy-toolchain.js';
 import { requireCodexDebugCredentials } from './execution/codex-toolchain.js';
 import { ExternalExecution, type ExternalOutcome, type StartIntent } from './execution/external.js';
+import { requiresConfirmedSubmit } from './execution/trusted-executables.js';
 import { PluginRegistry } from './plugins/registry.js';
+import {
+  type AdapterDebugCredentials,
+  type DebugCredentials,
+  normalizeDebugCredentials,
+} from './policy.js';
 import { accepted, preview, type RunSnapshot } from './preview.js';
 import { eventsPage, inspectRun, spill, summarize } from './queries.js';
 import { append, reportIntent, validateOutputs } from './run-state.js';
@@ -56,7 +63,8 @@ export interface DriverOptions {
   readonly policy?: PolicyProvider;
   readonly repositories?: Readonly<Record<string, string>>;
   readonly stopGraceMs?: number;
-  readonly debugCredentials?: Readonly<Record<string, string>>;
+  readonly debugCredentials?: DebugCredentials;
+  readonly trustedAgyExecutables?: readonly string[];
   readonly trustedCodexExecutables?: readonly string[];
   readonly allowSystemCodex?: boolean;
 }
@@ -91,6 +99,23 @@ function validatePreviewParams(params: Params): void {
       requiredString(params, 'sourceRunId');
       requiredString(params, 'checkpointId');
       optionalString(params, 'targetNodeId');
+      if (params.targetGraphPath !== undefined) {
+        if (
+          !Array.isArray(params.targetGraphPath) ||
+          !params.targetGraphPath.every(
+            step =>
+              step !== null &&
+              typeof step === 'object' &&
+              !Array.isArray(step) &&
+              typeof (step as { nodeId?: unknown }).nodeId === 'string' &&
+              (step as { nodeId: string }).nodeId.length > 0 &&
+              ((step as { slot?: unknown }).slot === 'call' ||
+                (step as { slot?: unknown }).slot === 'loop_body'),
+          )
+        ) {
+          throw new RpcFault('invalid_params');
+        }
+      }
       if (params.simulateSubmit !== undefined && typeof params.simulateSubmit !== 'boolean') {
         throw new RpcFault('invalid_params');
       }
@@ -134,7 +159,7 @@ export class DriverService implements RpcMethodHandler {
   private readonly assets: RuntimeAssets;
   private readonly policy: PolicyProvider | undefined;
   private readonly external: ExternalExecution;
-  private readonly debugCredentials: Readonly<Record<string, string>>;
+  private readonly debugCredentials: AdapterDebugCredentials;
   private readonly jobs = new Set<Promise<void>>();
   private readonly ownsLock: boolean;
   private tail: Promise<unknown> = Promise.resolve();
@@ -180,14 +205,10 @@ export class DriverService implements RpcMethodHandler {
       },
       options.trustedCodexExecutables,
       options.allowSystemCodex,
+      options.trustedAgyExecutables,
+      options.allowReadRoots,
     );
-    const debugCredentials = Object.fromEntries(
-      Object.entries(options.debugCredentials ?? {}).filter(
-        ([key]) =>
-          ['CODEX_HOME', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'].includes(key) ||
-          /^ADF_DEBUG_[A-Z0-9_]+$/.test(key),
-      ),
-    );
+    const debugCredentials = normalizeDebugCredentials(options.debugCredentials);
     this.debugCredentials = debugCredentials;
     this.external = new ExternalExecution(
       this.store,
@@ -338,13 +359,19 @@ export class DriverService implements RpcMethodHandler {
             ),
         );
       case 'inspect': {
-        const result =
-          params.runId === undefined
-            ? { runs: [...this.runs.values()].map(snapshot => summarize(snapshot.facts)) }
-            : {
-                ...inspectRun(this.getRun(requiredString(params, 'runId')).facts),
-                executionsSummary: this.store.executionSummary(requiredString(params, 'runId')),
-              };
+        if (params.runId === undefined) {
+          const result = {
+            runs: [...this.runs.values()].map(snapshot => summarize(snapshot.facts)),
+          };
+          return context.fits(result) ? result : spill(this.blobs, result);
+        }
+        const runId = requiredString(params, 'runId');
+        const experimentSpecDigest = this.store.experimentDigest(runId);
+        const result = {
+          ...inspectRun(this.getRun(runId).facts),
+          executionsSummary: this.store.executionSummary(runId),
+          ...(experimentSpecDigest === undefined ? {} : { experimentSpecDigest }),
+        };
         return context.fits(result) ? result : spill(this.blobs, result);
       }
       case 'events':
@@ -532,11 +559,13 @@ export class DriverService implements RpcMethodHandler {
         if (node.kind !== 'exec' || node.runner.id === 'builtin:router') {
           continue;
         }
-        if (this.policy?.(facts, nodeId).permissionPolicy?.trustedExecution !== true) {
+        if (this.policy?.(facts, nodeId, this.blobs).permissionPolicy?.trustedExecution !== true) {
           throw new RpcFault('debug_isolation_refused');
         }
         if (node.runner.id === 'codex') {
-          requireCodexDebugCredentials(this.debugCredentials);
+          requireCodexDebugCredentials(this.debugCredentials.codex ?? {});
+        } else if (node.runner.id === 'agy') {
+          requireAgyDebugCredentials(this.debugCredentials.agy ?? {});
         }
       }
     }
@@ -610,12 +639,12 @@ export class DriverService implements RpcMethodHandler {
       const node = frame && before.facts.bundle.graphs[frame.graphDigest]?.nodes[activation.nodeId];
       if (
         node?.kind === 'exec' &&
-        node.runner.id === 'codex' &&
+        requiresConfirmedSubmit(node.runner.id) &&
         (typeof params.expectedEnvelopeDigest !== 'string' || !params.expectedEnvelopeDigest.length)
       ) {
         throw new RpcFault(
           'invalid_params',
-          'Codex submission requires confirmed expectedEnvelopeDigest',
+          `${node.runner.id === 'codex' ? 'Codex' : 'AGY'} submission requires confirmed expectedEnvelopeDigest`,
         );
       }
       if (
@@ -955,7 +984,10 @@ export class DriverService implements RpcMethodHandler {
     try {
       envelope = this.compiler.compile(simulated.facts, intent);
     } catch (error) {
-      if (error instanceof RpcFault && error.message === 'Untrusted Codex executable') {
+      if (
+        error instanceof RpcFault &&
+        ['Untrusted Codex executable', 'Untrusted AGY executable'].includes(error.message)
+      ) {
         throw error;
       }
       throw new RpcFault('stale_conflict', 'Compile inputs changed', {

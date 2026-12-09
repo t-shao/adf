@@ -8,6 +8,7 @@ import {
   readSync,
   renameSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -153,7 +154,7 @@ function preview(fd) {
   return buffer.subarray(0, count).toString('utf8');
 }
 
-async function waitForCommand(child, spec, started, sentinel) {
+async function waitForCommand(child, spec, started) {
   let result;
   let error;
   let timedOut = false;
@@ -176,7 +177,7 @@ async function waitForCommand(child, spec, started, sentinel) {
     if (stopRequested) {
       stopWriters(live);
     }
-    const sentinelOpen = sentinel !== undefined && activeSentinels.has(sentinel);
+    const sentinelOpen = activeSentinels.size > 0;
     if ((result || error) && live.length === 0 && !sentinelOpen) {
       if (error) {
         throw error;
@@ -201,6 +202,43 @@ async function waitForCommand(child, spec, started, sentinel) {
   }
 }
 
+// The child never receives a writable handle to the private result file.
+function trackPipe(stream) {
+  activeSentinels.add(stream);
+  const release = () => {
+    activeSentinels.delete(stream);
+  };
+  stream.once('end', release);
+  stream.once('close', release);
+  stream.once('error', release);
+}
+
+function captureBoundedStdout(stream, fd, limit) {
+  trackPipe(stream);
+  let written = 0;
+  let overflow = false;
+  return new Promise((resolve, reject) => {
+    stream.on('data', chunk => {
+      try {
+        const count = Math.min(chunk.length, limit - written);
+        let offset = 0;
+        while (offset < count) {
+          offset += writeSync(fd, chunk, offset, count - offset);
+        }
+        written += count;
+        if (count < chunk.length) {
+          overflow = true;
+        }
+      } catch (error) {
+        reject(error);
+        requestStop();
+      }
+    });
+    stream.once('error', reject);
+    stream.once('close', () => resolve(overflow));
+  });
+}
+
 async function runCommand(spec) {
   const started = performance.now();
   const suffix = commandIndex === 0 ? '' : `-${commandIndex}`;
@@ -216,22 +254,31 @@ async function runCommand(spec) {
       cwd: spec.cwd,
       env: spec.env ?? process.env,
       shell: false,
-      stdio: ['ignore', stdout, stderr, 'pipe'],
+      stdio: ['ignore', spec.stdoutByteLimit === undefined ? stdout : 'pipe', stderr, 'pipe'],
     });
+    const captured = child.stdout
+      ? captureBoundedStdout(child.stdout, stdout, spec.stdoutByteLimit)
+      : undefined;
+    // Attach a rejection handler immediately while waiting for the process tree.
+    captured?.catch(() => requestStop());
     const sentinel = child.stdio[3];
     if (sentinel) {
-      activeSentinels.add(sentinel);
-      const releaseSentinel = () => {
-        activeSentinels.delete(sentinel);
-      };
-      sentinel.once('end', releaseSentinel);
-      sentinel.once('close', releaseSentinel);
-      sentinel.once('error', releaseSentinel);
+      trackPipe(sentinel);
       sentinel.resume();
     }
-    const result = await waitForCommand(child, spec, started, sentinel);
+    const result = await waitForCommand(child, spec, started);
+    const captureUncertain = Boolean(captured && result.escapedWriters);
+    if (captureUncertain) {
+      child.stdout.destroy();
+    }
+    const overflow = captured ? await captured : false;
+    if (captured) {
+      fsyncSync(stdout);
+    }
     return {
       ...result,
+      ...(overflow ? { exitCode: 1 } : {}),
+      ...(captureUncertain ? { captureUncertain: true } : {}),
       durationMs: performance.now() - started,
       stdoutPreview: preview(stdout),
       stderrPreview: preview(stderr),
@@ -337,7 +384,7 @@ async function main() {
       requestStop();
       lastResult = { exitCode: null, signal: null, error: String(error) };
     }
-    const quiesced = await drainWriters();
+    const quiesced = !lastResult?.captureUncertain && (await drainWriters());
     if (quiesced && finished && lastResult) {
       writeDurable(resultPath, lastResult);
     }

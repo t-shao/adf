@@ -1,5 +1,6 @@
 import type { RunnerPlugin } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
+import { agyPlugin } from './agy.js';
 import { codexPlugin } from './codex.js';
 import { routerPlugin } from './router.js';
 import { shellEvaluatorPlugin } from './shell-evaluator.js';
@@ -14,6 +15,7 @@ export class PluginRegistry {
       shellExecPlugin,
       shellEvaluatorPlugin,
       codexPlugin,
+      agyPlugin,
     ],
   ) {
     for (const plugin of plugins) {

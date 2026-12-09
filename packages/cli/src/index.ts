@@ -1,12 +1,24 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, unlinkSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import type { RpcResponse } from '@adf/protocol';
+import type { KernelEvent } from '@adf/kernel';
+import type {
+  EventsResult,
+  InitializeResult,
+  InspectRunResult,
+  MutationResult,
+  RpcResponse,
+} from '@adf/protocol';
+import { openBrowser, webSessionUrl } from './browser.js';
+import { formatCliSummary } from './summary.js';
+import { loadTemplate, uploadTemplateBlobs } from './template-run.js';
+import { renderTemplateYaml } from './templates/index.js';
 
 const methodNames: Readonly<Record<string, string>> = {
   run: 'run',
@@ -23,6 +35,21 @@ const methodNames: Readonly<Record<string, string>> = {
   'recheck-recovery': 'recheck_recovery',
 };
 
+function templateRunId(idempotencyKey: string | undefined): string {
+  if (idempotencyKey === undefined) return randomUUID();
+  // Retries must address the same run even if the template payload has changed.
+  const digest = createHash('sha256')
+    .update(JSON.stringify(['cli-template-run', idempotencyKey]))
+    .digest('hex');
+  return [
+    digest.slice(0, 8),
+    digest.slice(8, 12),
+    digest.slice(12, 16),
+    digest.slice(16, 20),
+    digest.slice(20, 32),
+  ].join('-');
+}
+
 export function parseCli(args: readonly string[]) {
   const parsed = parseArgs({
     args: [...args],
@@ -32,6 +59,9 @@ export function parseCli(args: readonly string[]) {
       repo: { type: 'string', multiple: true },
       'allow-read-root': { type: 'string', multiple: true },
       'codex-executable': { type: 'string', multiple: true },
+      'agy-executable': { type: 'string', multiple: true },
+      policy: { type: 'string' },
+      'policy-file': { type: 'string' },
       json: { type: 'boolean' },
       port: { type: 'string' },
       params: { type: 'string' },
@@ -70,6 +100,11 @@ export function parseCli(args: readonly string[]) {
       'feedback-ref': { type: 'string' },
       'simulate-submit': { type: 'boolean' },
       help: { type: 'boolean' },
+      config: { type: 'string' },
+      out: { type: 'string' },
+      force: { type: 'boolean' },
+      wait: { type: 'boolean' },
+      open: { type: 'boolean' },
     },
   });
   const [command, positional] = parsed.positionals;
@@ -84,12 +119,53 @@ export function parseCli(args: readonly string[]) {
   for (const executable of values['codex-executable'] ?? []) {
     driverArgs.push('--codex-executable', executable);
   }
+  for (const executable of values['agy-executable'] ?? []) {
+    driverArgs.push('--agy-executable', executable);
+  }
+  if (values.policy !== undefined && values['policy-file'] !== undefined) {
+    throw new Error('Specify only one of --policy and --policy-file');
+  }
+  const policyPath = values.policy ?? values['policy-file'];
+  if (policyPath !== undefined) {
+    driverArgs.push('--policy', policyPath);
+  }
+  const configPath =
+    command === 'run'
+      ? (values.config ??
+        (values.bundle === undefined &&
+        values.params === undefined &&
+        /\.ya?ml$/i.test(positional ?? '')
+          ? positional
+          : undefined))
+      : undefined;
+  if (
+    configPath &&
+    (values.bundle !== undefined ||
+      values.params !== undefined ||
+      values['entry-artifacts'] !== undefined)
+  ) {
+    throw new Error(
+      'Template config cannot be combined with --bundle, --params or --entry-artifacts',
+    );
+  }
   const params =
-    ['serve-stdio', 'web'].includes(command ?? '') || values.help
+    ['serve-stdio', 'web', 'init'].includes(command ?? '') || values.help
       ? {}
-      : parametersFor(command, positional, values);
+      : parametersFor(command, configPath ? undefined : positional, values);
+  if (configPath) {
+    params.runId ??= templateRunId(values['idempotency-key']);
+    delete params.runMode;
+    if (values['run-mode'] !== undefined) params.runMode = values['run-mode'];
+    if (values.parameters === undefined) delete params.parameters;
+  }
   return {
     command,
+    positional,
+    configPath,
+    out: values.out ?? 'adf.yaml',
+    force: values.force ?? false,
+    open: values.open ?? false,
+    wait: values.wait ?? false,
     method: command ? methodNames[command] : undefined,
     params,
     driverArgs,
@@ -105,6 +181,8 @@ export function parseCli(args: readonly string[]) {
       ),
       allowReadRoots: values['allow-read-root'] ?? [],
       trustedCodexExecutables: values['codex-executable'] ?? [],
+      trustedAgyExecutables: values['agy-executable'] ?? [],
+      ...(policyPath === undefined ? {} : { policyPath }),
     },
     json: values.json ?? false,
     help: values.help ?? false,
@@ -146,9 +224,17 @@ function parametersFor(
         'repo',
         'allow-read-root',
         'codex-executable',
+        'agy-executable',
+        'policy',
+        'policy-file',
         'json',
         'params',
         'help',
+        'config',
+        'out',
+        'force',
+        'wait',
+        'open',
       ].includes(flag)
     ) {
       continue;
@@ -176,7 +262,7 @@ function parametersFor(
     params.afterEventSeq ??= 0;
   }
   if (command === 'run') {
-    params.runMode ??= 'production';
+    params.runMode = values['run-mode'] ?? 'debug';
     params.parameters ??= {};
     params.entryArtifacts ??= {};
   }
@@ -275,28 +361,63 @@ export async function executeCli(args: readonly string[]): Promise<number> {
   const options = parseCli(args);
   if (options.help || !options.command) {
     process.stdout.write(
-      'adf <run|inspect|events|preview|compare|fork|submit|retry|gate|abort-iteration|cancel|recheck-recovery|web|serve-stdio> [--data-dir DIR] [--codex-executable PATH] [--params JSON_FILE] [--json]\n',
+      'adf <init|run|inspect|events|preview|compare|fork|submit|retry|gate|abort-iteration|cancel|recheck-recovery|web|serve-stdio> [--data-dir DIR] [--codex-executable PATH] [--agy-executable PATH] [--policy PATH] [--params JSON_FILE] [--json]\n',
     );
     return options.help ? 0 : 1;
   }
-  if (options.command === 'web') {
-    const { startWebServer } = await import('./web/server.js');
-    const web = await startWebServer(options.webOptions);
-    await new Promise<void>(resolve => {
-      process.once('SIGINT', resolve);
-      process.once('SIGTERM', resolve);
-    });
-    await web.close();
-    return 0;
-  }
+  if (options.command === 'init') return initializeTemplate(options);
+  if (options.command === 'web') return serveWeb(options);
   if (options.command === 'serve-stdio') {
     return exitOf(
       spawn(process.execPath, [driverEntry(), ...options.driverArgs], { stdio: 'inherit' }),
     );
   }
-  if (!options.method) {
-    throw new Error('Unknown command');
+  if (!options.method) throw new Error('Unknown command');
+  return executeRpcCommand(options, options.command, options.method);
+}
+
+type CliOptions = ReturnType<typeof parseCli>;
+
+function initializeTemplate(options: CliOptions): number {
+  if (!options.positional) throw new Error('Expected a template: compiler-opt or bug-triage');
+  const yaml = renderTemplateYaml(options.positional);
+  try {
+    writeFileSync(options.out, yaml, { flag: options.force ? 'w' : 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+      throw new Error(`${options.out} already exists; use --force to overwrite`);
+    throw error;
   }
+  const result = { templateId: options.positional, path: options.out };
+  process.stdout.write(
+    `${options.json ? JSON.stringify(result) : formatCliSummary('init', result)}\n`,
+  );
+  return 0;
+}
+
+async function serveWeb(options: CliOptions): Promise<number> {
+  const { startWebServer } = await import('./web/server.js');
+  const web = await startWebServer(options.webOptions);
+  try {
+    if (options.open) openBrowser(webSessionUrl(web.port, web.sessionToken));
+  } catch (error) {
+    await web.close();
+    throw error;
+  }
+  await new Promise<void>(resolve => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  await web.close();
+  return 0;
+}
+
+async function executeRpcCommand(
+  options: CliOptions,
+  command: string,
+  method: string,
+): Promise<number> {
+  const template = options.configPath ? loadTemplate(options.configPath) : undefined;
   const child = spawn(process.execPath, [driverEntry(), ...options.driverArgs]);
   const exited = exitOf(child);
   const client = new RpcClient(child);
@@ -306,14 +427,24 @@ export async function executeCli(args: readonly string[]): Promise<number> {
       irVersions: ['wf.ir/v1'],
       clientInfo: { name: 'adf-cli', version: '0.1.0', language: 'typescript' },
     });
-    const response = 'error' in init ? init : await client.call(options.method, options.params);
+    let params = options.params;
+    if (template && !('error' in init)) {
+      await uploadTemplateBlobs(client, template.blobs, init.result as InitializeResult);
+      params = {
+        bundle: template.bundle,
+        parameters: template.parameters,
+        runMode: template.runMode,
+        ...params,
+        entryArtifacts: template.entryArtifacts,
+      };
+    }
+    const response = 'error' in init ? init : await client.call(method, params);
     if ('error' in response) {
       process.stderr.write(`${JSON.stringify(response.error)}\n`);
       return 1;
     }
-    process.stdout.write(
-      `${JSON.stringify(await client.resolveResult(response.result), null, options.json ? 0 : 2)}\n`,
-    );
+    const result = await client.resolveResult(response.result);
+    await printRpcResult(client, options, command, params, result);
     return 0;
   } finally {
     child.stdin.end();
@@ -321,4 +452,91 @@ export async function executeCli(args: readonly string[]): Promise<number> {
   }
 }
 
+async function printRpcResult(
+  client: RpcClient,
+  options: CliOptions,
+  command: string,
+  params: CliOptions['params'],
+  result: unknown,
+): Promise<void> {
+  const humanCommands = [
+    'run',
+    'inspect',
+    'fork',
+    'compare',
+    'gate',
+    'preview',
+    'abort-iteration',
+    'cancel',
+  ];
+  if (!options.json && humanCommands.includes(command)) {
+    const runId = (result as Partial<MutationResult>).runId;
+    const inspection = (result as Partial<InspectRunResult>).run;
+    const detailed =
+      runId || (inspection && options.wait)
+        ? await inspectCurrent(client, runId ?? inspection!.runId, options.wait)
+        : result;
+    const state = detailed as Partial<InspectRunResult>;
+    const hasOpenGates = Boolean(state.openGates?.length);
+    const events =
+      hasOpenGates || state.trajectory?.loops.some(loop => loop.candidates.length)
+        ? await summaryEvents(client, state.run!.runId, state.headEventSeq!, hasOpenGates)
+        : [];
+    process.stdout.write(
+      `${formatCliSummary(command, detailed, options.driverArgs, { params, events })}\n`,
+    );
+  } else {
+    process.stdout.write(`${JSON.stringify(result, null, options.json ? 0 : 2)}\n`);
+  }
+}
+
 export { startWebServer } from './web/server.js';
+
+async function inspectCurrent(
+  client: RpcClient,
+  runId: string,
+  wait: boolean,
+): Promise<InspectRunResult> {
+  for (let poll = 0; ; poll++) {
+    const response = await client.call('inspect', { runId });
+    if ('error' in response) throw new Error(response.error.message);
+    const state = (await client.resolveResult(response.result)) as InspectRunResult;
+    const active = state.waitingReasons.some(reason =>
+      ['awaiting_compile', 'awaiting_write_lock', 'attempt_running', 'attempt_stopping'].includes(
+        reason.code,
+      ),
+    );
+    if (!wait || state.run.status !== 'running' || !active || poll >= 600) return state;
+    await setTimeout(100);
+  }
+}
+
+export { buildCliSummary, formatCliSummary } from './summary.js';
+export * from './templates/index.js';
+
+async function summaryEvents(
+  client: RpcClient,
+  runId: string,
+  head: number,
+  includeGates: boolean,
+): Promise<KernelEvent[]> {
+  const events: KernelEvent[] = [];
+  let cursor = 0;
+  while (cursor < head) {
+    const response = await client.call('events', { runId, afterEventSeq: cursor });
+    if ('error' in response) throw new Error(response.error.message);
+    const page = (await client.resolveResult(response.result)) as EventsResult;
+    for (const event of page.events as KernelEvent[]) {
+      if (event.eventSeq > head) continue;
+      if (
+        event.kind === 'LoopCandidateRecorded' ||
+        (includeGates && ['RunInitialized', 'ActivationEntered', 'GateOpened'].includes(event.kind))
+      ) {
+        events.push(event);
+      }
+    }
+    if (!page.hasMore || page.nextCursor <= cursor) break;
+    cursor = page.nextCursor;
+  }
+  return events;
+}

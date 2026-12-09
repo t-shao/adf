@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { RpcServer, StdioRpcTransport } from '@adf/protocol';
 import { DriverService } from './driver.js';
 import { connectOwnerSocket, listenOwnerSocket, proxyStdio } from './ipc/socket-server.js';
+import { loadHostPolicy } from './policy.js';
 import { normalizeDataDir, OwnerLock } from './storage/owner-lock.js';
 
 async function main(): Promise<void> {
@@ -12,6 +13,9 @@ async function main(): Promise<void> {
       repo: { type: 'string', multiple: true },
       'allow-read-root': { type: 'string', multiple: true },
       'codex-executable': { type: 'string', multiple: true },
+      'agy-executable': { type: 'string', multiple: true },
+      policy: { type: 'string' },
+      'policy-file': { type: 'string' },
     },
   });
   if (!values['data-dir']) {
@@ -39,11 +43,17 @@ async function main(): Promise<void> {
     return;
   }
   try {
+    if (values.policy !== undefined && values['policy-file'] !== undefined) {
+      throw new Error('Specify only one of --policy and --policy-file');
+    }
+    const policyPath = values.policy ?? values['policy-file'];
     const driver = new DriverService({
+      ...(policyPath === undefined ? {} : loadHostPolicy(policyPath)),
       dataDir,
       owner,
       allowReadRoots: values['allow-read-root'] ?? [],
       trustedCodexExecutables: values['codex-executable'] ?? [],
+      trustedAgyExecutables: values['agy-executable'] ?? [],
       repositories: Object.fromEntries(
         (values.repo ?? []).map(pair => {
           const split = pair.indexOf('=');

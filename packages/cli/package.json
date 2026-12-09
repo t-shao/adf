@@ -18,7 +18,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@adf/kernel": "workspace:*",
     "@adf/protocol": "workspace:*",
-    "@adf/runtime": "workspace:*"
+    "@adf/runtime": "workspace:*",
+    "yaml": "^2.9.1"
   }
 }

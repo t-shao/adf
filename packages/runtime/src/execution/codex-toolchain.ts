@@ -1,62 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import {
-  accessSync,
-  constants,
-  existsSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { RpcFault } from '@adf/protocol';
+import { TrustedExecutables } from './trusted-executables.js';
 
-function executableRealpath(path: string): string {
-  const real = realpathSync(path);
-  accessSync(real, constants.X_OK);
-  if (!statSync(real).isFile()) {
-    throw new Error('Not an executable file');
-  }
-  return real;
-}
-
-export class TrustedCodexExecutables {
-  private readonly trusted = new Set<string>();
-  private readonly systemExecutable: string | undefined;
-
+export class TrustedCodexExecutables extends TrustedExecutables {
   constructor(configured: readonly string[] = [], allowSystem = true) {
-    for (const path of configured) {
-      // A missing host configuration is not authority to execute a different path.
-      try {
-        this.trusted.add(executableRealpath(path));
-      } catch {}
-    }
-    if (allowSystem) {
-      for (const path of (process.env.PATH ?? '').split(':').filter(isAbsolute)) {
-        try {
-          this.systemExecutable = executableRealpath(join(path, 'codex'));
-          this.trusted.add(this.systemExecutable);
-          break;
-        } catch {}
-      }
-    }
-  }
-
-  resolve(configured: unknown): string {
-    const requested =
-      configured === undefined || configured === 'codex' ? this.systemExecutable : configured;
-    try {
-      if (typeof requested === 'string' && isAbsolute(requested)) {
-        const real = executableRealpath(requested);
-        if (this.trusted.has(real)) {
-          return real;
-        }
-      }
-    } catch {
-      // Refuse unavailable or changed paths without spawning a probe.
-    }
-    throw new RpcFault('validation_failed', 'Untrusted Codex executable');
+    super('codex', 'Codex', configured, allowSystem);
   }
 }
 

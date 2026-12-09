@@ -5,12 +5,15 @@ import {
   advance,
   applyEvents,
   type CallFrame,
+  canonicalJson,
   type FlowRequestedSignal,
   type GraphDef,
+  type GraphPathStep,
   initFork,
   type KernelEvent,
   type NodeDef,
   type RunFactsProjection,
+  type WorkflowBundle,
 } from '@adf/kernel';
 import type { PreviewResult } from '@adf/plugin-sdk';
 import { type PreviewParams, RpcFault } from '@adf/protocol';
@@ -191,15 +194,50 @@ function pendingPorts(
   });
 }
 
-function pending(facts: RunFactsProjection, nodeId: string): PreviewResult {
-  // Prefer an active frame containing the target over an unrelated graph with the same node ID.
+function graphAtPath(bundle: WorkflowBundle, path: readonly GraphPathStep[]): GraphDef | undefined {
+  let graph: GraphDef | undefined = bundle.graphs[bundle.entry];
+  for (const step of path) {
+    const node = graph?.nodes[step.nodeId];
+    if (node?.kind === 'call' && step.slot === 'call') {
+      graph = bundle.graphs[node.graphDigest];
+    } else if (node?.kind === 'loop' && step.slot === 'loop_body') {
+      graph = bundle.graphs[node.bodyGraphDigest];
+    } else {
+      return undefined;
+    }
+  }
+  return graph;
+}
+
+function sameGraphPath(
+  left: readonly GraphPathStep[] | undefined,
+  right: readonly GraphPathStep[] | undefined,
+): boolean {
+  return right === undefined || canonicalJson(left ?? []) === canonicalJson(right);
+}
+
+function pending(
+  facts: RunFactsProjection,
+  nodeId: string,
+  targetGraphPath?: readonly GraphPathStep[],
+): PreviewResult {
+  // Prefer an active frame matching targetGraphPath (or containing targetNodeId).
   const frames = Object.values(facts.frames).filter(frame => frame.status === 'active');
-  const frame = frames.find(frame =>
-    Object.hasOwn(facts.bundle.graphs[frame.graphDigest]!.nodes, nodeId),
+  const frame = frames.find(
+    frame =>
+      sameGraphPath(frame.graphPath, targetGraphPath) &&
+      Object.hasOwn(facts.bundle.graphs[frame.graphDigest]!.nodes, nodeId),
   );
   const graph = frame
     ? facts.bundle.graphs[frame.graphDigest]!
-    : Object.values(facts.bundle.graphs).find(graph => Object.hasOwn(graph.nodes, nodeId));
+    : targetGraphPath !== undefined
+      ? (() => {
+          const candidate = graphAtPath(facts.bundle, targetGraphPath);
+          return candidate && Object.hasOwn(candidate.nodes, nodeId) ? candidate : undefined;
+        })()
+      : Object.values(facts.bundle.graphs).find(candidate =>
+          Object.hasOwn(candidate.nodes, nodeId),
+        );
   if (!graph) {
     throw new RpcFault('invalid_params', 'Unknown target node');
   }
@@ -239,23 +277,30 @@ function draftPreview(
     });
   }
   const facts = applyEvents(null, result.events);
-  const targetMatches = (nodeId: string) =>
-    params.targetNodeId === undefined || params.targetNodeId === nodeId;
+  const targetMatches = (nodeId: string, frameId: string) =>
+    (params.targetNodeId === undefined || params.targetNodeId === nodeId) &&
+    sameGraphPath(facts.frames[frameId]?.graphPath, params.targetGraphPath);
   const intent = result.intents.find(
     (intent: ActionIntent): intent is CompileIntent =>
-      intent.kind === 'compile' && targetMatches(facts.attempts[intent.attemptId]!.nodeId),
+      intent.kind === 'compile' &&
+      targetMatches(
+        facts.attempts[intent.attemptId]!.nodeId,
+        facts.attempts[intent.attemptId]!.frameInstanceId,
+      ),
   );
   if (intent?.kind === 'compile') {
     return compilePreview(compiler, facts, intent);
   }
   const activation = Object.values(facts.activations).find(
-    activation => activation.status === 'awaiting_submit' && targetMatches(activation.nodeId),
+    activation =>
+      activation.status === 'awaiting_submit' &&
+      targetMatches(activation.nodeId, activation.frameInstanceId),
   );
   if (activation && params.simulateSubmit !== false) {
     return activationPreview(compiler, facts, activation.activationId);
   }
   if (params.targetNodeId !== undefined) {
-    return pending(facts, params.targetNodeId);
+    return pending(facts, params.targetNodeId, params.targetGraphPath);
   }
   return { status: 'not_awaiting_submit', message: 'No eligible exec activation' };
 }
