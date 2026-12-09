@@ -1,7 +1,10 @@
+import { hostPython, hostToolVersion } from '@adf/runtime';
 export const templateIds = ['compiler-opt', 'bug-triage'] as const;
 export type TemplateId = (typeof templateIds)[number];
 
-const compilerOpt = `# ADF compiler optimization: prepare -> generate/evaluate -> consume winner
+function compilerOpt(): string {
+  const interpreter = hostPython();
+  return `# ADF compiler optimization: prepare -> generate/evaluate -> consume winner
 template: compiler-opt
 runMode: debug
 # Local input: replace text with path: ./baseline.cpp (relative to this YAML).
@@ -31,8 +34,8 @@ evalSpec:
   metric: score
   direction: maximize
   aggregation: single
-  verifierExecutable: /usr/bin/python3
-  toolchainVersion: python3
+  verifierExecutable: ${JSON.stringify(interpreter)}
+  toolchainVersion: ${JSON.stringify(hostToolVersion(interpreter))}
   compilerArgs: []
   verifier:
     text: |
@@ -51,6 +54,7 @@ evalSpec:
 # routerThreshold: 1
 parameters: {}
 `;
+}
 
 const bugTriage = `# ADF bug triage: reproduce -> diagnose -> human review -> fix/verify
 template: bug-triage
@@ -90,7 +94,12 @@ parameters: {}
 `;
 
 export const templateRegistry = {
-  'compiler-opt': { description: 'Bounded compiler optimization', yaml: compilerOpt },
+  'compiler-opt': {
+    description: 'Bounded compiler optimization',
+    get yaml() {
+      return compilerOpt();
+    },
+  },
   'bug-triage': { description: 'Human-reviewed bug triage', yaml: bugTriage },
 } as const;
 

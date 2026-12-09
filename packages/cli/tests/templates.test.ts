@@ -7,14 +7,20 @@ import { validateBundle } from '@adf/kernel';
 import type { InspectRunResult, MutationResult, PreviewResult } from '@adf/protocol';
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
+import {
+  fixtureHostEnabled,
+  registerNumericVerifier,
+  registerOfflineAgent,
+} from '../../runtime/tests/fixtures/offline-host.js';
 import { browserLaunchCommand, webSessionUrl } from '../src/browser.js';
-import { parseCli } from '../src/index.js';
+import { parseCli, runConnectedRpcCommand } from '../src/index.js';
 import {
   expandTemplateConfig,
   parseTemplateYaml,
   renderTemplateYaml,
   templateIds,
 } from '../src/templates/index.js';
+import { openFixtureRpc } from './fixtures/offline-rpc.js';
 import { policyFile } from './fixtures/public-driver.js';
 
 const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
@@ -134,6 +140,42 @@ function setup(templateId: string) {
   return { directory, path, config, cli, machine, inspect, save, ownerArgs };
 }
 
+function fixtureCli(fixture: ReturnType<typeof setup>) {
+  const cli = async (...args: string[]): Promise<string> => {
+    if (!fixtureHostEnabled) return fixture.cli(...args);
+    const options = parseCli([...args, ...fixture.ownerArgs]);
+    if (!options.command || !options.method) throw new Error('Expected RPC command');
+    const connection = await openFixtureRpc(options.webOptions);
+    let stdout = '';
+    let stderr = '';
+    try {
+      const code = await runConnectedRpcCommand(
+        options,
+        options.command,
+        options.method,
+        connection.client,
+        undefined,
+        {
+          stdout: text => {
+            stdout += text;
+          },
+          stderr: text => {
+            stderr += text;
+          },
+        },
+      );
+      expect(code, stderr).toBe(0);
+      return stdout;
+    } finally {
+      await connection.close();
+    }
+  };
+  const machine = async <Result>(...args: string[]) =>
+    JSON.parse(await cli(...args, '--json')) as Result;
+  const inspect = (runId: string) => machine<InspectRunResult>('inspect', runId);
+  return { cli, machine, inspect };
+}
+
 it.each(templateIds)('init %s writes a valid file and protects existing content', templateId => {
   const fixture = setup(templateId);
   try {
@@ -157,7 +199,8 @@ it.each(templateIds)('init %s writes a valid file and protects existing content'
 it('runs edited compiler YAML with a local input and explicit agent confirmation through the Driver', async () => {
   const fixture = setup('compiler-opt');
   try {
-    const { directory, path, config, cli, machine, inspect, save } = fixture;
+    const { directory, path, config, save } = fixture;
+    const { cli, machine, inspect } = fixtureCli(fixture);
     const baseline = 'int square(int x) { return x * x; }\n';
     writeFileSync(join(directory, 'baseline.cpp'), baseline);
     const executable = join(directory, 'fake-codex');
@@ -174,6 +217,19 @@ it('runs edited compiler YAML with a local input and explicit agent confirmation
       ].join('\n'),
       { mode: 0o700 },
     );
+    registerOfflineAgent(
+      executable,
+      'codex',
+      'codex-cli fixture',
+      ({ instructions, readInput }) => {
+        expect(instructions).toContain('Edited prompt');
+        expect(instructions).toContain('Edited memory');
+        return { files: { 'codex-last-message.txt': readInput('baseline') } };
+      },
+    );
+    registerNumericVerifier((config.evalSpec as { verifier: { text: string } }).verifier.text, {
+      equality: true,
+    });
     config.input = { path: 'baseline.cpp' };
     config.budget = { maxIterations: 2 };
     config.generator = {
@@ -189,13 +245,14 @@ it('runs edited compiler YAML with a local input and explicit agent confirmation
       { field: 'input', path: 'baseline.cpp', digest: expanded.entryArtifacts.source.digest },
     ]);
     const args = ['--codex-executable', executable];
-    const run = machine<MutationResult>('run', path, '--run-id', 'compiler', ...args);
+    const run = await machine<MutationResult>('run', path, '--run-id', 'compiler', ...args);
     expect(run.accepted).toBe(true);
     for (let iteration = 0; iteration < 2; iteration++) {
-      const state = inspect('compiler');
+      const state = await inspect('compiler');
       const waiting = state.waitingReasons.find(reason => reason.code === 'awaiting_submit')!;
+      expect(waiting, JSON.stringify(state.waitingReasons)).toBeDefined();
       expect(waiting.nodeId).toBe('generate');
-      const preview = machine<PreviewResult>(
+      const preview = await machine<PreviewResult>(
         'preview',
         '--mode',
         'activation',
@@ -210,7 +267,7 @@ it('runs edited compiler YAML with a local input and explicit agent confirmation
         envelope: { instructions: expect.stringContaining('Edited memory') },
       });
       if (!('envelopeDigest' in preview)) throw new Error('Expected compiled envelope');
-      machine(
+      await machine(
         'submit',
         '--run-id',
         'compiler',
@@ -221,7 +278,7 @@ it('runs edited compiler YAML with a local input and explicit agent confirmation
         ...args,
       );
     }
-    const done = inspect('compiler');
+    const done = await inspect('compiler');
     expect(done.run.status).toBe('completed');
     expect(
       done.trajectory.loops[0]?.candidates.map(candidate => candidate.objectiveScore),
@@ -230,7 +287,7 @@ it('runs edited compiler YAML with a local input and explicit agent confirmation
     expect(done.outputs?.consumed?.digest).toBe(
       done.trajectory.loops[0]?.incumbent?.candidateRef.digest,
     );
-    const human = cli('inspect', 'compiler');
+    const human = await cli('inspect', 'compiler');
     expect(human).toContain('Incumbent: round 1');
     expect(human).toContain('hardGatePassed');
     expect(human).toContain('Status: completed');
@@ -292,21 +349,28 @@ it.each([1024 * 1024 + 1, 4 * 1024 * 1024])(
   60000,
 );
 
-it('runs the optional compiler router threshold with a generated run ID', () => {
+it('runs the optional compiler router threshold with a generated run ID', async () => {
   const fixture = setup('compiler-opt');
   try {
-    const { config, path, machine, inspect, save } = fixture;
+    const { config, path, save } = fixture;
+    const { machine, inspect } = fixtureCli(fixture);
+    registerNumericVerifier((config.evalSpec as { verifier: { text: string } }).verifier.text, {
+      equality: true,
+    });
     config.generator = {
       runner: 'shell-exec',
       command: { executable: '/bin/cp', args: ['{{input.baseline}}', '{{output.candidate}}'] },
     };
     config.routerThreshold = 1;
     save();
-    const result = machine<MutationResult>('run', path);
+    const result = await machine<MutationResult>('run', path);
     expect(result.accepted).toBe(true);
     expect(result.runId).toMatch(/^[0-9a-f-]{36}$/);
-    const state = inspect(result.runId);
-    expect(state.run).toMatchObject({ status: 'completed', runMode: 'debug' });
+    const state = await inspect(result.runId);
+    expect(state.run, JSON.stringify(state.waitingReasons)).toMatchObject({
+      status: 'completed',
+      runMode: 'debug',
+    });
     expect(state.trajectory.loops[0]).toMatchObject({
       startedIterations: 1,
       stopReason: 'early_stop',

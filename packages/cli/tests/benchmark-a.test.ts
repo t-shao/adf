@@ -17,7 +17,7 @@ const recovery = fileURLToPath(
   new URL('../../../benchmarks/stage3a-benchmark-a/recover.mjs', import.meta.url),
 );
 
-it('recovers round 3 after four fixed compiler rounds and observes the persisted Web trajectory', async () => {
+it('[os-candidate] recovers round 3 after four fixed compiler rounds and observes the persisted Web trajectory', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'adf-a-'));
   try {
     const original = await execute(process.execPath, [
@@ -184,7 +184,7 @@ it('recovers round 3 after four fixed compiler rounds and observes the persisted
   }
 }, 120000);
 
-it('runs three offline Codex adapter rounds with actual compiler timing, explicitly labeled mock', async () => {
+it('[os-agent] runs three offline Codex adapter rounds with actual compiler timing, explicitly labeled mock', async () => {
   const result = await execute(process.execPath, [runner, '--run-mock']);
   const evidence = JSON.parse(result.stdout);
   expect(evidence).toMatchObject({

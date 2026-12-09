@@ -82,6 +82,9 @@ export interface ExecutionCapabilities {
   readonly attemptId: string;
   readonly runMode: 'production' | 'debug';
   readonly workspaceDir: string;
+  /** Trusted host-only output/control directory, if distinct from the process workspace.
+   * Never pass this path to an external Agent. */
+  readonly managedWorkspaceDir?: string;
   readonly abortSignal: AbortSignal;
   readBlobBytes(digest: string, maxBytes?: number): Promise<Uint8Array>;
   readBlobUtf8(digest: string, maxBytes?: number): Promise<string>;

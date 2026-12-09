@@ -19,10 +19,43 @@ import type { ExecutionCapabilities } from '@adf/plugin-sdk';
 import { type CompareResult, type InspectRunResult, RpcServer } from '@adf/protocol';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bundle, edge, graph } from '../../../fixtures/templates/kernel.js';
+import { hostPython as testPython } from '../src/execution/host-tools.js';
+import { agentIsolationCapability, requireAgentIsolation } from '../src/execution/isolation.js';
 import { type ControlledExperimentSpec, compareRuns, DriverService } from '../src/index.js';
 import { codexPlugin, DEFAULT_CODEX_TIMEOUT_MS } from '../src/plugins/codex.js';
 import { candidatePort, preLoopWorkflow, workflow } from './fixtures/compare-workflow.js';
+import { numericFixtureRegistry, numericVerifier } from './fixtures/numeric-evaluator.js';
+import {
+  FIXTURE_ISOLATION,
+  fixtureHostEnabled,
+  offlineDriver,
+  registerNumericVerifier,
+  registerOfflineAgent,
+} from './fixtures/offline-host.js';
 import { bundleFor, router } from './fixtures/workflow.js';
+
+const portable = process.env.ADF_TEST_PROFILE === 'portable';
+
+function businessDriver(options: ConstructorParameters<typeof DriverService>[0]): DriverService {
+  return new DriverService({
+    ...options,
+    ...(portable ? { registry: numericFixtureRegistry() } : {}),
+  });
+}
+
+async function agentBusinessDriver(
+  options: ConstructorParameters<typeof DriverService>[0],
+): Promise<DriverService> {
+  if (!fixtureHostEnabled) return businessDriver(options);
+  registerNumericVerifier(numericVerifier, { alwaysPass: true });
+  return offlineDriver(options, true);
+}
+
+function registerScoreAgent(executable: string, score: number) {
+  registerOfflineAgent(executable, 'codex', 'codex-cli fixture', () => ({
+    files: { 'candidate.cpp': String(score) },
+  }));
+}
 
 let directory: string;
 let driver: DriverService;
@@ -55,7 +88,7 @@ beforeEach(async () => {
   for (const name of ['codex', 'codex-writer', 'codex-debug', 'codex-empty']) {
     writeFileSync(join(directory, name), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   }
-  driver = new DriverService({
+  driver = businessDriver({
     dataDir: directory,
     trustedCodexExecutables: ['codex', 'codex-writer', 'codex-debug', 'codex-empty'].map(name =>
       join(directory, name),
@@ -106,9 +139,7 @@ async function evaluatorManifest(
     source: string;
   }[],
 ) {
-  const verifierDigest = await put(
-    'import json,sys,pathlib\npathlib.Path(sys.argv[4]).write_text(json.dumps({"hardGatePassed":True,"metrics":{"score":int(pathlib.Path(sys.argv[1]).read_text())}}))\n',
-  );
+  const verifierDigest = await put(numericVerifier);
   const testSetDigest = await put('[]');
   const referenceOutputDigest = await put('[]');
   return put(
@@ -116,7 +147,7 @@ async function evaluatorManifest(
       verifierDigest,
       testSetDigest,
       referenceOutputDigest,
-      toolchain: { version: 'offline', verifierExecutable: '/usr/bin/python3' },
+      toolchain: { version: 'offline', verifierExecutable: testPython() },
       compilerArgs: [],
       metric: 'score',
       direction: 'maximize',
@@ -542,10 +573,67 @@ wait
   expect(readFileSync(path)).toStrictEqual(bytes);
 }, 15000);
 
-it('injects only explicit Debug Codex credentials inside the actual filesystem boundary', async () => {
-  if (process.platform !== 'darwin') {
-    return;
+it('synthetic host returns registered agent data without launching the executable or claiming OS capability', async () => {
+  const realCapability = agentIsolationCapability();
+  const executable = join(directory, 'codex-never-launch');
+  const marker = join(directory, 'external-process-started');
+  writeFileSync(executable, `#!/bin/sh\nprintf ran > "${marker}"\nexit 99\n`, { mode: 0o700 });
+  registerScoreAgent(executable, 10);
+  driver.close();
+  driver = await offlineDriver(
+    {
+      dataDir: directory,
+      debugCredentials: { OPENAI_API_KEY: 'fixture' },
+      trustedCodexExecutables: [executable],
+      policy: () => ({ permissionPolicy: permissions }),
+    },
+    true,
+  );
+  server = new RpcServer(driver);
+  await call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'fixture-no-launch', version: '1', language: 'typescript' },
+  });
+  await start('fixture-no-launch', fakeCodexWorkflow(executable), 'debug');
+  const pending = await inspect('fixture-no-launch');
+  const activation = pending.waitingReasons.find(reason => reason.code === 'awaiting_submit')!;
+  if (!('activationId' in activation)) throw new Error('Missing fixture activation');
+  const preview = await call<{ envelope: { toolPermissions: unknown } }>('preview', {
+    mode: 'activation',
+    runId: 'fixture-no-launch',
+    targetActivationId: activation.activationId,
+  });
+  expect(preview.envelope.toolPermissions).toMatchObject({
+    codex: { isolation: FIXTURE_ISOLATION },
+  });
+  await submit('fixture-no-launch');
+  expect((await inspect('fixture-no-launch')).run.status).toBe('completed');
+  expect(existsSync(marker)).toBe(false);
+  expect(agentIsolationCapability()).toEqual(realCapability);
+  if (!realCapability.available) {
+    // The unmapped production Driver must still fail closed after the fixture.
+    driver.close();
+    driver = businessDriver({
+      dataDir: directory,
+      debugCredentials: { OPENAI_API_KEY: 'fixture' },
+      trustedCodexExecutables: [executable],
+      policy: () => ({ permissionPolicy: permissions }),
+    });
+    server = new RpcServer(driver);
+    await call('initialize', {
+      protocolVersion: 'adf.rpc/v1',
+      irVersions: ['wf.ir/v1'],
+      clientInfo: { name: 'real-host-refusal', version: '1', language: 'typescript' },
+    });
+    await expect(
+      start('real-host-refusal', fakeCodexWorkflow(executable), 'debug'),
+    ).rejects.toThrow('debug_isolation_refused');
+    expect(existsSync(marker)).toBe(false);
   }
+});
+
+it('[os-agent] injects only explicit Debug Codex credentials inside the actual filesystem boundary', async () => {
   const auth = join(directory, 'debug-auth');
   mkdirSync(auth);
   writeFileSync(join(auth, 'auth.json'), 'debug-fixture');
@@ -560,15 +648,30 @@ test -z "$OPENAI_API_KEY" || exit 1
 test "$CODEX_HOME" != "${auth}" || exit 2
 test "$(cat "$CODEX_HOME/auth.json")" = "debug-fixture" || exit 3
 if cat "${secret}" >/dev/null 2>&1; then exit 4; fi
+if touch "${directory}/forbidden" 2>/dev/null; then exit 5; fi
+managed="$PWD"
+case "$PWD" in */.adf-agent-work) managed="$(dirname "$PWD")";; esac
+if cat "$managed/.adf-supervisor.lock" 2>/dev/null; then exit 6; fi
+if (printf changed > "$managed/.adf-supervisor-proof.json") 2>/dev/null; then exit 7; fi
 printf isolated > candidate.cpp
 `,
     { mode: 0o700 },
   );
+  const writer = join(directory, 'codex-debug-writer');
+  writeFileSync(
+    writer,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.174.0"; exit 0; fi
+(while true; do printf x >> writes; sleep 0.02; done) &
+wait
+`,
+    { mode: 0o700 },
+  );
   driver.close();
-  driver = new DriverService({
+  driver = businessDriver({
     dataDir: directory,
     debugCredentials: { CODEX_HOME: auth },
-    trustedCodexExecutables: [fake],
+    trustedCodexExecutables: [fake, writer],
     policy: () => ({ permissionPolicy: permissions }),
   });
   server = new RpcServer(driver);
@@ -585,11 +688,44 @@ printf isolated > candidate.cpp
     const state = await inspect('isolated');
     expect(state.run.status).toBe('completed');
     expect(driver.blobs.read(state.outputs!.candidate!.digest).toString()).toBe('isolated');
+    expect(existsSync(join(directory, 'forbidden'))).toBe(false);
+    const isolatedBackend = requireAgentIsolation();
+    const root = String(executionRow('isolated')?.workspace_path);
+    const work = isolatedBackend === 'bubblewrap' ? join(root, '.adf-agent-work') : root;
+    expect(existsSync(join(work, '.adf-codex-home'))).toBe(false);
+    expect(readFileSync(join(auth, 'auth.json'), 'utf8')).toBe('debug-fixture');
+
+    // A supervised Debug process must not outlive its verified stop proof.
+    await start('isolated-writer', fakeCodexWorkflow(writer), 'debug');
+    await submit('isolated-writer', false);
+    const deadline = performance.now() + 5000;
+    let writes = '';
+    while (performance.now() < deadline) {
+      const row = executionRow('isolated-writer');
+      if (row?.workspace_path) {
+        const root = String(row.workspace_path);
+        const work = isolatedBackend === 'bubblewrap' ? join(root, '.adf-agent-work') : root;
+        writes = join(work, 'writes');
+        if (row.phase === 'launched' && existsSync(writes)) break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    expect(existsSync(writes)).toBe(true);
+    await call('cancel', {
+      runId: 'isolated-writer',
+      actorId: 'test',
+      idempotencyKey: 'cancel-writer',
+    });
+    await driver.waitForIdle();
+    expect(executionRow('isolated-writer')).toMatchObject({ phase: 'stopped', stop_fence: 1 });
+    const bytes = readFileSync(writes);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(readFileSync(writes)).toEqual(bytes);
   } finally {
     if (previous === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = previous;
   }
-}, 15000);
+}, 25000);
 
 it.each([true, false])(
   'checks separate generator and evaluator permission digests (drift=%s)',
@@ -597,7 +733,7 @@ it.each([true, false])(
     const manifest = await evaluatorManifest();
     const generatorPermissions = { ...permissions, network: false };
     driver.close();
-    driver = new DriverService({
+    driver = businessDriver({
       dataDir: directory,
       policy: (facts, nodeId) => ({
         permissionPolicy:
@@ -649,8 +785,9 @@ it('rejects Codex sandbox drift between otherwise comparable Debug forks', async
     '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli fixture"; exit 0; fi\nprintf 10 > candidate.cpp\n',
     { mode: 0o700 },
   );
+  registerScoreAgent(executable, 10);
   driver.close();
-  driver = new DriverService({
+  driver = await agentBusinessDriver({
     dataDir: directory,
     debugCredentials: { OPENAI_API_KEY: 'offline-fixture' },
     trustedCodexExecutables: [executable],
@@ -694,7 +831,10 @@ it('rejects Codex sandbox drift between otherwise comparable Debug forks', async
       ...spec,
       generatorPermissionPolicyDigest: computeCanonicalDigest({
         ...permissions,
-        codex: { sandbox: 'read-only' },
+        codex: {
+          sandbox: 'read-only',
+          isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+        },
       }),
     }),
   );
@@ -864,7 +1004,7 @@ it('refuses untrusted Codex preview in production and debug without invoking it'
     mode: 0o700,
   });
   driver.close();
-  driver = new DriverService({
+  driver = await agentBusinessDriver({
     dataDir: directory,
     debugCredentials: { OPENAI_API_KEY: 'fixture' },
     policy: () => ({ permissionPolicy: permissions }),
@@ -994,7 +1134,7 @@ it('rejects inherited incumbents whose source generator violated frozen experime
   const original = workflow(manifest, 10, 2);
   let generatorPermissions: Record<string, unknown> = { trustedExecution: true, network: true };
   driver.close();
-  driver = new DriverService({
+  driver = businessDriver({
     dataDir: directory,
     policy: (_facts, nodeId) => ({
       permissionPolicy: nodeId === 'G' ? generatorPermissions : permissions,
@@ -1026,21 +1166,23 @@ it('rejects inherited incumbents whose source generator violated frozen experime
 
 it('does not grant parent dir reads for non-standalone bin dirs and rejects non-boolean fromLastMessage', async () => {
   const { codexPlugin } = await import('../src/plugins/codex.js');
-  const { isolatedCodexCommand } = await import('../src/execution/codex-toolchain.js');
-  if (process.platform === 'darwin') {
-    const command = isolatedCodexCommand('/private/tmp/bin/codex', ['--version'], directory);
-    const profile = command.args[1]!;
-    expect(profile).toContain('(literal "/private/tmp/bin/codex")');
-    expect(profile).not.toContain('(subpath "/private/tmp")');
-    const standalone = isolatedCodexCommand(
+  const { codexIsolationPolicy } = await import('../src/execution/codex-toolchain.js');
+  const { seatbeltProfile } = await import('../src/execution/isolation.js');
+  const profile = seatbeltProfile(
+    codexIsolationPolicy('/private/tmp/bin/codex', ['--version'], directory),
+  );
+  expect(profile).toContain('(literal "/private/tmp/bin/codex")');
+  expect(profile).not.toContain('(subpath "/private/tmp")');
+  const standalone = seatbeltProfile(
+    codexIsolationPolicy(
       '/Users/example/.codex/packages/standalone/releases/0.174.0-aarch64-apple-darwin/bin/codex',
       ['--version'],
       directory,
-    );
-    expect(standalone.args[1]).toContain(
-      '(subpath "/Users/example/.codex/packages/standalone/releases/0.174.0-aarch64-apple-darwin")',
-    );
-  }
+    ),
+  );
+  expect(standalone).toContain(
+    '(subpath "/Users/example/.codex/packages/standalone/releases/0.174.0-aarch64-apple-darwin")',
+  );
   const badNode = fakeNode(join(directory, 'codex'));
   expect(
     codexPlugin.validateConfig(
@@ -1053,10 +1195,13 @@ it('does not grant parent dir reads for non-standalone bin dirs and rejects non-
       { node: badNode },
     ).length,
   ).toBeGreaterThan(0);
+});
 
+it('validates confirmed submit before checking restarted Debug credentials', async () => {
   // Missing expectedEnvelopeDigest on codex submit must yield -32602 even if driver restarted without debugCredentials.
+  registerScoreAgent(join(directory, 'codex'), 10);
   driver.close();
-  driver = new DriverService({
+  driver = await agentBusinessDriver({
     dataDir: directory,
     trustedCodexExecutables: [join(directory, 'codex')],
     debugCredentials: { OPENAI_API_KEY: 'fixture' },
@@ -1073,7 +1218,7 @@ it('does not grant parent dir reads for non-standalone bin dirs and rejects non-
   const activation = state.waitingReasons.find(reason => reason.code === 'awaiting_submit')!;
   if (!('activationId' in activation)) throw new Error('Missing activation');
   driver.close();
-  driver = new DriverService({
+  driver = await agentBusinessDriver({
     dataDir: directory,
     trustedCodexExecutables: [join(directory, 'codex')],
     policy: () => ({ permissionPolicy: permissions }),
@@ -1278,7 +1423,7 @@ it('pins and verifies CAS proposal attribution across DriverService restarts', a
     db.close();
   }
   driver.close();
-  driver = new DriverService({ dataDir: directory });
+  driver = businessDriver({ dataDir: directory });
   await driver.recover();
   server = new RpcServer(driver);
   await call('initialize', {
@@ -1297,8 +1442,9 @@ it('compares upstream Codex candidates with base-policy auxiliary shell attempts
     '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli fixture"; exit 0; fi\nprintf 10 > candidate.cpp\n',
     { mode: 0o700 },
   );
+  registerScoreAgent(executable, 10);
   driver.close();
-  driver = new DriverService({
+  driver = await agentBusinessDriver({
     dataDir: directory,
     debugCredentials: { OPENAI_API_KEY: 'offline-fixture' },
     trustedCodexExecutables: [executable],
@@ -1368,7 +1514,10 @@ it('compares upstream Codex candidates with base-policy auxiliary shell attempts
     ...spec,
     generatorPermissionPolicyDigest: computeCanonicalDigest({
       ...permissions,
-      codex: { sandbox: 'read-only' },
+      codex: {
+        sandbox: 'read-only',
+        isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+      },
     }),
   };
   const digest = await put(canonicalJson(frozen));
@@ -1405,8 +1554,10 @@ it('rejects a losing upstream Codex candidate whose policy differs from the winn
       { mode: 0o700 },
     );
   }
+  registerScoreAgent(losingExecutable, 10);
+  registerScoreAgent(winningExecutable, 20);
   driver.close();
-  driver = new DriverService({
+  driver = await agentBusinessDriver({
     dataDir: directory,
     debugCredentials: { OPENAI_API_KEY: 'offline-fixture' },
     trustedCodexExecutables: [losingExecutable, winningExecutable],
@@ -1492,7 +1643,10 @@ it('rejects a losing upstream Codex candidate whose policy differs from the winn
       ...spec,
       generatorPermissionPolicyDigest: computeCanonicalDigest({
         ...permissions,
-        codex: { sandbox: 'read-only' },
+        codex: {
+          sandbox: 'read-only',
+          isolation: fixtureHostEnabled ? FIXTURE_ISOLATION : requireAgentIsolation(),
+        },
       }),
     }),
   );
@@ -1518,7 +1672,7 @@ it.each([false, true])(
     const manifest = await evaluatorManifest();
     const generatorPermissions = { ...permissions, network: false };
     driver.close();
-    driver = new DriverService({
+    driver = businessDriver({
       dataDir: directory,
       policy: (facts, nodeId) => ({
         permissionPolicy:
@@ -1652,7 +1806,7 @@ it('preserves Shell producer correlation across a diamond into an optional Gate'
   const manifest = await evaluatorManifest();
   const generatorPermissions = { ...permissions, network: false };
   driver.close();
-  driver = new DriverService({
+  driver = businessDriver({
     dataDir: directory,
     policy: (facts, nodeId) => ({
       permissionPolicy:
@@ -1785,7 +1939,7 @@ it('distinguishes auxiliary and candidate call sites sharing the same Shell grap
   const manifest = await evaluatorManifest();
   const generatorPermissions = { ...permissions, network: false };
   driver.close();
-  driver = new DriverService({
+  driver = businessDriver({
     dataDir: directory,
     policy: (facts, nodeId) => ({
       permissionPolicy:

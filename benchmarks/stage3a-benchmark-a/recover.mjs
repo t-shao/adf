@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hostCompiler, hostToolVersion } from '../../packages/runtime/dist/index.js';
 import { connect, get } from '../stage3a-benchmark-a-real/host.mjs';
 
 const [dataDir, runId] = process.argv.slice(2);
@@ -22,7 +23,9 @@ try {
   const binary = join(directory, 'winner');
   writeFileSync(source, await get(call, bestCandidate.digest));
   writeFileSync(harness, testSet.harness);
-  execFileSync('/usr/bin/clang++', [...manifest.compilerArgs, source, harness, '-o', binary]);
+  const compiler = manifest.toolchain.compilerExecutable ?? hostCompiler();
+  assert.equal(hostToolVersion(compiler), manifest.toolchain.version, 'Frozen compiler version differs');
+  execFileSync(compiler, [...manifest.compilerArgs, source, harness, '-o', binary]);
   const verification = execFileSync(binary, { encoding: 'utf8' }).trim();
   assert.equal(verification, expected);
   console.log(JSON.stringify({ bestCandidate, bestReport, verification }));

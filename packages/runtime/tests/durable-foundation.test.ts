@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -237,6 +237,22 @@ it('uses safe path encoding and rejects untrusted Debug commands', () => {
     expect(workspace.env).not.toHaveProperty('OPENAI_API_KEY');
     expect(() => requireDebugIsolation('debug', false)).toThrow('debug_isolation_refused');
     expect(() => createWorkspace(owner.dataDir, '../../run:unsafe', 1)).toThrow();
+  } finally {
+    owner.release();
+  }
+});
+
+it('keeps the Linux Agent work directory separate from durable managed state', () => {
+  const owner = OwnerLock.tryAcquire(directory)!;
+  try {
+    const workspace = createWorkspace(owner.dataDir, 'separate-control', 1, true);
+    const managed = workspacePath(owner.dataDir, 'separate-control', 1);
+    expect(workspace.managedPath).toBe(managed);
+    expect(workspace.path).toBe(join(managed, '.adf-agent-work'));
+    expect(workspace.env.HOME).toBe(join(workspace.path, '.adf-home'));
+    expect(workspace.env.TMPDIR).toBe(join(workspace.path, '.adf-tmp'));
+    writeFileSync(join(managed, '.adf-supervisor-proof.json'), 'host-managed');
+    expect(existsSync(join(workspace.path, '.adf-supervisor-proof.json'))).toBe(false);
   } finally {
     owner.release();
   }

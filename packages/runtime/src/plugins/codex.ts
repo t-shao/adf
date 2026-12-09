@@ -137,7 +137,12 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
     ...(input.logicalWorkspaceSpec ? { workspaceSpec: input.logicalWorkspaceSpec } : {}),
     toolPermissions: {
       ...input.permissionPolicy,
-      codex: { sandbox: config.sandbox ?? 'workspace-write' },
+      codex: {
+        sandbox: config.sandbox ?? 'workspace-write',
+        ...(input.runMode === 'debug'
+          ? { isolation: input.frozenToolchainFacts?.agentIsolation ?? 'unavailable' }
+          : {}),
+      },
     },
     lateBoundNotes: [`codexVersion: ${codexVersion}`],
     payload: {

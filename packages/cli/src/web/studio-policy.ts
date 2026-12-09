@@ -128,9 +128,18 @@ async function resolveGeneratorCandidatePolicy(
     return computeCanonicalDigest(before.envelope.toolPermissions ?? {});
   }
   if (node.runner.id === 'codex') {
+    // Prospective experiment branches are Debug even when the source Run was Production.
+    if (!policySynced) {
+      throw new Error(
+        'Cannot freeze experiment for pending Codex node while attached without synchronized host policy',
+      );
+    }
     return computeCanonicalDigest({
       trustedExecution: true,
-      codex: { sandbox: node.config.sandbox ?? 'workspace-write' },
+      codex: {
+        sandbox: node.config.sandbox ?? 'workspace-write',
+        isolation: driver.agentIsolationEvidence(),
+      },
     });
   }
   if (node.runner.id !== 'agy') return baseDigest;
@@ -142,7 +151,7 @@ async function resolveGeneratorCandidatePolicy(
   return computeCanonicalDigest({
     trustedExecution: true,
     agy: {
-      isolation: 'seatbelt',
+      isolation: driver.agentIsolationEvidence(),
       sandbox: node.config.sandbox ?? true,
       addDirectories: false,
       slashCommands: false,

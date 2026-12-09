@@ -16,7 +16,7 @@ import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { RpcResponse } from '@adf/protocol';
-import { loadHostPolicy } from '@adf/runtime';
+import { loadHostPolicy, requireAgentIsolation } from '@adf/runtime';
 import { webSessionUrl } from '../browser.js';
 import { driverEntry, RpcClient } from '../index.js';
 import {
@@ -281,7 +281,10 @@ function decodePreviewText(chunk: Buffer, tail: Buffer): string | undefined {
 
 class WebDriver {
   private tail: Promise<unknown> = Promise.resolve();
-  constructor(private readonly client: RpcClient) {}
+  constructor(
+    private readonly client: RpcClient,
+    readonly agentIsolationEvidence: () => string,
+  ) {}
 
   serialized<Result>(operation: () => Promise<Result>): Promise<Result> {
     const task = this.tail.then(operation);
@@ -651,12 +654,45 @@ export async function startWebServer(options: WebOptions) {
   }
   // A proxy attaches to an existing owner's policy; do not claim synchronization.
   const policySynced = ownsDriver(options.dataDir, child.pid);
+  snapshot.cleanup();
+  return serveStudioHttp(
+    options,
+    client,
+    {
+      policySynced,
+      policySecrets: snapshot.secrets,
+      agentIsolationEvidence: requireAgentIsolation,
+      close: async () => {
+        child.stdin.end();
+        await exited;
+      },
+    },
+    roots,
+  );
+}
+
+/**
+ * HTTP/Studio application over an already initialized RPC transport. The
+ * transport owns execution authority; this layer only renders policy evidence.
+ * Normal startWebServer always starts the real Runtime subprocess above.
+ */
+export async function serveStudioHttp(
+  options: WebOptions,
+  client: RpcClient,
+  connection: {
+    readonly policySynced: boolean;
+    readonly policySecrets: readonly string[];
+    readonly agentIsolationEvidence: () => string;
+    close(): Promise<void>;
+  },
+  roots = hostRoots(options),
+) {
+  const { policySynced } = connection;
   const sessionToken = randomBytes(32).toString('hex');
-  const secrets = [...snapshot.secrets, sessionToken].sort(
+  const secrets = [...connection.policySecrets, sessionToken].sort(
     (left, right) => right.length - left.length,
   );
-  snapshot.cleanup();
-  const driver = new WebDriver(client);
+  const driver = new WebDriver(client, connection.agentIsolationEvidence);
   const server = createServer((request, response) => {
     const port = (server.address() as AddressInfo).port;
     response.setHeader('X-ADF-Policy-Synced', String(policySynced));
@@ -678,8 +714,7 @@ export async function startWebServer(options: WebOptions) {
     server.once('error', reject);
     server.listen(options.port ?? 0, '127.0.0.1', resolve);
   }).catch(async error => {
-    child.stdin.end();
-    await exited;
+    await connection.close();
     throw error;
   });
   const port = (server.address() as AddressInfo).port;
@@ -692,8 +727,7 @@ export async function startWebServer(options: WebOptions) {
       await new Promise<void>((resolve, reject) =>
         server.close(error => (error ? reject(error) : resolve())),
       );
-      child.stdin.end();
-      await exited;
+      await connection.close();
     },
   };
 }

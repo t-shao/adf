@@ -27,7 +27,7 @@ def execute(*args):
 
 def compile_source(source, name):
     binary = Path(name).resolve()
-    compiled = execute("/usr/bin/clang++", *flags, source, harness, "-o", binary)
+    compiled = execute(test_set["compiler"], *flags, source, harness, "-o", binary)
     return binary, compiled
 
 

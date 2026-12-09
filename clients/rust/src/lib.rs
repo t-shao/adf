@@ -24,15 +24,25 @@ impl fmt::Display for RpcError {
 }
 impl std::error::Error for RpcError {}
 
-// macOS CommonCrypto is supplied by libSystem; the pointer is valid for the call.
+// Platform-provided SHA-256; no third-party Cargo crates.
+#[cfg(target_os = "macos")]
 extern "C" {
     fn CC_SHA256(data: *const u8, length: u32, digest: *mut u8) -> *mut u8;
+}
+#[cfg(target_os = "linux")]
+#[link(name = "crypto")]
+extern "C" {
+    fn SHA256(data: *const u8, length: usize, digest: *mut u8) -> *mut u8;
 }
 pub fn sha256(bytes: &[u8]) -> Result<String> {
     let mut digest = [0u8; 32];
     let length = u32::try_from(bytes.len())?;
-    unsafe {
-        CC_SHA256(bytes.as_ptr(), length, digest.as_mut_ptr());
+    #[cfg(target_os = "macos")]
+    let result = unsafe { CC_SHA256(bytes.as_ptr(), length, digest.as_mut_ptr()) };
+    #[cfg(target_os = "linux")]
+    let result = unsafe { SHA256(bytes.as_ptr(), length as usize, digest.as_mut_ptr()) };
+    if result.is_null() {
+        return Err("SHA-256 failed".into());
     }
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }

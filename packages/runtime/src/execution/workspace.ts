@@ -6,6 +6,8 @@ import { within } from '../storage/paths.js';
 
 export interface Workspace {
   readonly path: string;
+  /** Host-only control root, never mounted in the Linux Agent namespace. */
+  readonly managedPath?: string;
   readonly env: Readonly<Record<string, string>>;
 }
 
@@ -16,14 +18,25 @@ export function workspacePath(dataDir: string, runId: string, attemptSeq: number
   return join(dataDir, 'workspaces', sha256(runId).slice(0, 16), String(attemptSeq));
 }
 
-export function createWorkspace(dataDir: string, runId: string, attemptSeq: number): Workspace {
-  const path = workspacePath(dataDir, runId, attemptSeq);
-  const parent = join(path, '..');
+export function agentWorkPath(root: string): string {
+  return join(root, '.adf-agent-work');
+}
+
+export function createWorkspace(
+  dataDir: string,
+  runId: string,
+  attemptSeq: number,
+  separateControl = false,
+): Workspace {
+  const root = workspacePath(dataDir, runId, attemptSeq);
+  const parent = join(root, '..');
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   if (realpathSync(parent) !== parent || !within(dataDir, parent)) {
     throw new RpcFault('path_access_denied');
   }
-  mkdirSync(path, { mode: 0o700 });
+  mkdirSync(root, { mode: 0o700 });
+  const path = separateControl ? agentWorkPath(root) : root;
+  if (separateControl) mkdirSync(path, { mode: 0o700 });
   const home = join(path, '.adf-home');
   const config = join(path, '.adf-config');
   const tmp = join(path, '.adf-tmp');
@@ -32,6 +45,7 @@ export function createWorkspace(dataDir: string, runId: string, attemptSeq: numb
   }
   return {
     path,
+    ...(separateControl ? { managedPath: root } : {}),
     env: {
       PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
       LANG: 'C',

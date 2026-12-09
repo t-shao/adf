@@ -290,7 +290,9 @@ export class RpcClient {
   private readonly lines: AsyncIterator<string>;
   private sequence = 0;
 
-  constructor(private readonly child: ChildProcessWithoutNullStreams) {
+  constructor(
+    private readonly child: Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr'>,
+  ) {
     this.lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     child.stderr.pipe(process.stderr);
   }
@@ -422,34 +424,53 @@ async function executeRpcCommand(
   const exited = exitOf(child);
   const client = new RpcClient(child);
   try {
-    const init = await client.call('initialize', {
-      protocolVersion: 'adf.rpc/v1',
-      irVersions: ['wf.ir/v1'],
-      clientInfo: { name: 'adf-cli', version: '0.1.0', language: 'typescript' },
-    });
-    let params = options.params;
-    if (template && !('error' in init)) {
-      await uploadTemplateBlobs(client, template.blobs, init.result as InitializeResult);
-      params = {
-        bundle: template.bundle,
-        parameters: template.parameters,
-        runMode: template.runMode,
-        ...params,
-        entryArtifacts: template.entryArtifacts,
-      };
-    }
-    const response = 'error' in init ? init : await client.call(method, params);
-    if ('error' in response) {
-      process.stderr.write(`${JSON.stringify(response.error)}\n`);
-      return 1;
-    }
-    const result = await client.resolveResult(response.result);
-    await printRpcResult(client, options, command, params, result);
-    return 0;
+    return await runConnectedRpcCommand(options, command, method, client, template);
   } finally {
     child.stdin.end();
     await exited;
   }
+}
+
+/** RPC command application logic; the caller owns the transport and its execution authority. */
+export async function runConnectedRpcCommand(
+  options: CliOptions,
+  command: string,
+  method: string,
+  client: RpcClient,
+  template = options.configPath ? loadTemplate(options.configPath) : undefined,
+  output = {
+    stdout: (text: string) => {
+      process.stdout.write(text);
+    },
+    stderr: (text: string) => {
+      process.stderr.write(text);
+    },
+  },
+): Promise<number> {
+  const init = await client.call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'adf-cli', version: '0.1.0', language: 'typescript' },
+  });
+  let params = options.params;
+  if (template && !('error' in init)) {
+    await uploadTemplateBlobs(client, template.blobs, init.result as InitializeResult);
+    params = {
+      bundle: template.bundle,
+      parameters: template.parameters,
+      runMode: template.runMode,
+      ...params,
+      entryArtifacts: template.entryArtifacts,
+    };
+  }
+  const response = 'error' in init ? init : await client.call(method, params);
+  if ('error' in response) {
+    output.stderr(`${JSON.stringify(response.error)}\n`);
+    return 1;
+  }
+  const result = await client.resolveResult(response.result);
+  await printRpcResult(client, options, command, params, result, output.stdout);
+  return 0;
 }
 
 async function printRpcResult(
@@ -458,6 +479,7 @@ async function printRpcResult(
   command: string,
   params: CliOptions['params'],
   result: unknown,
+  write: (text: string) => void,
 ): Promise<void> {
   const humanCommands = [
     'run',
@@ -482,11 +504,9 @@ async function printRpcResult(
       hasOpenGates || state.trajectory?.loops.some(loop => loop.candidates.length)
         ? await summaryEvents(client, state.run!.runId, state.headEventSeq!, hasOpenGates)
         : [];
-    process.stdout.write(
-      `${formatCliSummary(command, detailed, options.driverArgs, { params, events })}\n`,
-    );
+    write(`${formatCliSummary(command, detailed, options.driverArgs, { params, events })}\n`);
   } else {
-    process.stdout.write(`${JSON.stringify(result, null, options.json ? 0 : 2)}\n`);
+    write(`${JSON.stringify(result, null, options.json ? 0 : 2)}\n`);
   }
 }
 

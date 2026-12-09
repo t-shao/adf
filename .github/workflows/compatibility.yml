@@ -1,0 +1,102 @@
+name: ADF compatibility
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+    inputs:
+      verify_linux_agent:
+        description: "Run the full security gate on a pre-provisioned, capable Linux isolation runner"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  ADF_TEST_CXX: clang++
+  ADF_PYTHON: python3
+
+jobs:
+  portable:
+    name: Portable / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.3"
+          cache: pnpm
+      - name: Install Linux host toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang python3 libssl-dev
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test:portable
+      - name: Native client portable conformance (C1–C3)
+        env:
+          ADF_TEST_PROFILE: portable
+        run: |
+          python3 clients/python/test_conformance.py
+          make -C clients/cpp all test
+          cargo test --offline --manifest-path clients/rust/Cargo.toml -- --skip c4_control_flow
+
+  system:
+    name: System / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            profile: system
+          - os: macos-15
+            profile: system
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.3"
+          cache: pnpm
+      - name: Install Linux host toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang python3 libssl-dev bubblewrap
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - name: Real OS isolation and offline integration
+        run: pnpm test:${{ matrix.profile }}
+      - name: Full native client conformance (C1–C4)
+        run: |
+          python3 clients/python/test_conformance.py
+          make -C clients/cpp all test
+          cargo test --offline --manifest-path clients/rust/Cargo.toml
+
+  linux-agent-readiness:
+    name: Linux isolation readiness (full security gate)
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_linux_agent
+    runs-on: [self-hosted, Linux, adf-isolation]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.3"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test:system
+      - name: Full native client conformance (C1–C4)
+        run: |
+          python3 clients/python/test_conformance.py
+          make -C clients/cpp all test
+          cargo test --offline --manifest-path clients/rust/Cargo.toml

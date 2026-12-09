@@ -1,13 +1,22 @@
 """Standard-library, synchronous NDJSON client for the real Driver."""
 import json
+import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-NODE = "/opt/homebrew/bin/node"
-CLANG = "/usr/bin/clang++"
+def host_tool(configured):
+    path = shutil.which(configured)
+    if path is None:
+        raise RuntimeError(f"Host tool unavailable: {configured}")
+    return str(Path(path).resolve())
+
+
+NODE = host_tool(os.environ.get("ADF_NODE", "node"))
+CLANG = host_tool(os.environ.get("ADF_TEST_CXX", os.environ.get("CXX", "clang++")))
 
 
 class Driver:

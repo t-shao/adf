@@ -84,6 +84,7 @@ export function createCapabilities(
     attemptId,
     runMode: facts.baseline.runMode,
     workspaceDir: workspace.path,
+    ...(workspace.managedPath ? { managedWorkspaceDir: workspace.managedPath } : {}),
     abortSignal,
     readBlobBytes: async (digest, maxBytes) => blobs.read(digest, maxBytes),
     readBlobUtf8: async (digest, maxBytes) =>

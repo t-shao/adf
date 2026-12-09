@@ -11,7 +11,8 @@ import {
   type KernelEvent,
   type WorkflowBundle,
 } from '../../../kernel/src/index.js';
-import { RpcClient } from '../../src/index.js';
+import { parseCli, RpcClient } from '../../src/index.js';
+import { openFixtureRpc } from './offline-rpc.js';
 
 export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
@@ -38,11 +39,22 @@ export function policyFile(path: string, bundles: readonly WorkflowBundle[], ver
   );
 }
 
-export async function publicDriver(dataDir: string, args: string[] = []) {
-  const bin = fileURLToPath(new URL('../../dist/bin.js', import.meta.url));
-  const child = spawn(process.execPath, [bin, 'serve-stdio', '--data-dir', dataDir, ...args]);
-  const exit = new Promise(resolve => child.once('close', resolve));
-  const client = new RpcClient(child);
+export async function publicDriver(dataDir: string, args: string[] = [], fixture = false) {
+  const connection = fixture
+    ? await openFixtureRpc(parseCli(['serve-stdio', '--data-dir', dataDir, ...args]).webOptions)
+    : (() => {
+        const bin = fileURLToPath(new URL('../../dist/bin.js', import.meta.url));
+        const child = spawn(process.execPath, [bin, 'serve-stdio', '--data-dir', dataDir, ...args]);
+        const exit = new Promise(resolve => child.once('close', resolve));
+        return {
+          client: new RpcClient(child),
+          close: async () => {
+            child.stdin.end();
+            expect(await exit).toBe(0);
+          },
+        };
+      })();
+  const client = connection.client;
   const raw = client.call.bind(client);
   const call = async <Result>(method: string, params: Record<string, unknown>): Promise<Result> => {
     const response = await raw(method, params);
@@ -51,10 +63,7 @@ export async function publicDriver(dataDir: string, args: string[] = []) {
     }
     return (await client.resolveResult(response.result)) as Result;
   };
-  const close = async () => {
-    child.stdin.end();
-    expect(await exit).toBe(0);
-  };
+  const close = connection.close;
   await call('initialize', {
     protocolVersion: 'adf.rpc/v1',
     irVersions: ['wf.ir/v1'],

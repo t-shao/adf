@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { canonicalJson, computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
+import { hostCompiler, hostPython, hostToolVersion } from '../../packages/runtime/dist/index.js';
 import { advanceRounds, connect, digest, put, readEvents } from './host.mjs';
 import { workflow } from './workflow.mjs';
 
@@ -29,7 +30,9 @@ const source = readFileSync(
   'utf8',
 );
 const verifier = readFileSync(new URL('./verify.py', import.meta.url), 'utf8');
+const compiler = hostCompiler();
 const testSet = JSON.stringify({
+  compiler,
   mode,
   baseline: source,
   harness: readFileSync(new URL('./harness.cpp', import.meta.url), 'utf8'),
@@ -41,8 +44,8 @@ const manifest = canonicalJson({
   testSetDigest: digest(testSet),
   referenceOutputDigest: digest(expected),
   toolchain: {
-    version: execFileSync('/usr/bin/clang++', ['--version'], { encoding: 'utf8' }).split('\n')[0],
-    verifierExecutable: '/usr/bin/python3',
+    version: hostToolVersion(compiler),
+    verifierExecutable: hostPython(), compilerExecutable: compiler,
   },
   compilerArgs: ['-O2', '-std=c++17'],
   metric: 'speedup',
@@ -55,7 +58,7 @@ function generator() {
     return {
       runner: { id: 'shell-exec', version: 1 },
       config: {
-        executable: '/usr/bin/python3',
+        executable: hostPython(),
         args: [
           '-c',
           [

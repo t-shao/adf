@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type { ArtifactRef, CompiledEnvelope, EvaluationReportPayload, PortSpec } from '@adf/kernel';
 import { canonicalJson } from '@adf/kernel';
 import type {
@@ -7,6 +8,7 @@ import type {
   RunnerPlugin,
   VerifiedEvalManifest,
 } from '@adf/plugin-sdk';
+import { resolveHostTool } from '../execution/host-tools.js';
 import { compileShell, safeRelative } from './shell-exec.js';
 
 interface EvaluatorConfig {
@@ -264,9 +266,21 @@ async function execute(
       await capabilities.materializeBlobToWorkspace(input.ref.digest, destination);
     }
   }
+  const frozen = envelope.payload.frozenToolchainFacts as Record<string, string> | undefined;
+  const executable = manifest.toolchain.verifierExecutable ?? frozen?.verifierExecutable;
+  if (!executable || !isAbsolute(executable)) {
+    throw new Error('verifier_toolchain_unavailable: require a frozen absolute interpreter path');
+  }
+  try {
+    // Validate file existence and executability without invoking arbitrary workflow tools.
+    // Debug authorization remains the exact node / manifest permission policy.
+    resolveHostTool(executable);
+  } catch {
+    throw new Error('verifier_toolchain_unavailable: frozen interpreter is not executable');
+  }
   // The trusted verifier is responsible for compile/run and reports measurement facts only.
   const result = await capabilities.runManagedProcess({
-    executable: manifest.toolchain.verifierExecutable ?? '/usr/bin/python3',
+    executable,
     args: [
       verifier,
       candidatePath,
