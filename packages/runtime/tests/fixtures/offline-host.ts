@@ -44,6 +44,7 @@ type MeasurementFixture = {
   readonly alwaysPass?: boolean;
   readonly allowedScores?: readonly number[];
   readonly constantScore?: number;
+  readonly scoresByCandidate?: Readonly<Record<string, number>>;
   readonly equality?: boolean;
   readonly metric?: string;
   readonly failureCategory?: 'correctness_failed' | 'candidate_compile_error';
@@ -134,7 +135,7 @@ function fixtureAgent(plugin: RunnerPlugin, adapter: AgentFixture['adapter']): R
           }
           const fixture = registeredAgent(spec.executable, adapter);
           const response = fixture.reply({
-            instructions: envelope.instructions ?? '',
+            instructions: spec.stdin ?? envelope.instructions ?? '',
             hasIncumbent: existsSync(join(capabilities.workspaceDir, 'incumbent')),
             readInput: name => readFileSync(join(capabilities.workspaceDir, name), 'utf8'),
           });
@@ -178,9 +179,17 @@ function fixtureEvaluator(): RunnerPlugin {
             throw new Error('Unknown synthetic verifier fixture');
           }
           const value = await capabilities.readBlobUtf8(candidate.ref.digest);
-          const score = fixture.equality ? 1 : (fixture.constantScore ?? Number(value));
+          const scores = fixture.scoresByCandidate;
+          const score = fixture.equality
+            ? 1
+            : scores
+              ? Object.hasOwn(scores, value)
+                ? scores[value]
+                : undefined
+              : (fixture.constantScore ?? Number(value));
           if (
             !fixture.equality &&
+            !scores &&
             fixture.constantScore === undefined &&
             !/^-?\d+$/.test(value.trim())
           ) {
@@ -188,10 +197,11 @@ function fixtureEvaluator(): RunnerPlugin {
           }
           const passed = fixture.equality
             ? value === (await capabilities.readBlobUtf8(manifest.referenceOutputDigest))
-            : fixture.alwaysPass ||
-              (fixture.allowedScores
-                ? fixture.allowedScores.includes(score)
-                : score >= (fixture.minimum ?? 0));
+            : typeof score === 'number' &&
+              (fixture.alwaysPass ||
+                (fixture.allowedScores
+                  ? fixture.allowedScores.includes(score)
+                  : score >= (fixture.minimum ?? 0)));
           if (fixture.diagnostic !== undefined) {
             await materialize(capabilities, 'build/diagnostic.txt', fixture.diagnostic);
           }

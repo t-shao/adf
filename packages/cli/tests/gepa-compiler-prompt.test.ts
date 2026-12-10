@@ -1,9 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hostPython } from '@adf/runtime';
 import { expect, it } from 'vitest';
 import { runOptimizer } from '../../../benchmarks/gepa-compiler-prompt/bridge.mjs';
+import {
+  checkCodexLogin,
+  codexLoginHome,
+  reflectWithCodex,
+} from '../../../benchmarks/gepa-compiler-prompt/codex-login.mjs';
 import { runExperiment } from '../../../benchmarks/gepa-compiler-prompt/experiment.mjs';
 import { Ledger, lockDirectory } from '../../../benchmarks/gepa-compiler-prompt/ledger.mjs';
 import {
@@ -28,13 +33,56 @@ const regress = 'fixture-regress';
 const regressLater = 'fixture-regress-later';
 const invalid = 'fixture-invalid';
 
+it('[os-agent] stages only the selected Codex login for GEPA reflection', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-login-fixture-'));
+  try {
+    const auth = join(directory, 'auth.json');
+    writeFileSync(auth, 'synthetic-login', { mode: 0o600 });
+    const home = codexLoginHome(directory);
+    const executable = join(home, 'codex-fixture');
+    writeFileSync(
+      executable,
+      `#!/bin/sh
+set -e
+test -z "$ADF_CODEX_API_KEY$GEPA_REFLECTION_API_KEY"
+test "$(cat "$CODEX_HOME/auth.json")" = synthetic-login
+test ! -e "$CODEX_HOME/config.toml"
+if cat "${home}/auth.json" >/dev/null 2>&1; then exit 9; fi
+case "$*" in
+  *"login status") printf 'Logged in using ChatGPT\\n'; exit 0 ;;
+esac
+test "$1 $2 $3" = "-a never exec"
+case "$*" in
+  *"--disable shell_tool"*"--disable plugins"*"--disable apps"*"read-only -m fixed-reflector"*) ;;
+  *) exit 10 ;;
+esac
+test "$(cat)" = "development-feedback-only"
+while [ "$1" != "-o" ]; do shift; done
+printf 'fixture proposal' > "$2"
+`,
+      { mode: 0o700 },
+    );
+    writeFileSync(join(home, 'config.toml'), 'host config excluded', { mode: 0o600 });
+    expect(checkCodexLogin(executable, home)).toBe(true);
+    expect(reflectWithCodex(executable, home, 'fixed-reflector', 'development-feedback-only')).toBe(
+      'fixture proposal',
+    );
+    expect(readFileSync(auth, 'utf8')).toBe('synthetic-login');
+    chmodSync(auth, 0o644);
+    expect(() => codexLoginHome(home)).toThrow('owner-only auth.json');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 function defineHost(directory: string, optimizer: string, reflect: (slot: number) => string) {
   const executable = join(directory, 'codex-fixture');
   writeFileSync(executable, '#!/bin/sh\nexit 99\n', { mode: 0o700 });
   const codexVersion = 'codex-cli gepa-fixture';
   const agentCalls: string[] = [];
   registerOfflineAgent(executable, 'codex', codexVersion, ({ instructions, readInput }) => {
-    expect(readInput('draft')).toBe(source);
+    expect(instructions).toContain(`[Input draft contents]\n${source}\n[End of input draft]`);
+    expect(() => readInput('draft')).toThrow(/ENOENT/);
     const prompt = instructions.split('\n\nInput draft:')[0]!;
     agentCalls.push(prompt);
     const value = new Map([

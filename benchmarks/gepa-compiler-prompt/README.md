@@ -6,6 +6,10 @@
 检查点，各串行执行 C 一次。唯一目标是提高 `speedup`，EvalGate 门槛是
 **+0.05 个绝对单位**，不是提高 5%。
 
+节点 C 通过标准输入收到 B 绑定的 `draft` 源码。两侧都使用相同交付方式，模型无需
+通过 shell 读取文件。实验账本将此方式冻结为 `inputDelivery: stdin`，旧文件输入版的
+状态目录用于保留当时的证据。
+
 ## 1. 用真实 GEPA 跑离线闭环
 
 在仓库根目录执行（VENV 和报告目录宜置于仓库之外）：
@@ -41,10 +45,18 @@ GEPA 反思接口（传输使用本地回包，不调用外部模型）。没有
   可先用 `--preflight` 只检查本地资格与配置，不调用模型；它不证明凭据有效。
 
 ```bash
-pnpm isolation --require all
-node benchmarks/gepa-compiler-prompt/run.mjs --run-real \
-  --state-dir "$PRIVATE_RUN_DIR" --python "$VENV/bin/python" --out "$REAL_REPORT_FILE"
+pnpm isolation --require all &&
+  node benchmarks/gepa-compiler-prompt/run.mjs --run-real \
+    --state-dir "$PRIVATE_RUN_DIR" --python "$VENV/bin/python" --out "$REAL_REPORT_FILE"
 ```
+
+`--reuse-codex-login` 让节点 C 和 GEPA 反思都通过 Codex CLI 使用本机 ChatGPT 登录。
+先运行 `--preflight --reuse-codex-login`。该模式从 `CODEX_HOME`（默认 `~/.codex`）
+使用当前用户所有且仅本人可访问的 `auth.json`，两个模型标识仍须显式设置。
+反思在独立的 Agent 隔离目录中运行，禁用 Shell、插件、Apps 和网页搜索，只把 GEPA
+的开发反馈请求传给 Codex。报告和预算账本记录 `codexAuth: chatgpt-file` 和
+`reflectionTransport: codex-exec-v1`。这次对照使用 Codex CLI 反思协议。续跑时使用相同
+选项和模型，沿用首次运行的状态目录。
 
 `PRIVATE_RUN_DIR` 是当前用户的私有目录（0700）；发生中断可用同一目录重启，
 不要新建目录来重置计数。需要代理时，用支持的 Node 版本加 `--use-env-proxy`。

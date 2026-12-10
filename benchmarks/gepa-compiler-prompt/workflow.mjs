@@ -22,14 +22,14 @@ export const baselinePrompt =
 const file = { kind: 'file' };
 const requiredFile = { ...file, required: true };
 const report = { kind: 'eval-report' };
-const edge = (from, outcome, target, exit = false) => ({
+export const edge = (from, outcome, target, exit = false) => ({
   id: `${from}:${outcome}`,
   from,
   outcome,
   to: exit ? { kind: 'graph_outcome', outcome: target } : { kind: 'node', nodeId: target },
 });
 
-function graph(id, nodes, edges, outcomes, inputs) {
+export function graph(id, nodes, edges, outcomes, inputs) {
   return { id, version: 1, inputs, outcomes, entryNodeId: Object.keys(nodes)[0], nodes, edges };
 }
 
@@ -77,7 +77,7 @@ function generator(executable, model, prompt) {
       model,
       promptRef: { id: 'candidate-prompt', version: 1, digest: digest(checkPrompt(prompt)) },
       sandbox: 'read-only',
-      inputFiles: { draft: 'draft' },
+      stdinInputs: ['draft'],
       outputSpecs: { candidate: { kind: 'file', fromLastMessage: true } },
       successOutcome: 'ok',
       timeoutMs,

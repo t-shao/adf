@@ -316,7 +316,7 @@ function devEvidence(row) {
 
 async function execute(host, ledger) {
   const frozen = ledger.freeze('controls', {
-    revision: 1,
+    revision: 2,
     mode: host.mode,
     settings: host.settings,
     manifests: {
@@ -334,6 +334,7 @@ async function execute(host, ledger) {
       sandbox: 'read-only',
       activationMode: 'explicit',
       inputPort: 'draft',
+      inputDelivery: 'stdin',
       outputPort: 'candidate',
       outputSource: 'final_message',
       maxIterations: 1,

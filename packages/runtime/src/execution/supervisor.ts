@@ -174,6 +174,7 @@ export async function waitForGroupStopped(marker: SupervisorMarker): Promise<boo
 export interface SupervisorCommand {
   readonly executable: string;
   readonly args: readonly string[];
+  readonly stdin?: string;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly stdoutPath?: string;

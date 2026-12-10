@@ -9,13 +9,14 @@ import { canonicalJson, computeCanonicalDigest } from '../../packages/kernel/dis
 import { get, put, readEvents } from '../stage3a-benchmark-a-real/host.mjs';
 import { experimentPath, source, sourceDigest, timeoutMs } from './workflow.mjs';
 
-async function connect(dataDir, args) {
+async function connect(dataDir, args, clientName = 'gepa-compiler-prompt') {
   const env = { ...process.env };
   for (const secret of [
     'ADF_CODEX_API_KEY',
     'GEPA_REFLECTION_API_KEY',
     'OPENAI_API_KEY',
     'CODEX_API_KEY',
+    'CODEX_ACCESS_TOKEN',
     'CODEX_HOME',
   ]) {
     delete env[secret];
@@ -51,7 +52,7 @@ async function connect(dataDir, args) {
     const init = await call('initialize', {
       protocolVersion: 'adf.rpc/v1',
       irVersions: ['wf.ir/v1'],
-      clientInfo: { name: 'gepa-compiler-prompt', version: '1', language: 'javascript' },
+      clientInfo: { name: clientName, version: '1', language: 'javascript' },
     });
     assert.equal(init.protocolVersion, 'adf.rpc/v1');
     return { call, close };
@@ -80,12 +81,13 @@ export async function withDriver(host, bundles, action) {
       canonicalJson({
         trustedExecution: [...rules.values()],
         trustedEvaluators: [host.verifierDigest],
-        debugCredentials: { codex: host.credentials },
+        ...(host.credentials ? { debugCredentials: { codex: host.credentials } } : {}),
       }),
       { mode: 0o600 },
     );
-    const args = ['--policy', policy, '--codex-executable', host.settings.executable];
-    const driver = await (host.connect ?? connect)(host.dataDir, args);
+    const args = ['--policy', policy];
+    if (host.settings?.executable) args.push('--codex-executable', host.settings.executable);
+    const driver = await (host.connect ?? connect)(host.dataDir, args, host.clientName);
     try {
       rmSync(policy);
       return await action(driver.call);
@@ -206,6 +208,7 @@ export async function evaluateFork(call, runId, settings, promptDigest) {
       assert.equal(envelope.inputs[0].consumerPort, 'draft');
       assert.equal(envelope.inputs[0].ref.digest, sourceDigest);
       assert.equal(envelope.promptRef.digest, promptDigest);
+      assert.deepEqual(envelope.payload.config.stdinInputs, ['draft']);
       assert.equal(envelope.payload.config.model, settings.model);
       assert.equal(envelope.payload.config.timeoutMs, timeoutMs);
       assert.equal(envelope.payload.codexVersion, settings.codexVersion);

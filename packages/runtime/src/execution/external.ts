@@ -10,10 +10,11 @@ import {
 import { dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import type { ActionIntent, CompiledEnvelope, RunFactsProjection } from '@adf/kernel';
-import type {
-  ManagedProcessResult,
-  ManagedProcessSpec,
-  PluginExecuteResult,
+import {
+  MAX_MANAGED_STDIN_BYTES,
+  type ManagedProcessResult,
+  type ManagedProcessSpec,
+  type PluginExecuteResult,
 } from '@adf/plugin-sdk';
 import type { Compiler } from '../compiler.js';
 import type { AdapterDebugCredentials } from '../policy.js';
@@ -207,6 +208,12 @@ export class ExternalExecution {
     envelope: CompiledEnvelope,
   ): SupervisorCommand {
     if (
+      spec.stdin !== undefined &&
+      (typeof spec.stdin !== 'string' || Buffer.byteLength(spec.stdin) > MAX_MANAGED_STDIN_BYTES)
+    ) {
+      throw new Error('Invalid managed process stdin');
+    }
+    if (
       spec.extraEnv &&
       Object.keys(spec.extraEnv).some(name => !['LANG', 'LC_ALL', 'TZ'].includes(name))
     ) {
@@ -286,6 +293,7 @@ export class ExternalExecution {
           : { executable, args: spec.args };
     return {
       ...command,
+      ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
       cwd: spec.cwdRelative ? workspaceFile(workspace.path, spec.cwdRelative) : workspace.path,
       env: {
         ...workspace.env,

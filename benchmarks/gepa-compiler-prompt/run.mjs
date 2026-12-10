@@ -11,6 +11,7 @@ import {
   resolveHostTool,
 } from '../../packages/runtime/dist/index.js';
 import { digest } from '../stage3a-benchmark-a-real/host.mjs';
+import { checkCodexLogin, codexLoginHome, reflectWithCodex } from './codex-login.mjs';
 import { runExperiment } from './experiment.mjs';
 import {
   baselinePrompt,
@@ -26,6 +27,7 @@ const options = {
   'run-offline': { type: 'boolean' },
   'run-real': { type: 'boolean' },
   preflight: { type: 'boolean' },
+  'reuse-codex-login': { type: 'boolean' },
   'state-dir': { type: 'string' },
   python: { type: 'string' },
   out: { type: 'string' },
@@ -39,7 +41,9 @@ function readVersion(tool) {
   }
 }
 
-function preflight() {
+const chatgptSettings = { codexAuth: 'chatgpt-file', reflectionTransport: 'codex-exec-v1' };
+
+function preflight(reuseLogin) {
   const isolation = inspectIsolationCapabilities();
   const blockers = [];
   for (const name of ['agent', 'candidate']) {
@@ -61,13 +65,11 @@ function preflight() {
     codexCLI: null,
     compiler: null,
     isolation,
+    ...(reuseLogin ? chatgptSettings : {}),
   };
-  for (const name of [
-    'ADF_CODEX_MODEL',
-    'GEPA_REFLECTION_MODEL',
-    'ADF_CODEX_API_KEY',
-    'GEPA_REFLECTION_API_KEY',
-  ]) {
+  const required = ['ADF_CODEX_MODEL', 'GEPA_REFLECTION_MODEL'];
+  if (!reuseLogin) required.push('ADF_CODEX_API_KEY', 'GEPA_REFLECTION_API_KEY');
+  for (const name of required) {
     if (!process.env[name]?.trim()) blockers.push(`Missing dedicated configuration: ${name}`);
   }
   for (const model of [controls.codexModel, controls.reflectionModel]) {
@@ -93,10 +95,21 @@ function preflight() {
   } catch {
     blockers.push('clang++ executable unavailable');
   }
-  return { blockers, controls, executable, compiler };
+  let authHome;
+  if (reuseLogin && blockers.length === 0) {
+    try {
+      authHome = codexLoginHome();
+      if (!checkCodexLogin(executable, authHome)) {
+        blockers.push('Codex ChatGPT login unavailable inside Agent isolation');
+      }
+    } catch {
+      blockers.push('Codex ChatGPT login requires an owner-only auth.json in CODEX_HOME');
+    }
+  }
+  return { blockers, controls, executable, compiler, authHome };
 }
 
-async function reflect(input) {
+async function reflectWithApi(input) {
   const messages = typeof input === 'string' ? [{ role: 'user', content: input }] : input;
   const response = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
@@ -117,7 +130,8 @@ async function reflect(input) {
 }
 
 async function main(values) {
-  const { blockers, controls, executable, compiler } = preflight();
+  const reuseLogin = values['reuse-codex-login'];
+  const { blockers, controls, executable, compiler, authHome } = preflight(reuseLogin);
   if (blockers.length || values.preflight) {
     return {
       mode: 'real',
@@ -158,6 +172,7 @@ async function main(values) {
     codexVersion: controls.codexCLI,
     codexExecutableDigest: digest(readFileSync(executable)),
     reflectionModel: controls.reflectionModel,
+    ...(reuseLogin ? chatgptSettings : {}),
     isolation: controls.isolation.agent.backend,
     candidateIsolation: controls.isolation.candidate.backend,
     host: hostname(),
@@ -182,9 +197,13 @@ async function main(values) {
     dataDir: join(directory, 'adf'),
     settings,
     workloads,
-    credentials: { OPENAI_API_KEY: process.env.ADF_CODEX_API_KEY },
+    credentials: reuseLogin
+      ? { CODEX_HOME: authHome }
+      : { OPENAI_API_KEY: process.env.ADF_CODEX_API_KEY },
     verifierDigest: digest(workloads.dev.verifier),
-    reflect,
+    reflect: reuseLogin
+      ? input => reflectWithCodex(executable, authHome, controls.reflectionModel, input)
+      : reflectWithApi,
   });
 }
 
@@ -192,20 +211,24 @@ const { values } = parseArgs({ options });
 const modes = ['preflight', 'run-offline', 'run-real'].filter(mode => values[mode]);
 if (modes.length !== 1) throw new Error('Choose one mode: --preflight, --run-offline, --run-real');
 if (values['run-offline']) {
-  if (!values.python || values['state-dir']) {
-    throw new Error('--run-offline needs --python and does not accept --state-dir');
+  if (!values.python || values['state-dir'] || values['reuse-codex-login']) {
+    throw new Error('--run-offline needs --python and does not accept state or login options');
   }
   // The standard CLI never offers an isolation bypass. Only Vitest owns these fixtures.
-  const test = spawnSync('pnpm', ['--filter', '@adf/cli', 'test', 'gepa-compiler-prompt'], {
-    cwd: experimentPath('../..'),
-    stdio: 'inherit',
-    env: {
-      ...process.env,
-      ADF_TEST_PROFILE: 'portable',
-      ADF_GEPA_PYTHON: resolve(values.python),
-      ADF_GEPA_OFFLINE_EVIDENCE: values.out ? resolve(values.out) : '',
+  const test = spawnSync(
+    'pnpm',
+    ['--filter', '@adf/cli', 'test', 'gepa-compiler-prompt', '--testNamePattern=^(?!.*\\[os-)'],
+    {
+      cwd: experimentPath('../..'),
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        ADF_TEST_PROFILE: 'portable',
+        ADF_GEPA_PYTHON: resolve(values.python),
+        ADF_GEPA_OFFLINE_EVIDENCE: values.out ? resolve(values.out) : '',
+      },
     },
-  });
+  );
   if (test.error) throw test.error;
   process.exitCode = test.status ?? 1;
 } else {

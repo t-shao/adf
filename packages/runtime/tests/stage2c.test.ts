@@ -874,6 +874,94 @@ function fakeNode(executable: string): ExecStepNode {
   return workflow.graphs[workflow.entry]!.nodes.generate as ExecStepNode;
 }
 
+it('[os-agent] delivers the bound Codex input through supervised stdin', async () => {
+  const executable = join(directory, 'codex-debug');
+  const source = 'int only_from_bound_stdin() { return 42; }';
+  writeFileSync(
+    executable,
+    `#!/bin/sh
+set -eu
+if [ "$1" = "--version" ]; then echo "codex-cli 0.174.0"; exit 0; fi
+test ! -e draft
+case "$*" in *only_from_bound_stdin*) exit 1 ;; esac
+case "$*" in *" -s read-only "*) ;; *) exit 2 ;; esac
+for argument do last_argument="$argument"; done
+test "$last_argument" = "-"
+test "$(cat)" = 'offline test
+
+Input draft: supplied inline below. Use these contents directly.
+
+Output candidate: candidate.cpp
+
+[Input draft contents]
+${source}
+[End of input draft]'
+printf stdin-verified > candidate.cpp
+`,
+    { mode: 0o700 },
+  );
+  driver.close();
+  driver = businessDriver({
+    dataDir: directory,
+    debugCredentials: { OPENAI_API_KEY: 'fixture' },
+    trustedCodexExecutables: [executable],
+    policy: () => ({ permissionPolicy: permissions }),
+  });
+  server = new RpcServer(driver);
+  await call('initialize', {
+    protocolVersion: 'adf.rpc/v1',
+    irVersions: ['wf.ir/v1'],
+    clientInfo: { name: 'stdin-test', version: '1', language: 'typescript' },
+  });
+  const base = fakeNode(executable);
+  const node: ExecStepNode = {
+    ...base,
+    inputs: { draft: { ...candidatePort, required: true } },
+    config: { ...base.config, sandbox: 'read-only', stdinInputs: ['draft'] },
+  };
+  const workflow = bundle(
+    graph(
+      'codex-stdin',
+      { generate: node },
+      [edge('generate', 'ok', 'done', true)],
+      { done: { outputs: { candidate: candidatePort } } },
+      { draft: { ...candidatePort, required: true } },
+    ),
+  );
+  await start('codex-stdin', workflow, 'debug', {
+    draft: {
+      id: 'draft',
+      version: 1,
+      kind: 'file',
+      digest: await put(source),
+      producerAttemptId: null,
+      parents: [],
+    },
+  });
+  await submit('codex-stdin');
+  const state = await inspect('codex-stdin');
+  expect(state.run.status).toBe('completed');
+  expect(driver.blobs.read(state.outputs!.candidate!.digest).toString()).toBe('stdin-verified');
+});
+
+it('rejects Codex stdin ports that are unknown, repeated or also mapped to a file', () => {
+  const base = fakeNode(join(directory, 'codex'));
+  for (const config of [
+    { stdinInputs: ['missing'] },
+    { stdinInputs: ['draft', 'draft'] },
+    { stdinInputs: ['draft'], inputFiles: { draft: 'draft' } },
+  ]) {
+    const node = {
+      ...base,
+      inputs: { draft: { ...candidatePort, required: true } },
+      config: { ...base.config, ...config },
+    };
+    expect(codexPlugin.validateConfig(node.config, { node })).toMatchObject([
+      { code: 'invalid_codex_config' },
+    ]);
+  }
+});
+
 it('rejects auto and implicit Codex activation modes', () => {
   const node = fakeNode(join(directory, 'codex'));
   const { activationMode: _mode, ...implicit } = node;
