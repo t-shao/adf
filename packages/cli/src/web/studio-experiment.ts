@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import {
-  canonicalJson,
-  computeCanonicalDigest,
-  type EvolutionProposal,
-  type WorkflowBundle,
-} from '@adf/kernel';
+import type { EvolutionProposal } from '@adf/experiment';
+import { canonicalJson, computeCanonicalDigest, type WorkflowBundle } from '@adf/kernel';
 import { ERROR_CODES, type InspectRunResult, type RpcError } from '@adf/protocol';
 import type { ControlledExperimentSpec } from '@adf/runtime';
 import { type DraftEdit, draft } from './studio-draft.js';

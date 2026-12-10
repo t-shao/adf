@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
+import type { EvolutionProposal } from '@adf/experiment';
 import {
   type ArtifactRef,
   type CallNode,
@@ -20,7 +21,6 @@ import {
   computeBundleDigest,
   computeCanonicalDigest,
   computeGraphDigest,
-  type EvolutionProposal,
   type ExecStepNode,
   type GraphDef,
   type LoopNode,

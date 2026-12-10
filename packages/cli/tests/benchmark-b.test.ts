@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { EvolutionProposal } from '@adf/experiment';
 import type { CompareResult, InspectRunResult, PreviewResult } from '@adf/protocol';
 import type { ControlledExperimentSpec } from '@adf/runtime';
 import { requireAgentIsolation, hostPython as testPython } from '@adf/runtime';
@@ -11,7 +12,6 @@ import {
   applyEvents,
   canonicalJson,
   computeCanonicalDigest,
-  type EvolutionProposal,
   projectTrajectory,
   projectWaitingReasons,
   type RunCheckpoint,

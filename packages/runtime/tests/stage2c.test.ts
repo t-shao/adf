@@ -2,13 +2,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { EvolutionProposal } from '@adf/experiment';
 import {
   type ArtifactRef,
   applyEvents,
   canonicalJson,
   computeCanonicalDigest,
   computeGraphDigest,
-  type EvolutionProposal,
   type ExecStepNode,
   type GateNode,
   type KernelEvent,
@@ -245,6 +245,22 @@ it('freezes both fork bindings and scores only the terminal incumbents', async (
     item => item.completedNodeId === 'pre',
   )!;
   const { spec, digest } = await frozenSpec(checkpoint, manifest);
+  const invalidDigest = await put(
+    canonicalJson({
+      ...spec,
+      evalGateSpec: { ...spec.evalGateSpec, minImprovement: -1 },
+    }),
+  );
+  expect(
+    await request('fork', {
+      newRunId: 'invalid-threshold',
+      sourceRunId: 'source',
+      checkpointId: checkpoint.checkpointId,
+      draftBundle: workflow(manifest, 10),
+      experimentSpecDigest: invalidDigest,
+      idempotencyKey: 'invalid-threshold',
+    }),
+  ).toMatchObject({ error: { data: { code: 'validation_failed' } } });
   for (const [runId, score] of [
     ['baseline', 10],
     ['better', 13],

@@ -6,6 +6,7 @@ import {
   searchTemplate,
 } from '../../../fixtures/scenarios/benchmarks.js';
 import { Driver } from '../../../fixtures/scenarios/driver.js';
+import { runSearch } from '../../../fixtures/scenarios/search.js';
 import {
   artifact,
   bundle,
@@ -17,77 +18,15 @@ import {
   report,
   textPort,
 } from '../../../fixtures/templates/kernel.js';
-import type {
-  ArtifactRef,
-  Attempt,
-  EvalGateSpec,
-  EvolutionProposal,
-  LoopNode,
-  RunFactsProjection,
-  Signal,
-} from '../src/index.js';
+import type { ArtifactRef, Attempt, LoopNode, RunFactsProjection, Signal } from '../src/index.js';
 import {
   advance,
   applyEvents,
   computeGraphDigest,
-  evaluateEvalGate,
-  initFork,
   projectTrajectory,
   validateBundle,
 } from '../src/index.js';
 
-function runSearch(
-  driver: Driver,
-  iteration: number,
-  score: number,
-  hard = true,
-  options: {
-    mismatch?: 'candidate' | 'spec' | 'attribution' | 'evaluator';
-    stop?: boolean;
-    router?: boolean;
-  } = {},
-) {
-  const generatorAttempt = driver.compile(driver.attempt('G'));
-  const candidate = artifact(`C${iteration}`, generatorAttempt.id, {
-    parents: [{ id: 'source', version: iteration, digest: `source-${iteration}` }],
-  });
-  driver.success({ candidate }, 'ok', generatorAttempt);
-  const evaluatorAttempt = driver.compile(driver.attempt('E'));
-  const reportRef = report(
-    `R${iteration}`,
-    candidate,
-    generatorAttempt,
-    evaluatorAttempt,
-    score,
-    hard,
-    options.mismatch === 'candidate'
-      ? { candidatePointer: { ...candidate, id: 'wrong' } }
-      : options.mismatch === 'spec'
-        ? { evalSpecDigest: 'wrong' }
-        : options.mismatch === 'attribution'
-          ? { generatorEnvelopeDigest: 'wrong' }
-          : options.mismatch === 'evaluator'
-            ? {
-                evaluator: {
-                  id: evaluatorAttempt.runner.id,
-                  version: evaluatorAttempt.runner.version,
-                  envelopeDigest: 'wrong',
-                },
-              }
-            : hard
-              ? {}
-              : { failureCategory: 'candidate_compile_error' },
-  );
-  driver.success(
-    { report: reportRef },
-    options.stop && !options.router ? 'stop' : 'ok',
-    evaluatorAttempt,
-  );
-  if (options.router) {
-    driver.success({}, options.stop ? 'stop' : 'ok', driver.attempt('C'));
-  }
-  return { candidate, report: reportRef };
-}
 const loop = (driver: Driver, nodeId = 'search') =>
   Object.values(driver.facts.loopActivations).find(loop => loop.nodeId === nodeId)!;
 const current = (driver: Driver, nodeId: string) =>
@@ -128,14 +67,6 @@ const trial = (options: Parameters<typeof searchTemplate>[0] = {}) => {
   expect(validateBundle(template.bundle)).toEqual({ valid: true, diagnostics: [] });
   return new Driver(template.bundle, template.entryArtifacts);
 };
-const evalSpec: EvalGateSpec = {
-  gateId: 'rsi',
-  evalSpecDigest: 'fixed-eval',
-  objectiveMetric: 'score',
-  direction: 'maximize',
-  minImprovement: 0.1,
-};
-
 describe('Four golden benchmarks', () => {
   test('M-A: C3 original candidate and report after four iterations', () => {
     const driver = trial();
@@ -169,106 +100,6 @@ describe('Four golden benchmarks', () => {
         .filter(event => event.kind === 'LoopCandidateRecorded')
         .map(event => event.nextIncumbentIndex),
     ).toEqual([0, 0, 2, 2]);
-  });
-  test('M-B: baseline preparation, RSI verdicts and nested fork with new graph digests', () => {
-    const opts = { baseline: true, prepare: true, router: true, budget: 2 };
-    const template = searchTemplate(opts);
-    const driver = new Driver(template.bundle);
-    const prep = driver.compile();
-    const base = artifact('B0', prep.id);
-    const baselineReport = report('R0', base, prep, prep, 1);
-    driver.success({ baseline: base, baselineReport }, 'ok', prep);
-    const alternative = searchTemplate({ ...opts, changeGenerator: true });
-    const proposal: EvolutionProposal = {
-      proposalId: 'p1',
-      baselineBundleDigest: template.bundle.bundleDigest,
-      proposedBundleDigest: alternative.bundle.bundleDigest,
-      targetChangeSummary: 'Prompt and memories',
-      evidenceRunIds: ['run'],
-      evalSpecDigest: 'fixed-eval',
-    };
-    const fork = initFork(
-      {
-        newRunId: 'proposal',
-        sourceEvents: driver.events,
-        checkpointId: driver.checkpoint('prepare').checkpointId,
-        draftBundle: alternative.bundle,
-        proposalId: proposal.proposalId,
-      },
-      now,
-    );
-    expect(fork.outcome.accepted).toBe(true);
-    const improvedRun = Driver.restore(fork);
-    expect(improvedRun.facts.baseline.forkOrigin?.proposalId).toBe('p1');
-    expect(improvedRun.onlyIntent('compile')).toMatchObject({
-      config: { promptRef: { id: 'edited', version: 2 }, memories: [{ id: 'new', version: 1 }] },
-    });
-    runSearch(improvedRun, 1, 1.3, true, { router: true });
-    runSearch(improvedRun, 2, 1.2, true, { router: true });
-    improvedRun.success();
-    expect(
-      evaluateEvalGate(evalSpec, baselineReport, improvedRun.outputs().bestReport!).decision,
-    ).toBe('accept');
-    const regressed = Driver.restore(
-      initFork(
-        {
-          newRunId: 'regressed',
-          sourceEvents: driver.events,
-          checkpointId: driver.checkpoint('prepare').checkpointId,
-          draftBundle: alternative.bundle,
-          proposalId: 'p2',
-        },
-        now,
-      ),
-    );
-    const regressedWinner = runSearch(regressed, 1, 1.05, true, { router: true });
-    runSearch(regressed, 2, 1.02, true, { router: true });
-    regressed.success();
-    expect(regressed.outputs().bestReport).toStrictEqual(regressedWinner.report);
-    expect(regressed.outputs().bestReport).not.toStrictEqual(baselineReport);
-    expect(
-      evaluateEvalGate(evalSpec, baselineReport, regressed.outputs().bestReport!),
-    ).toMatchObject({
-      decision: 'reject',
-      reasonCode: 'insufficient_improvement',
-      baselineScore: 1,
-      proposedScore: 1.05,
-    });
-    const generatorAttempt = driver.compile();
-    const candidate = artifact('C1', generatorAttempt.id);
-    driver.success({ candidate }, 'ok', generatorAttempt);
-    const draft = searchTemplate({ ...opts, changeRouter: true });
-    expect(draft.bundle.entry).not.toBe(template.bundle.entry);
-    expect(computeGraphDigest(draft.body)).not.toBe(computeGraphDigest(template.body));
-    const result = driver.fork(draft.bundle, 'G');
-    expect(result.outcome.accepted).toBe(true);
-    const child = Driver.restore(result);
-    expect(loop(child).candidates[0]).toMatchObject({
-      iteration: 0,
-      candidateRef: base,
-      recordedSourceRunId: 'run',
-    });
-    expect(loop(child).startedIterations).toBe(1);
-    const evaluatorAttempt = child.compile();
-    child.success(
-      { report: report('fork-R1', candidate, generatorAttempt, evaluatorAttempt, 1.1) },
-      'ok',
-      evaluatorAttempt,
-    );
-    expect(child.attempt('C').runner.id).toBe('builtin:router');
-    expect(child.onlyIntent('compile')).toMatchObject({ config: { changed: true } });
-    expect(driver.attempt('E').status).toBe('pending_compile');
-    const original = driver.compile();
-    driver.success(
-      { report: report('original-R1', candidate, generatorAttempt, original, 1.2) },
-      'ok',
-      original,
-    );
-    expect(driver.onlyIntent('compile')).toMatchObject({ config: { changed: false } });
-    driver.success({}, 'ok', driver.attempt('C'));
-    runSearch(driver, 2, 1.4, true, { router: true });
-    driver.success();
-    expect(driver.facts.status).toBe('completed');
   });
   test('M-C: outer feedback, inner carry and design not re-run', () => {
     const template = sddTemplate();
@@ -379,42 +210,6 @@ describe('Boundary and negative matrix', () => {
     });
     expect(driver.last.events.at(-1)).toMatchObject({ kind: 'RunTerminated', code });
     expect(driver.last.intents).toEqual([]);
-  });
-  test('T-03: EvalGate all seven reason codes and priority', () => {
-    const candidate = artifact('C');
-    const secondRef = report('b', candidate, null, null, 1);
-    const proposed = report('p', candidate, null, null, 2);
-    const verdict = (baseline: ArtifactRef, proposed: ArtifactRef) =>
-      evaluateEvalGate(evalSpec, baseline, proposed).reasonCode;
-    expect(verdict(candidate, proposed)).toBe('invalid_report');
-    expect(
-      verdict(
-        secondRef,
-        report('p', candidate, null, null, 2, false, { evalSpecDigest: 'changed' }),
-      ),
-    ).toBe('eval_spec_mismatch');
-    expect(
-      verdict(
-        report('b', candidate, null, null, 1, false),
-        report('p', candidate, null, null, 2, false),
-      ),
-    ).toBe('baseline_hard_gate_failed');
-    expect(verdict(secondRef, report('p', candidate, null, null, 2, false))).toBe(
-      'proposed_hard_gate_failed',
-    );
-    expect(verdict(secondRef, report('p', candidate, null, null, 2, true, { metrics: {} }))).toBe(
-      'missing_metric',
-    );
-    expect(verdict(secondRef, report('p', candidate, null, null, 0.9))).toBe(
-      'insufficient_improvement',
-    );
-    expect(verdict(secondRef, proposed)).toBe('improved');
-    expect(
-      evaluateEvalGate({ ...evalSpec, direction: 'minimize' }, proposed, secondRef),
-    ).toMatchObject({
-      decision: 'accept',
-      delta: 1,
-    });
   });
   test('T-04: gate rejection forwards exact feedback, old implementation isolated after outer abort', () => {
     const template = sddTemplate(3);

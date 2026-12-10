@@ -1,3 +1,4 @@
+import type { EvolutionProposal } from '@adf/experiment';
 import {
   type AssetRef,
   applyEvents,
@@ -5,7 +6,6 @@ import {
   computeBundleDigest,
   computeCanonicalDigest,
   computeGraphDigest,
-  type EvolutionProposal,
   type ExecStepNode,
   type GraphDef,
   type GraphPathStep,

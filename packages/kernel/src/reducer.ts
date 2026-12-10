@@ -3,8 +3,6 @@ import type {
   Attempt,
   AttemptBase,
   AttemptTransitionedPayload,
-  EvalGateSpec,
-  EvalGateVerdict,
   KernelEvent,
   RunFactsProjection,
   TrajectoryProjection,
@@ -360,64 +358,5 @@ export function projectTrajectory(facts: RunFactsProjection): TrajectoryProjecti
           : {}),
         ...(attempt.status === 'succeeded' ? { outcome: attempt.outcome } : {}),
       })),
-  };
-}
-export function evaluateEvalGate(
-  spec: EvalGateSpec,
-  baselineReport: ArtifactRef,
-  proposedReport: ArtifactRef,
-): EvalGateVerdict {
-  const reject = (reasonCode: EvalGateVerdict['reasonCode']): EvalGateVerdict => ({
-    gateId: spec.gateId,
-    decision: 'reject',
-    reasonCode,
-    message: reasonCode,
-  });
-  if (
-    baselineReport?.kind !== 'eval-report' ||
-    proposedReport?.kind !== 'eval-report' ||
-    !validArtifact(baselineReport) ||
-    !validArtifact(proposedReport)
-  ) {
-    return reject('invalid_report');
-  }
-  const baselinePayload = baselineReport.evalReport!;
-  const proposedPayload = proposedReport.evalReport!;
-  if (
-    baselinePayload.evalSpecDigest !== spec.evalSpecDigest ||
-    proposedPayload.evalSpecDigest !== spec.evalSpecDigest
-  ) {
-    return reject('eval_spec_mismatch');
-  }
-  if ((spec.requireBaselineHardGatePass ?? true) && !baselinePayload.hardGatePassed) {
-    return reject('baseline_hard_gate_failed');
-  }
-  if (!proposedPayload.hardGatePassed) {
-    return reject('proposed_hard_gate_failed');
-  }
-  const baselineScore = own(baselinePayload.metrics, spec.objectiveMetric);
-  const proposedScore = own(proposedPayload.metrics, spec.objectiveMetric);
-  if (
-    baselineScore === undefined ||
-    proposedScore === undefined ||
-    !Number.isFinite(baselineScore) ||
-    !Number.isFinite(proposedScore)
-  ) {
-    return reject('missing_metric');
-  }
-  const delta =
-    spec.direction === 'maximize' ? proposedScore - baselineScore : baselineScore - proposedScore;
-  const improved = delta >= spec.minImprovement;
-  const reasonCode = improved ? 'improved' : 'insufficient_improvement';
-  return {
-    gateId: spec.gateId,
-    decision: improved ? 'accept' : 'reject',
-    reasonCode,
-    baselineScore: Object.is(baselineScore, -0) ? 0 : baselineScore,
-    proposedScore: Object.is(proposedScore, -0) ? 0 : proposedScore,
-    // The comparison above remains valid on overflow for any finite minimum
-    // improvement. Omit an unrepresentable delta from the serialized verdict.
-    ...(Number.isFinite(delta) ? { delta: Object.is(delta, -0) ? 0 : delta } : {}),
-    message: reasonCode,
   };
 }
