@@ -46,7 +46,7 @@ flowchart TB
         Val["DAG 校验 & 全路径交集数据流分析"]
         Adv["纯函数 advance / applyEvents / initRun / initFork"]
         Opt["LoopNode 迭代帧 · Candidate/EvaluationReport · 纯函数 Incumbent 选优"]
-        RSI["Trajectory 投影 · EvolutionProposal & EvalGate 契约"]
+        RSI["Trajectory 投影"]
     end
 
     Compiler --> RPC
@@ -59,6 +59,9 @@ flowchart TB
     Exec --> P1
     Exec --> P2
     Store --> P3
+    Experiment["@adf/experiment · EvolutionProposal & EvalGate"]
+    RPC --> Experiment
+    Experiment --> L1
     L2 --> L1
 ```
 
@@ -101,8 +104,8 @@ flowchart TB
 1. **`EvaluationReport`（落盘事实）**：强绑定 `{ candidateRef, generatorEnvelopeDigest, evaluatorId, evalSpecDigest, hardGatePassed, metrics, objectiveScore?, diagnosticsRef? }`；搜索比较严格限定在同一 `evalSpecDigest` 内。
 2. **结构化 `Trajectory` 投影**：直接从 `KernelEvent` 序列纯函数投影，不建第二套遥测库；清晰区分「验证失败」「人工打断」「有效评估但未改善」「基础设施重试」四类原因。
 3. **版本化不可变资产引用（全演化面覆盖）**：Prompt、Skill、注入经验（`memories[]`）、工具权限、搜索超参全部以 `{ id, version, digest }` 显式进入 `CompiledEnvelope`（天然可预览 Diff 与归因），Workflow 拓扑以 `bundleDigest` 寻址。
-4. **`EvolutionProposal` 交换契约**：标准可序列化结构 `{ proposalId, baselineBundleDigest, proposedBundleDigest, targetChangeSummary, evidenceRunIds, evalSpecDigest }`。
-5. **`EvalGate` 防回归对照契约**：绑定冻结检查点/基准用例集、外部固定的 `evalSpecDigest`（**本次实验期间严禁提案顺手修改验收标准**）与判定规则，复用 `initFork` 跑通基线 vs 提案对照并输出可追溯的 `accept / reject` 结论。
+4. **`EvolutionProposal` 交换契约（`@adf/experiment`）**：标准可序列化结构 `{ proposalId, baselineBundleDigest, proposedBundleDigest, targetChangeSummary, evidenceRunIds, evalSpecDigest }`。
+5. **`EvalGate` 防回归对照契约（`@adf/experiment`）**：绑定冻结检查点/基准用例集、外部固定的 `evalSpecDigest`（**本次实验期间严禁提案顺手修改验收标准**）与判定规则，复用 `initFork` 跑通基线 vs 提案对照并输出可追溯的 `accept / reject` 结论。
 
 ---
 

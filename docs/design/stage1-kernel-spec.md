@@ -63,7 +63,21 @@ export function projectTrajectory(facts: RunFactsProjection): TrajectoryProjecti
 /** 从重放事实只读投影等待原因，与 initRun / advance 返回一致，不新增内核状态 */
 export function projectWaitingReasons(facts: RunFactsProjection): readonly WaitingReason[];
 
-/** RSI 预埋纯判定：按固定 evalSpecDigest 对照基线与提案评测报告产出 EvalGate 结论 */
+/** 供报告消费者复用内核的结构校验；归因与可比性另行核验 */
+export function isEvaluationReportArtifact(value: unknown): value is ArtifactRef & {
+  readonly kind: 'eval-report';
+  readonly evalReport: EvaluationReportPayload;
+};
+```
+
+### 2.1 跨 Run 实验 API（`@adf/experiment`）
+
+跨 Run 实验契约由仅依赖 `@adf/kernel` 的纯计算包维护。原从 `@adf/kernel` 导入的 `EvolutionProposal`、`EvalGateSpec`、`EvalGateVerdict`、`evaluateEvalGate` 统一改为从 `@adf/experiment` 导入。历史事件、IR、报告、提案 JSON 和 RPC v1 结构沿用原格式。
+
+```ts
+export function isEvolutionProposal(value: unknown): value is EvolutionProposal;
+export function isEvalGateSpec(value: unknown): value is EvalGateSpec;
+/** 按固定 evalSpecDigest 对照基线与提案评测报告 */
 export function evaluateEvalGate(
   spec: EvalGateSpec,
   baselineReport: ArtifactRef,
@@ -298,6 +312,11 @@ export interface CompiledEnvelope {
   readonly payload: Readonly<Record<string, unknown>>;
 }
 
+```
+
+以下跨 Run 契约由 `@adf/experiment` 导出。
+
+```ts
 export interface EvolutionProposal {
   readonly proposalId: string;
   readonly baselineBundleDigest: string;
@@ -886,7 +905,9 @@ export interface TrajectoryProjection {
    4. 重映射活跃帧链、已完成激活（保留有序 `completedNodeOrder` 与完整 `producedArtifacts`）和活跃 `LoopActivation`（保留 `candidates`、`recordedSourceRunId`、`incumbentIndex`、`currentCarry` 与预算）至 `newRunId` 全新 ID 空间，合并新旧冻结前缀写入 `ForkRestoredSnapshot`（历史产物原封保留 `producerAttemptId`/`parents`/`digest`）；
    5. 调用 `advanceFromTarget(remappedTargetFrame, checkpoint.nextTarget)` 试绑定/推进：若目标节点试绑定失败（如草稿新增的 `lineageMatch` 与历史原件不匹配），返回 `fork_input_incompatible` 与精确 `{ graphPath, nodeId, port }`；成功则产出 `RunInitialized(forkRestored)` + 后续推进事件与意图（`idSeqAfter` 覆盖全部确定性重映射与新 ID 消耗）。
 
-### 4.6 `evaluateEvalGate` 固定判定优先级
+### 4.6 `@adf/experiment` 的 `evaluateEvalGate` 固定判定优先级
+
+首先校验规格：gateId、objectiveMetric 和 evalSpecDigest 必须为非空字符串，direction 为 maximize 或 minimize，minImprovement 为有限非负数，可选 requireBaselineHardGatePass 为布尔值。非法规格抛出 TypeError。Runtime 额外要求 evalSpecDigest 是 SHA-256 并核验清单与 CAS。合法规格沿用以下七种结果码；零提升阈值允许平分。
 按顺序检查：① 确认双方均为 `kind === 'eval-report'` 且含合法 `evalReport`（否则 `invalid_report`）；② 校验双方 `evalSpecDigest === spec.evalSpecDigest`（否则 `eval_spec_mismatch`）；③ 若 `spec.requireBaselineHardGatePass ?? true` 为真且基线 `hardGatePassed === false` → `baseline_hard_gate_failed`；④ 提案 `hardGatePassed === false` → `proposed_hard_gate_failed`；⑤ 双方 `metrics[spec.objectiveMetric]` 均为有限数（否则 `missing_metric`）；⑥ 按方向比较净提升（`maximize` 为 `proposed - baseline`，`minimize` 为 `baseline - proposed`；若差值因极端有限数溢出为非有限值则安全判定方向并省略 `delta` 字段以保证可 JSON 序列化），满足 `>= spec.minImprovement` 返回 `accept / improved`，否则 `reject / insufficient_improvement`。
 
 ---

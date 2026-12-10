@@ -85,15 +85,16 @@ export interface InitForkInput {
 
 ## 3. Monorepo 包划分、依赖方向与单写者拓扑
 
-### 3.1 五包单向依赖架构
+### 3.1 六包单向依赖架构
 
 | 包名 | 允许直接依赖的工作区包 | 核心职责 |
 |---|---|---|
-| `@adf/kernel` | 无（`dependencies: {}`） | 零依赖纯内核：IR、摘要、校验、`initRun`/`initFork`/`advance`/`applyEvents`、`projectTrajectory`、`projectWaitingReasons`、`resolveGraphOutputs`、`evaluateEvalGate` |
+| `@adf/kernel` | 无（`dependencies: {}`） | 零依赖纯内核：IR、摘要、校验、`initRun`/`initFork`/`advance`/`applyEvents`、`projectTrajectory`、`projectWaitingReasons`、`resolveGraphOutputs`、`isEvaluationReportArtifact` |
+| `@adf/experiment` | `@adf/kernel` | 跨 Run 提案与评测契约、规格校验、`evaluateEvalGate` 纯判定 |
 | `@adf/plugin-sdk` | `@adf/kernel` | `RunnerPlugin` 接口、冻结编译输入、受限执行能力接口、结果与预览 Diff 类型、复用内核摘要工具 |
-| `@adf/protocol` | `@adf/kernel`（仅类型引用公开 JSON 契约） | JSON-RPC 2.0 / NDJSON 线协议 DTO、方法清单、错误码、握手协商、双向帧长控制编解码与跨语言测试向量；通过注入命令处理器与 Runtime 解耦 |
-| `@adf/runtime` | `@adf/kernel`、`@adf/plugin-sdk`、`@adf/protocol` | `DriverService` 命令核心、单写者 OS 排他锁与私有 Unix socket 服务、SQLite 6 表存储、Blob CAS、持久受管 Git 仓库、工作区与 Debug 隔离、POSIX 进程组监督、崩溃恢复、首批 4 个内置插件静态注册 |
-| `@adf/cli` | `@adf/protocol`、`@adf/runtime` | `adf` 命令行入口、stdio 服务端/薄代理启动、本地 `127.0.0.1` HTTP 服务与零构建静态 HTML/CSS/JS Web 调试视图 |
+| `@adf/protocol` | `@adf/kernel`、`@adf/experiment`（仅类型引用公开 JSON 契约） | JSON-RPC 2.0 / NDJSON 线协议 DTO、方法清单、错误码、握手协商、双向帧长控制编解码与跨语言测试向量；通过注入命令处理器与 Runtime 解耦 |
+| `@adf/runtime` | `@adf/kernel`、`@adf/experiment`、`@adf/plugin-sdk`、`@adf/protocol` | `DriverService` 命令核心、单写者 OS 排他锁与私有 Unix socket 服务、SQLite 6 表存储、Blob CAS、持久受管 Git 仓库、工作区与 Debug 隔离、POSIX 进程组监督、崩溃恢复、首批 4 个内置插件静态注册 |
+| `@adf/cli` | `@adf/kernel`、`@adf/experiment`、`@adf/protocol`、`@adf/runtime` | `adf` 命令行入口、stdio 服务端/薄代理启动、本地 `127.0.0.1` HTTP 服务与零构建静态 HTML/CSS/JS Web 调试视图 |
 
 > **约束**：首批 4 个内置插件置于 `packages/runtime/src/plugins/`，在 Runtime 启动时按 `${id}@${version}` 静态注册，且只能经 `@adf/plugin-sdk` 声明的能力接口访问 Blob/工作区/子进程，严禁绕过 SDK 直连 SQLite 或内核内部状态。
 
@@ -716,7 +717,8 @@ Driver 持锁启动后、对外接受新变更前，扫描全部未完成 `outbo
      7. 按 `reportSelectionPolicy` 确定性选出双方报告（禁止事后任挑一轮），并核验每份报告对应的 Loop 实例、候选指针、生产者归因及事件记录：若最终胜者继承自检查点前，沿 `recordedSourceRunId + recordedEventSeq` 溯源并显式标注 `inherited: true`（在 `final_incumbent_fresh_only` 策略下返 `comparable: false`）；
      8. 两份报告的 `evalReport.evalSpecDigest` 均等于 `evalGateSpec.evalSpecDigest`。
    - **Stage 3 提案归因补充**：若实验绑定 `proposalRef`，创建时 pin 提案 Blob；比较时按 [Stage 3 §2.4](./stage3-spec.md#24-标杆-a--标杆-b-端到端公开入口验收) 核对提案 ID、左右首事件 Bundle 摘要、评测摘要，并在控制证据记录提案 ID/摘要。
-   - **判分出口**：任一项不符 → 返回 `comparable: false` 与完整 `reasons[]`，UI 展示 **“不可作受控对照”** 且**绝不调用 `evaluateEvalGate`**；全部满足 → 将两份完整 `ArtifactRef` 传入 `@adf/kernel` 的 `evaluateEvalGate(evalGateSpec, baselineReportRef, proposedReportRef)`，完整保留 Kernel 的 `accept`/`reject` 及 `reasonCode`（如 `proposed_hard_gate_failed`、`insufficient_improvement`）。
+   - **规格校验**：复用 `@adf/experiment` 的 `isEvalGateSpec`，另核验 SHA-256 与 CAS 清单。创建绑定非法规格的 Run/Fork 返回 `validation_failed`；compare 读取非法已存契约时返回 `invalid_experiment_spec`。
+   - **判分出口**：任一项不符 → 返回 `comparable: false` 与完整 `reasons[]`，UI 展示 **“不可作受控对照”** 且**绝不调用 `evaluateEvalGate`**；全部满足 → 将两份完整 `ArtifactRef` 传入 `@adf/experiment` 的 `evaluateEvalGate(evalGateSpec, baselineReportRef, proposedReportRef)`，完整保留实验判定器的 `accept`/`reject` 及 `reasonCode`（如 `proposed_hard_gate_failed`、`insufficient_improvement`）。
 4. **人工 Gate 与控制动作**：展示 Gate 冻结输入与 `bindingDigest`；`decide_gate` 携带 `decisionId + gateInstanceId + bindingDigest`；`abort_iteration` 携带当前 `expectedIterationFrameId`；`cancel` 明确作用于整个 Run；陈旧标签页操作返回 `stale_conflict` 与具体 `kernelCode`。
 
 ---

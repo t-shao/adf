@@ -17,7 +17,6 @@ import type {
   Attempt,
   CallNode,
   CompiledEnvelope,
-  EvalGateSpec,
   EvaluationReportPayload,
   GraphDef,
   InitForkInput,
@@ -35,7 +34,6 @@ import {
   computeCanonicalDigest,
   computeEnvelopeDigest,
   computeGraphDigest,
-  evaluateEvalGate,
   initFork,
   initRun,
   normalizeJsonValue,
@@ -543,33 +541,6 @@ describe('Verifier: runtime callback shape and evaluator overflow', () => {
     });
     expect(driver.onlyIntent('start').kind).toBe('start');
   });
-  test.each(['maximize', 'minimize'] as const)(
-    'finite extremes with %s remain losslessly serializable',
-    direction => {
-      const candidate = artifact('candidate');
-      const low = report('low', candidate, null, null, -Number.MAX_VALUE);
-      const high = report('high', candidate, null, null, Number.MAX_VALUE);
-      const spec: EvalGateSpec = {
-        gateId: 'gate',
-        evalSpecDigest: 'fixed-eval',
-        objectiveMetric: 'score',
-        direction,
-        minImprovement: Number.MAX_VALUE,
-      };
-      const args = direction === 'maximize' ? ([low, high] as const) : ([high, low] as const);
-      const improved = evaluateEvalGate(spec, ...args);
-      expect(improved).toMatchObject({ decision: 'accept', reasonCode: 'improved' });
-      expect(improved).not.toHaveProperty('delta');
-      expect(JSON.parse(JSON.stringify(improved))).toStrictEqual(improved);
-      const regressed = evaluateEvalGate(spec, args[1], args[0]);
-      expect(regressed).toMatchObject({
-        decision: 'reject',
-        reasonCode: 'insufficient_improvement',
-      });
-      expect(regressed).not.toHaveProperty('delta');
-      expect(JSON.parse(JSON.stringify(regressed))).toStrictEqual(regressed);
-    },
-  );
 });
 
 describe('Verifier: transitive Fork identifiers and frozen exited prefix', () => {

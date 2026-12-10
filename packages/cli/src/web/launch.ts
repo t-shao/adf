@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
-import { computeCanonicalDigest, type EvolutionProposal } from '@adf/kernel';
+import { isEvolutionProposal } from '@adf/experiment';
+import { computeCanonicalDigest } from '@adf/kernel';
 import { stringify } from 'yaml';
 import {
   expandTemplateConfig,
@@ -142,23 +143,8 @@ export function importTemplate(raw: unknown, sanitize: (value: unknown) => unkno
   return validateAndSanitizeTemplate(config, sanitize);
 }
 
-function isEvolutionProposal(raw: unknown): raw is EvolutionProposal {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || 'template' in raw) return false;
-  const proposal = raw as Record<string, unknown>;
-  return (
-    typeof proposal.proposalId === 'string' &&
-    proposal.proposalId.length > 0 &&
-    typeof proposal.targetChangeSummary === 'string' &&
-    Array.isArray(proposal.evidenceRunIds) &&
-    proposal.evidenceRunIds.every(runId => typeof runId === 'string' && runId.length > 0) &&
-    [proposal.baselineBundleDigest, proposal.proposedBundleDigest, proposal.evalSpecDigest].every(
-      digest => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest),
-    )
-  );
-}
-
 export function exportYaml(raw: unknown, sanitize: (value: unknown) => unknown) {
-  const isProposal = isEvolutionProposal(raw);
+  const isProposal = isEvolutionProposal(raw) && !('template' in raw);
   const value = isProposal ? sanitize(raw) : validateAndSanitizeTemplate(raw, sanitize);
   const yaml = stringify(value);
   if (!isProposal) validateTemplateYamlSize(yaml);

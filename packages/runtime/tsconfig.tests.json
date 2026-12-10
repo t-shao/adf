@@ -6,7 +6,8 @@
     "paths": {
       "@adf/kernel": ["../kernel/src/index.ts"],
       "@adf/plugin-sdk": ["../plugin-sdk/src/index.ts"],
-      "@adf/protocol": ["../protocol/src/index.ts"]
+      "@adf/protocol": ["../protocol/src/index.ts"],
+      "@adf/experiment": ["../experiment/src/index.ts"]
     }
   },
   "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]

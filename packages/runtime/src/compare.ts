@@ -1,11 +1,14 @@
 import {
+  type EvalGateSpec,
+  evaluateEvalGate,
+  isEvalGateSpec,
+  isEvolutionProposal,
+} from '@adf/experiment';
+import {
   applyEvents,
   type CompiledEnvelope,
   canonicalJson,
   computeCanonicalDigest,
-  type EvalGateSpec,
-  type EvolutionProposal,
-  evaluateEvalGate,
   type GraphDef,
   type GraphPathStep,
   type LoopActivation,
@@ -39,22 +42,6 @@ const digestPattern = /^[0-9a-f]{64}$/;
 const equal = (left: unknown, right: unknown) =>
   canonicalJson(left ?? null) === canonicalJson(right ?? null);
 
-function validGate(gate: EvalGateSpec): boolean {
-  return Boolean(
-    gate &&
-      typeof gate.gateId === 'string' &&
-      gate.gateId &&
-      digestPattern.test(gate.evalSpecDigest) &&
-      typeof gate.objectiveMetric === 'string' &&
-      gate.objectiveMetric &&
-      ['maximize', 'minimize'].includes(gate.direction) &&
-      Number.isFinite(gate.minImprovement) &&
-      gate.minImprovement >= 0 &&
-      (gate.requireBaselineHardGatePass === undefined ||
-        typeof gate.requireBaselineHardGatePass === 'boolean'),
-  );
-}
-
 export function readExperiment(blobs: BlobStore, digest: string): ControlledExperimentSpec {
   try {
     const spec = JSON.parse(blobs.read(digest).toString('utf8')) as ControlledExperimentSpec;
@@ -82,7 +69,8 @@ export function readExperiment(blobs: BlobStore, digest: string): ControlledExpe
           !spec.proposalRef.proposalId ||
           typeof spec.proposalRef.blobDigest !== 'string' ||
           !digestPattern.test(spec.proposalRef.blobDigest))) ||
-      !validGate(spec.evalGateSpec) ||
+      !isEvalGateSpec(spec.evalGateSpec) ||
+      !digestPattern.test(spec.evalGateSpec.evalSpecDigest) ||
       !['final_incumbent_fresh_only', 'final_incumbent_allow_inherited'].includes(
         spec.reportSelectionPolicy,
       )
@@ -1028,23 +1016,6 @@ function loopControls(
 
 type Check = (name: string, valid: boolean, evidence?: unknown, reason?: string) => void;
 
-function validProposal(value: unknown): value is EvolutionProposal {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proposal = value as Partial<EvolutionProposal>;
-  return (
-    typeof proposal.proposalId === 'string' &&
-    proposal.proposalId.length > 0 &&
-    typeof proposal.targetChangeSummary === 'string' &&
-    Array.isArray(proposal.evidenceRunIds) &&
-    proposal.evidenceRunIds.every(id => typeof id === 'string' && id.length > 0) &&
-    [proposal.baselineBundleDigest, proposal.proposedBundleDigest, proposal.evalSpecDigest].every(
-      digest => typeof digest === 'string' && digestPattern.test(digest),
-    )
-  );
-}
-
 function checkProposal(
   check: Check,
   sides: readonly [RunSnapshot, RunSnapshot],
@@ -1070,7 +1041,7 @@ function checkProposal(
     check('proposal_attribution', false, evidence, 'proposal_invalid');
     return;
   }
-  if (!validProposal(proposal)) {
+  if (!isEvolutionProposal(proposal)) {
     check('proposal_attribution', false, evidence, 'proposal_invalid');
     return;
   }

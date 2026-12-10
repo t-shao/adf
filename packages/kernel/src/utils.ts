@@ -5,6 +5,7 @@ import type {
   AssetRef,
   Binding,
   CompiledEnvelope,
+  EvaluationReportPayload,
   NodeDef,
   PortSpec,
   RunFactsProjection,
@@ -88,6 +89,17 @@ export function validArtifact(ref: ArtifactRef): boolean {
   } catch {
     return false;
   }
+}
+/** Shared structural check for consumers of a recorded evaluation report. */
+export function isEvaluationReportArtifact(value: unknown): value is ArtifactRef & {
+  readonly kind: 'eval-report';
+  readonly evalReport: EvaluationReportPayload;
+} {
+  return (
+    isPlainObject(value) &&
+    value.kind === 'eval-report' &&
+    validArtifact(value as unknown as ArtifactRef)
+  );
 }
 export function validAssetRef(value: unknown): value is AssetRef {
   return (

@@ -4,7 +4,8 @@
     "rootDir": "../..",
     "noEmit": true,
     "paths": {
-      "@adf/kernel": ["../kernel/src/index.ts"]
+      "@adf/kernel": ["../kernel/src/index.ts"],
+      "@adf/experiment": ["../experiment/src/index.ts"]
     }
   },
   "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]

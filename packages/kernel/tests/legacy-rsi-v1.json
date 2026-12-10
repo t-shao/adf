@@ -1,0 +1,2592 @@
+{
+  "revision": "293629b",
+  "events": [
+    {
+      "kind": "RunInitialized",
+      "runId": "proposal",
+      "bundle": {
+        "irVersion": "wf.ir/v1",
+        "entry": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+        "graphs": {
+          "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67": {
+            "id": "search-root",
+            "version": 1,
+            "inputs": {},
+            "outcomes": {
+              "target_met": {
+                "outputs": {
+                  "best": {
+                    "kind": "text"
+                  },
+                  "bestReport": {
+                    "kind": "eval-report"
+                  }
+                }
+              },
+              "completed_with_incumbent": {
+                "outputs": {
+                  "best": {
+                    "kind": "text"
+                  },
+                  "bestReport": {
+                    "kind": "eval-report"
+                  }
+                }
+              },
+              "no_valid_candidate": {
+                "outputs": {}
+              }
+            },
+            "entryNodeId": "prepare",
+            "nodes": {
+              "prepare": {
+                "kind": "exec",
+                "runner": {
+                  "id": "fixture-runner",
+                  "version": 1
+                },
+                "config": {},
+                "inputs": {},
+                "outputs": {
+                  "baseline": {
+                    "kind": "text"
+                  },
+                  "baselineReport": {
+                    "kind": "eval-report"
+                  }
+                },
+                "outcomes": ["ok"]
+              },
+              "search": {
+                "kind": "loop",
+                "bodyGraphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+                "inputMap": {},
+                "carry": {},
+                "budget": {
+                  "maxIterations": 2
+                },
+                "continueOutcomes": ["again"],
+                "stopOutcomes": [],
+                "selection": {
+                  "kind": "best_evaluated",
+                  "candidateBodyPort": "candidate",
+                  "reportBodyPort": "report",
+                  "evalSpecDigest": "fixed-eval",
+                  "objectiveMetric": "score",
+                  "direction": "maximize",
+                  "bestCandidateParentPort": "best",
+                  "bestReportParentPort": "bestReport",
+                  "injectIncumbentCandidatePort": "incumbent",
+                  "injectIncumbentReportPort": "incumbentReport",
+                  "baselineCandidateParentPort": "baseline",
+                  "baselineReportParentPort": "baselineReport"
+                }
+              },
+              "consume": {
+                "kind": "exec",
+                "runner": {
+                  "id": "fixture-runner",
+                  "version": 1
+                },
+                "config": {},
+                "inputs": {
+                  "best": {
+                    "kind": "text",
+                    "required": true
+                  },
+                  "bestReport": {
+                    "kind": "eval-report",
+                    "required": true
+                  }
+                },
+                "outputs": {},
+                "outcomes": ["ok"]
+              }
+            },
+            "edges": [
+              {
+                "id": "prepare:ok",
+                "from": "prepare",
+                "outcome": "ok",
+                "to": {
+                  "kind": "node",
+                  "nodeId": "search"
+                }
+              },
+              {
+                "id": "search:target_met",
+                "from": "search",
+                "outcome": "target_met",
+                "to": {
+                  "kind": "node",
+                  "nodeId": "consume"
+                }
+              },
+              {
+                "id": "search:completed_with_incumbent",
+                "from": "search",
+                "outcome": "completed_with_incumbent",
+                "to": {
+                  "kind": "node",
+                  "nodeId": "consume"
+                }
+              },
+              {
+                "id": "search:no_valid_candidate",
+                "from": "search",
+                "outcome": "no_valid_candidate",
+                "to": {
+                  "kind": "graph_outcome",
+                  "outcome": "no_valid_candidate"
+                }
+              },
+              {
+                "id": "consume:ok",
+                "from": "consume",
+                "outcome": "ok",
+                "to": {
+                  "kind": "graph_outcome",
+                  "outcome": "completed_with_incumbent"
+                }
+              }
+            ]
+          },
+          "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c": {
+            "id": "search-body",
+            "version": 1,
+            "inputs": {
+              "incumbent": {
+                "kind": "text",
+                "required": false
+              },
+              "incumbentReport": {
+                "kind": "eval-report",
+                "required": false
+              }
+            },
+            "outcomes": {
+              "again": {
+                "outputs": {
+                  "candidate": {
+                    "kind": "text"
+                  },
+                  "report": {
+                    "kind": "eval-report"
+                  }
+                }
+              }
+            },
+            "entryNodeId": "G",
+            "nodes": {
+              "G": {
+                "kind": "exec",
+                "runner": {
+                  "id": "fixture-runner",
+                  "version": 1
+                },
+                "config": {
+                  "promptRef": {
+                    "id": "edited",
+                    "version": 2,
+                    "digest": "prompt-v2",
+                    "kind": "prompt"
+                  },
+                  "memories": [
+                    {
+                      "id": "new",
+                      "version": 1,
+                      "digest": "memory-v1",
+                      "kind": "memory"
+                    }
+                  ]
+                },
+                "inputs": {
+                  "incumbent": {
+                    "kind": "text",
+                    "required": false
+                  }
+                },
+                "outputs": {
+                  "candidate": {
+                    "kind": "text"
+                  }
+                },
+                "outcomes": ["ok"]
+              },
+              "E": {
+                "kind": "exec",
+                "runner": {
+                  "id": "fixture-runner",
+                  "version": 1
+                },
+                "config": {},
+                "inputs": {
+                  "candidate": {
+                    "kind": "text",
+                    "required": true
+                  }
+                },
+                "outputs": {
+                  "report": {
+                    "kind": "eval-report"
+                  }
+                },
+                "outcomes": ["ok"]
+              },
+              "C": {
+                "kind": "exec",
+                "runner": {
+                  "id": "builtin:router",
+                  "version": 1
+                },
+                "config": {
+                  "changed": false
+                },
+                "inputs": {},
+                "outputs": {},
+                "outcomes": ["ok"]
+              }
+            },
+            "edges": [
+              {
+                "id": "G:ok",
+                "from": "G",
+                "outcome": "ok",
+                "to": {
+                  "kind": "node",
+                  "nodeId": "E"
+                }
+              },
+              {
+                "id": "E:ok",
+                "from": "E",
+                "outcome": "ok",
+                "to": {
+                  "kind": "node",
+                  "nodeId": "C"
+                }
+              },
+              {
+                "id": "C:ok",
+                "from": "C",
+                "outcome": "ok",
+                "to": {
+                  "kind": "graph_outcome",
+                  "outcome": "again"
+                }
+              }
+            ]
+          }
+        },
+        "bundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f"
+      },
+      "baseline": {
+        "runId": "proposal",
+        "bundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "runMode": "debug",
+        "parameters": {},
+        "entryArtifacts": {},
+        "forkOrigin": {
+          "sourceRunId": "run",
+          "ancestorRunIds": ["run"],
+          "sourceCheckpointId": "run:checkpoint:6",
+          "sourceEventSeq": 9,
+          "sourceBundleDigest": "059ea05a9963dc7c379507f4d63e58e9447e0a99cb6134d827e9ccdb01004dbd",
+          "proposalId": "p1"
+        }
+      },
+      "rootFrameId": "proposal:frame:1",
+      "forkRestored": {
+        "frames": {
+          "proposal:frame:1": {
+            "frameInstanceId": "proposal:frame:1",
+            "parentFrameId": null,
+            "parentActivationId": null,
+            "callSiteId": null,
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "status": "active",
+            "inputBindings": {},
+            "completedNodeOrder": ["proposal:activation:2"],
+            "currentActivationId": null
+          }
+        },
+        "activations": {
+          "proposal:activation:2": {
+            "activationId": "proposal:activation:2",
+            "frameInstanceId": "proposal:frame:1",
+            "nodeId": "prepare",
+            "nodeKind": "exec",
+            "status": "completed",
+            "producedArtifacts": {
+              "baseline": {
+                "id": "B0",
+                "version": 1,
+                "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49",
+                "kind": "text",
+                "producerAttemptId": "run:attempt:3",
+                "parents": []
+              },
+              "baselineReport": {
+                "id": "R0",
+                "version": 1,
+                "digest": "94c89e73816dd083cfe9cec35974ea0ba8153bad6e121fef100909491c55fb70",
+                "kind": "eval-report",
+                "producerAttemptId": "run:attempt:3",
+                "parents": [
+                  {
+                    "id": "B0",
+                    "version": 1,
+                    "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+                  }
+                ],
+                "evalReport": {
+                  "candidatePointer": {
+                    "id": "B0",
+                    "version": 1,
+                    "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+                  },
+                  "generatorEnvelopeDigest": "33b911e48b508b96c3b4a1360c4fb49ce31dfbd9acd52bec62328c835f3324b1",
+                  "evaluator": {
+                    "id": "fixture-runner",
+                    "version": 1,
+                    "envelopeDigest": "33b911e48b508b96c3b4a1360c4fb49ce31dfbd9acd52bec62328c835f3324b1"
+                  },
+                  "evalSpecDigest": "fixed-eval",
+                  "hardGatePassed": true,
+                  "metrics": {
+                    "score": 1
+                  }
+                }
+              }
+            },
+            "outcome": "ok",
+            "routedEdgeId": "prepare:ok",
+            "routedTarget": {
+              "kind": "node",
+              "nodeId": "search"
+            }
+          }
+        },
+        "loopActivations": {},
+        "inheritedFrozenPrefixes": [
+          {
+            "graphPath": [],
+            "entryNodeId": "prepare",
+            "executedNodes": {
+              "prepare": {
+                "kind": "exec",
+                "semanticDigest": "22627b8e2cdcbdb70243dbf401d4b4b85868dbb7be1bdab0cbf464d42b545317"
+              }
+            },
+            "traversedEdges": [
+              {
+                "id": "prepare:ok",
+                "from": "prepare",
+                "outcome": "ok",
+                "to": {
+                  "kind": "node",
+                  "nodeId": "search"
+                }
+              }
+            ]
+          }
+        ],
+        "inheritedAttemptAttributions": {
+          "run:attempt:3": {
+            "runner": {
+              "id": "fixture-runner",
+              "version": 1
+            },
+            "envelopeDigest": "33b911e48b508b96c3b4a1360c4fb49ce31dfbd9acd52bec62328c835f3324b1"
+          }
+        }
+      },
+      "eventSeq": 1,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 2
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "proposal:activation:3",
+        "frameInstanceId": "proposal:frame:1",
+        "nodeId": "search",
+        "nodeKind": "loop",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 2,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 3
+    },
+    {
+      "kind": "LoopOpened",
+      "loop": {
+        "loopActivationId": "proposal:loop:4",
+        "parentActivationId": "proposal:activation:3",
+        "frameInstanceId": "proposal:frame:1",
+        "nodeId": "search",
+        "status": "active",
+        "maxIterations": 2,
+        "startedIterations": 0,
+        "frozenParentInputs": {},
+        "currentCarry": {},
+        "iterations": [],
+        "candidates": [],
+        "incumbentIndex": null
+      },
+      "eventSeq": 3,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 4
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:3",
+      "status": "active",
+      "loopActivationId": "proposal:loop:4",
+      "eventSeq": 4,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 4
+    },
+    {
+      "kind": "LoopCandidateRecorded",
+      "loopActivationId": "proposal:loop:4",
+      "candidate": {
+        "iteration": 0,
+        "iterationFrameId": null,
+        "candidateRef": {
+          "id": "B0",
+          "version": 1,
+          "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49",
+          "kind": "text",
+          "producerAttemptId": "run:attempt:3",
+          "parents": []
+        },
+        "reportRef": {
+          "id": "R0",
+          "version": 1,
+          "digest": "94c89e73816dd083cfe9cec35974ea0ba8153bad6e121fef100909491c55fb70",
+          "kind": "eval-report",
+          "producerAttemptId": "run:attempt:3",
+          "parents": [
+            {
+              "id": "B0",
+              "version": 1,
+              "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "B0",
+              "version": 1,
+              "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+            },
+            "generatorEnvelopeDigest": "33b911e48b508b96c3b4a1360c4fb49ce31dfbd9acd52bec62328c835f3324b1",
+            "evaluator": {
+              "id": "fixture-runner",
+              "version": 1,
+              "envelopeDigest": "33b911e48b508b96c3b4a1360c4fb49ce31dfbd9acd52bec62328c835f3324b1"
+            },
+            "evalSpecDigest": "fixed-eval",
+            "hardGatePassed": true,
+            "metrics": {
+              "score": 1
+            }
+          }
+        },
+        "hardGatePassed": true,
+        "eligibleForIncumbent": true,
+        "objectiveScore": 1,
+        "recordedSourceRunId": "proposal",
+        "recordedEventSeq": 5
+      },
+      "nextIncumbentIndex": 0,
+      "eventSeq": 5,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 4
+    },
+    {
+      "kind": "LoopIterationStarted",
+      "loopActivationId": "proposal:loop:4",
+      "iteration": {
+        "iteration": 1,
+        "frameInstanceId": "proposal:frame:5",
+        "status": "running",
+        "entryCarry": {}
+      },
+      "nextCarry": {},
+      "eventSeq": 6,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 5
+    },
+    {
+      "kind": "FrameEntered",
+      "frame": {
+        "frameInstanceId": "proposal:frame:5",
+        "parentFrameId": "proposal:frame:1",
+        "parentActivationId": "proposal:activation:3",
+        "callSiteId": "search",
+        "graphPath": [
+          {
+            "nodeId": "search",
+            "slot": "loop_body"
+          }
+        ],
+        "graphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+        "status": "active",
+        "inputBindings": {
+          "incumbent": {
+            "id": "B0",
+            "version": 1,
+            "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49",
+            "kind": "text",
+            "producerAttemptId": "run:attempt:3",
+            "parents": []
+          },
+          "incumbentReport": {
+            "id": "R0",
+            "version": 1,
+            "digest": "94c89e73816dd083cfe9cec35974ea0ba8153bad6e121fef100909491c55fb70",
+            "kind": "eval-report",
+            "producerAttemptId": "run:attempt:3",
+            "parents": [
+              {
+                "id": "B0",
+                "version": 1,
+                "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+              }
+            ],
+            "evalReport": {
+              "candidatePointer": {
+                "id": "B0",
+                "version": 1,
+                "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+              },
+              "generatorEnvelopeDigest": "33b911e48b508b96c3b4a1360c4fb49ce31dfbd9acd52bec62328c835f3324b1",
+              "evaluator": {
+                "id": "fixture-runner",
+                "version": 1,
+                "envelopeDigest": "33b911e48b508b96c3b4a1360c4fb49ce31dfbd9acd52bec62328c835f3324b1"
+              },
+              "evalSpecDigest": "fixed-eval",
+              "hardGatePassed": true,
+              "metrics": {
+                "score": 1
+              }
+            }
+          }
+        },
+        "completedNodeOrder": [],
+        "currentActivationId": null,
+        "loopActivationId": "proposal:loop:4",
+        "iteration": 1
+      },
+      "eventSeq": 7,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 5
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "proposal:activation:6",
+        "frameInstanceId": "proposal:frame:5",
+        "nodeId": "G",
+        "nodeKind": "exec",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 8,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 6
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "proposal:attempt:7",
+        "createdSeq": 9,
+        "runId": "proposal",
+        "frameInstanceId": "proposal:frame:5",
+        "activationId": "proposal:activation:6",
+        "nodeId": "G",
+        "runner": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "bindings": [
+          {
+            "consumerPort": "incumbent",
+            "ref": {
+              "id": "B0",
+              "version": 1,
+              "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49",
+              "kind": "text",
+              "producerAttemptId": "run:attempt:3",
+              "parents": []
+            }
+          }
+        ],
+        "bindingDigest": "d747d3f27c55316c71e45b66214f3293579ae0799e205951ded76f7d9f751176",
+        "status": "pending_compile"
+      },
+      "eventSeq": 9,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 8
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:6",
+      "status": "active",
+      "currentAttemptId": "proposal:attempt:7",
+      "eventSeq": 10,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 8
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:7",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "inputs": [
+          {
+            "consumerPort": "incumbent",
+            "ref": {
+              "id": "B0",
+              "version": 1,
+              "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49",
+              "kind": "text",
+              "producerAttemptId": "run:attempt:3",
+              "parents": []
+            }
+          }
+        ],
+        "payload": {
+          "config": {
+            "promptRef": {
+              "id": "edited",
+              "version": 2,
+              "digest": "prompt-v2",
+              "kind": "prompt"
+            },
+            "memories": [
+              {
+                "id": "new",
+                "version": 1,
+                "digest": "memory-v1",
+                "kind": "memory"
+              }
+            ]
+          }
+        },
+        "promptRef": {
+          "id": "edited",
+          "version": 2,
+          "digest": "prompt-v2",
+          "kind": "prompt"
+        },
+        "memories": [
+          {
+            "id": "new",
+            "version": 1,
+            "digest": "memory-v1",
+            "kind": "memory"
+          }
+        ],
+        "envelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900"
+      },
+      "eventSeq": 11,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 9
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:7",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {
+        "candidate": {
+          "id": "C1",
+          "version": 1,
+          "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+          "kind": "text",
+          "producerAttemptId": "proposal:attempt:7",
+          "parents": [
+            {
+              "id": "source",
+              "version": 1,
+              "digest": "source-1"
+            }
+          ]
+        }
+      },
+      "eventSeq": 12,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 9
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:6",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "G:ok",
+      "routedTarget": {
+        "kind": "node",
+        "nodeId": "E"
+      },
+      "producedArtifacts": {
+        "candidate": {
+          "id": "C1",
+          "version": 1,
+          "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+          "kind": "text",
+          "producerAttemptId": "proposal:attempt:7",
+          "parents": [
+            {
+              "id": "source",
+              "version": 1,
+              "digest": "source-1"
+            }
+          ]
+        }
+      },
+      "eventSeq": 13,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 9
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "proposal:checkpoint:10",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "proposal",
+        "sourceEventSeq": 14,
+        "sourceBundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "frameChain": [
+          {
+            "frameInstanceId": "proposal:frame:1",
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "callSiteId": null
+          },
+          {
+            "frameInstanceId": "proposal:frame:5",
+            "graphPath": [
+              {
+                "nodeId": "search",
+                "slot": "loop_body"
+              }
+            ],
+            "graphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+            "callSiteId": "search",
+            "loopActivationId": "proposal:loop:4",
+            "iteration": 1
+          }
+        ],
+        "targetFrameId": "proposal:frame:5",
+        "completedNodeId": "G",
+        "completedActivationId": "proposal:activation:6",
+        "completedOutcome": "ok",
+        "routedEdgeId": "G:ok",
+        "nextTarget": {
+          "kind": "node",
+          "nodeId": "E"
+        },
+        "resumable": true,
+        "effectiveArtifactsSummary": {
+          "candidate": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+          },
+          "incumbent": {
+            "id": "B0",
+            "version": 1,
+            "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+          },
+          "incumbentReport": {
+            "id": "R0",
+            "version": 1,
+            "digest": "94c89e73816dd083cfe9cec35974ea0ba8153bad6e121fef100909491c55fb70"
+          }
+        }
+      },
+      "eventSeq": 14,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 10
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "proposal:activation:11",
+        "frameInstanceId": "proposal:frame:5",
+        "nodeId": "E",
+        "nodeKind": "exec",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 15,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 11
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "proposal:attempt:12",
+        "createdSeq": 16,
+        "runId": "proposal",
+        "frameInstanceId": "proposal:frame:5",
+        "activationId": "proposal:activation:11",
+        "nodeId": "E",
+        "runner": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "bindings": [
+          {
+            "consumerPort": "candidate",
+            "ref": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+              "kind": "text",
+              "producerAttemptId": "proposal:attempt:7",
+              "parents": [
+                {
+                  "id": "source",
+                  "version": 1,
+                  "digest": "source-1"
+                }
+              ]
+            }
+          }
+        ],
+        "bindingDigest": "89e043b13dbb2ec190f03fe091f3f693c7579fd4b9f45df80a48771ebfbc9297",
+        "status": "pending_compile"
+      },
+      "eventSeq": 16,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 13
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:11",
+      "status": "active",
+      "currentAttemptId": "proposal:attempt:12",
+      "eventSeq": 17,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 13
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:12",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "inputs": [
+          {
+            "consumerPort": "candidate",
+            "ref": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+              "kind": "text",
+              "producerAttemptId": "proposal:attempt:7",
+              "parents": [
+                {
+                  "id": "source",
+                  "version": 1,
+                  "digest": "source-1"
+                }
+              ]
+            }
+          }
+        ],
+        "payload": {
+          "config": {}
+        },
+        "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+      },
+      "eventSeq": 18,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 14
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:12",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {
+        "report": {
+          "id": "R1",
+          "version": 1,
+          "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f",
+          "kind": "eval-report",
+          "producerAttemptId": "proposal:attempt:12",
+          "parents": [
+            {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+            },
+            "generatorEnvelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900",
+            "evaluator": {
+              "id": "fixture-runner",
+              "version": 1,
+              "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+            },
+            "evalSpecDigest": "fixed-eval",
+            "hardGatePassed": true,
+            "metrics": {
+              "score": 1.3
+            }
+          }
+        }
+      },
+      "eventSeq": 19,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 14
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:11",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "E:ok",
+      "routedTarget": {
+        "kind": "node",
+        "nodeId": "C"
+      },
+      "producedArtifacts": {
+        "report": {
+          "id": "R1",
+          "version": 1,
+          "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f",
+          "kind": "eval-report",
+          "producerAttemptId": "proposal:attempt:12",
+          "parents": [
+            {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+            },
+            "generatorEnvelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900",
+            "evaluator": {
+              "id": "fixture-runner",
+              "version": 1,
+              "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+            },
+            "evalSpecDigest": "fixed-eval",
+            "hardGatePassed": true,
+            "metrics": {
+              "score": 1.3
+            }
+          }
+        }
+      },
+      "eventSeq": 20,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 14
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "proposal:checkpoint:15",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "proposal",
+        "sourceEventSeq": 21,
+        "sourceBundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "frameChain": [
+          {
+            "frameInstanceId": "proposal:frame:1",
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "callSiteId": null
+          },
+          {
+            "frameInstanceId": "proposal:frame:5",
+            "graphPath": [
+              {
+                "nodeId": "search",
+                "slot": "loop_body"
+              }
+            ],
+            "graphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+            "callSiteId": "search",
+            "loopActivationId": "proposal:loop:4",
+            "iteration": 1
+          }
+        ],
+        "targetFrameId": "proposal:frame:5",
+        "completedNodeId": "E",
+        "completedActivationId": "proposal:activation:11",
+        "completedOutcome": "ok",
+        "routedEdgeId": "E:ok",
+        "nextTarget": {
+          "kind": "node",
+          "nodeId": "C"
+        },
+        "resumable": true,
+        "effectiveArtifactsSummary": {
+          "candidate": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+          },
+          "incumbent": {
+            "id": "B0",
+            "version": 1,
+            "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+          },
+          "incumbentReport": {
+            "id": "R0",
+            "version": 1,
+            "digest": "94c89e73816dd083cfe9cec35974ea0ba8153bad6e121fef100909491c55fb70"
+          },
+          "report": {
+            "id": "R1",
+            "version": 1,
+            "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f"
+          }
+        }
+      },
+      "eventSeq": 21,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 15
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "proposal:activation:16",
+        "frameInstanceId": "proposal:frame:5",
+        "nodeId": "C",
+        "nodeKind": "exec",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 22,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 16
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "proposal:attempt:17",
+        "createdSeq": 23,
+        "runId": "proposal",
+        "frameInstanceId": "proposal:frame:5",
+        "activationId": "proposal:activation:16",
+        "nodeId": "C",
+        "runner": {
+          "id": "builtin:router",
+          "version": 1
+        },
+        "bindings": [],
+        "bindingDigest": "b0005ba41f01f372d3fc486c12cd3ac2279c9e688ba7d12c653b57bc50e7ecb2",
+        "status": "pending_compile"
+      },
+      "eventSeq": 23,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 18
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:16",
+      "status": "active",
+      "currentAttemptId": "proposal:attempt:17",
+      "eventSeq": 24,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 18
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:17",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "builtin:router",
+          "version": 1
+        },
+        "inputs": [],
+        "payload": {
+          "config": {
+            "changed": false
+          }
+        },
+        "envelopeDigest": "1fbf74e818b72326ce9a9c48f2a3a56c4a0d80874cd06941c770fb91fd900f75"
+      },
+      "eventSeq": 25,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 19
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:17",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {},
+      "eventSeq": 26,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 19
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:16",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "C:ok",
+      "routedTarget": {
+        "kind": "graph_outcome",
+        "outcome": "again"
+      },
+      "producedArtifacts": {},
+      "eventSeq": 27,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 19
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "proposal:checkpoint:20",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "proposal",
+        "sourceEventSeq": 28,
+        "sourceBundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "frameChain": [
+          {
+            "frameInstanceId": "proposal:frame:1",
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "callSiteId": null
+          },
+          {
+            "frameInstanceId": "proposal:frame:5",
+            "graphPath": [
+              {
+                "nodeId": "search",
+                "slot": "loop_body"
+              }
+            ],
+            "graphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+            "callSiteId": "search",
+            "loopActivationId": "proposal:loop:4",
+            "iteration": 1
+          }
+        ],
+        "targetFrameId": "proposal:frame:5",
+        "completedNodeId": "C",
+        "completedActivationId": "proposal:activation:16",
+        "completedOutcome": "ok",
+        "routedEdgeId": "C:ok",
+        "nextTarget": {
+          "kind": "graph_outcome",
+          "outcome": "again"
+        },
+        "resumable": true,
+        "effectiveArtifactsSummary": {
+          "candidate": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+          },
+          "incumbent": {
+            "id": "B0",
+            "version": 1,
+            "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+          },
+          "incumbentReport": {
+            "id": "R0",
+            "version": 1,
+            "digest": "94c89e73816dd083cfe9cec35974ea0ba8153bad6e121fef100909491c55fb70"
+          },
+          "report": {
+            "id": "R1",
+            "version": 1,
+            "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f"
+          }
+        }
+      },
+      "eventSeq": 28,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 20
+    },
+    {
+      "kind": "FrameClosed",
+      "frameInstanceId": "proposal:frame:5",
+      "status": "exited",
+      "exitedOutcome": "again",
+      "eventSeq": 29,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 20
+    },
+    {
+      "kind": "LoopCandidateRecorded",
+      "loopActivationId": "proposal:loop:4",
+      "candidate": {
+        "iteration": 1,
+        "iterationFrameId": "proposal:frame:5",
+        "candidateRef": {
+          "id": "C1",
+          "version": 1,
+          "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+          "kind": "text",
+          "producerAttemptId": "proposal:attempt:7",
+          "parents": [
+            {
+              "id": "source",
+              "version": 1,
+              "digest": "source-1"
+            }
+          ]
+        },
+        "reportRef": {
+          "id": "R1",
+          "version": 1,
+          "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f",
+          "kind": "eval-report",
+          "producerAttemptId": "proposal:attempt:12",
+          "parents": [
+            {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+            },
+            "generatorEnvelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900",
+            "evaluator": {
+              "id": "fixture-runner",
+              "version": 1,
+              "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+            },
+            "evalSpecDigest": "fixed-eval",
+            "hardGatePassed": true,
+            "metrics": {
+              "score": 1.3
+            }
+          }
+        },
+        "hardGatePassed": true,
+        "eligibleForIncumbent": true,
+        "objectiveScore": 1.3,
+        "recordedSourceRunId": "proposal",
+        "recordedEventSeq": 30
+      },
+      "nextIncumbentIndex": 1,
+      "eventSeq": 30,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 20
+    },
+    {
+      "kind": "LoopIterationClosed",
+      "loopActivationId": "proposal:loop:4",
+      "iteration": 1,
+      "status": "completed",
+      "bodyOutcome": "again",
+      "endReason": "continue",
+      "eventSeq": 31,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 20
+    },
+    {
+      "kind": "LoopIterationStarted",
+      "loopActivationId": "proposal:loop:4",
+      "iteration": {
+        "iteration": 2,
+        "frameInstanceId": "proposal:frame:21",
+        "status": "running",
+        "entryCarry": {}
+      },
+      "nextCarry": {},
+      "eventSeq": 32,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 21
+    },
+    {
+      "kind": "FrameEntered",
+      "frame": {
+        "frameInstanceId": "proposal:frame:21",
+        "parentFrameId": "proposal:frame:1",
+        "parentActivationId": "proposal:activation:3",
+        "callSiteId": "search",
+        "graphPath": [
+          {
+            "nodeId": "search",
+            "slot": "loop_body"
+          }
+        ],
+        "graphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+        "status": "active",
+        "inputBindings": {
+          "incumbent": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+            "kind": "text",
+            "producerAttemptId": "proposal:attempt:7",
+            "parents": [
+              {
+                "id": "source",
+                "version": 1,
+                "digest": "source-1"
+              }
+            ]
+          },
+          "incumbentReport": {
+            "id": "R1",
+            "version": 1,
+            "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f",
+            "kind": "eval-report",
+            "producerAttemptId": "proposal:attempt:12",
+            "parents": [
+              {
+                "id": "C1",
+                "version": 1,
+                "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+              }
+            ],
+            "evalReport": {
+              "candidatePointer": {
+                "id": "C1",
+                "version": 1,
+                "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+              },
+              "generatorEnvelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900",
+              "evaluator": {
+                "id": "fixture-runner",
+                "version": 1,
+                "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+              },
+              "evalSpecDigest": "fixed-eval",
+              "hardGatePassed": true,
+              "metrics": {
+                "score": 1.3
+              }
+            }
+          }
+        },
+        "completedNodeOrder": [],
+        "currentActivationId": null,
+        "loopActivationId": "proposal:loop:4",
+        "iteration": 2
+      },
+      "eventSeq": 33,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 21
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "proposal:activation:22",
+        "frameInstanceId": "proposal:frame:21",
+        "nodeId": "G",
+        "nodeKind": "exec",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 34,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 22
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "proposal:attempt:23",
+        "createdSeq": 35,
+        "runId": "proposal",
+        "frameInstanceId": "proposal:frame:21",
+        "activationId": "proposal:activation:22",
+        "nodeId": "G",
+        "runner": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "bindings": [
+          {
+            "consumerPort": "incumbent",
+            "ref": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+              "kind": "text",
+              "producerAttemptId": "proposal:attempt:7",
+              "parents": [
+                {
+                  "id": "source",
+                  "version": 1,
+                  "digest": "source-1"
+                }
+              ]
+            }
+          }
+        ],
+        "bindingDigest": "91c010611ca7f5ce454b75941a20c40de7175b8eca6ef4780971312e0c576748",
+        "status": "pending_compile"
+      },
+      "eventSeq": 35,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 24
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:22",
+      "status": "active",
+      "currentAttemptId": "proposal:attempt:23",
+      "eventSeq": 36,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 24
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:23",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "inputs": [
+          {
+            "consumerPort": "incumbent",
+            "ref": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+              "kind": "text",
+              "producerAttemptId": "proposal:attempt:7",
+              "parents": [
+                {
+                  "id": "source",
+                  "version": 1,
+                  "digest": "source-1"
+                }
+              ]
+            }
+          }
+        ],
+        "payload": {
+          "config": {
+            "promptRef": {
+              "id": "edited",
+              "version": 2,
+              "digest": "prompt-v2",
+              "kind": "prompt"
+            },
+            "memories": [
+              {
+                "id": "new",
+                "version": 1,
+                "digest": "memory-v1",
+                "kind": "memory"
+              }
+            ]
+          }
+        },
+        "promptRef": {
+          "id": "edited",
+          "version": 2,
+          "digest": "prompt-v2",
+          "kind": "prompt"
+        },
+        "memories": [
+          {
+            "id": "new",
+            "version": 1,
+            "digest": "memory-v1",
+            "kind": "memory"
+          }
+        ],
+        "envelopeDigest": "20ca804483c7074b2153ad1822698a5ff1cb144765cdbab6d863910a14bd8d62"
+      },
+      "eventSeq": 37,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 25
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:23",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {
+        "candidate": {
+          "id": "C2",
+          "version": 1,
+          "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe",
+          "kind": "text",
+          "producerAttemptId": "proposal:attempt:23",
+          "parents": [
+            {
+              "id": "source",
+              "version": 2,
+              "digest": "source-2"
+            }
+          ]
+        }
+      },
+      "eventSeq": 38,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 25
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:22",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "G:ok",
+      "routedTarget": {
+        "kind": "node",
+        "nodeId": "E"
+      },
+      "producedArtifacts": {
+        "candidate": {
+          "id": "C2",
+          "version": 1,
+          "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe",
+          "kind": "text",
+          "producerAttemptId": "proposal:attempt:23",
+          "parents": [
+            {
+              "id": "source",
+              "version": 2,
+              "digest": "source-2"
+            }
+          ]
+        }
+      },
+      "eventSeq": 39,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 25
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "proposal:checkpoint:26",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "proposal",
+        "sourceEventSeq": 40,
+        "sourceBundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "frameChain": [
+          {
+            "frameInstanceId": "proposal:frame:1",
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "callSiteId": null
+          },
+          {
+            "frameInstanceId": "proposal:frame:21",
+            "graphPath": [
+              {
+                "nodeId": "search",
+                "slot": "loop_body"
+              }
+            ],
+            "graphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+            "callSiteId": "search",
+            "loopActivationId": "proposal:loop:4",
+            "iteration": 2
+          }
+        ],
+        "targetFrameId": "proposal:frame:21",
+        "completedNodeId": "G",
+        "completedActivationId": "proposal:activation:22",
+        "completedOutcome": "ok",
+        "routedEdgeId": "G:ok",
+        "nextTarget": {
+          "kind": "node",
+          "nodeId": "E"
+        },
+        "resumable": true,
+        "effectiveArtifactsSummary": {
+          "candidate": {
+            "id": "C2",
+            "version": 1,
+            "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+          },
+          "incumbent": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+          },
+          "incumbentReport": {
+            "id": "R1",
+            "version": 1,
+            "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f"
+          }
+        }
+      },
+      "eventSeq": 40,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 26
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "proposal:activation:27",
+        "frameInstanceId": "proposal:frame:21",
+        "nodeId": "E",
+        "nodeKind": "exec",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 41,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 27
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "proposal:attempt:28",
+        "createdSeq": 42,
+        "runId": "proposal",
+        "frameInstanceId": "proposal:frame:21",
+        "activationId": "proposal:activation:27",
+        "nodeId": "E",
+        "runner": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "bindings": [
+          {
+            "consumerPort": "candidate",
+            "ref": {
+              "id": "C2",
+              "version": 1,
+              "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe",
+              "kind": "text",
+              "producerAttemptId": "proposal:attempt:23",
+              "parents": [
+                {
+                  "id": "source",
+                  "version": 2,
+                  "digest": "source-2"
+                }
+              ]
+            }
+          }
+        ],
+        "bindingDigest": "946d3d7a0020755e62c8051bee632bc2a0d32774bc9fe0ca95e86dc1e72a22be",
+        "status": "pending_compile"
+      },
+      "eventSeq": 42,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 29
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:27",
+      "status": "active",
+      "currentAttemptId": "proposal:attempt:28",
+      "eventSeq": 43,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 29
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:28",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "inputs": [
+          {
+            "consumerPort": "candidate",
+            "ref": {
+              "id": "C2",
+              "version": 1,
+              "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe",
+              "kind": "text",
+              "producerAttemptId": "proposal:attempt:23",
+              "parents": [
+                {
+                  "id": "source",
+                  "version": 2,
+                  "digest": "source-2"
+                }
+              ]
+            }
+          }
+        ],
+        "payload": {
+          "config": {}
+        },
+        "envelopeDigest": "4560ce19999238f8b250e72b832b41f041bef14282ab5ae6fd8102d468d53a71"
+      },
+      "eventSeq": 44,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 30
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:28",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {
+        "report": {
+          "id": "R2",
+          "version": 1,
+          "digest": "85bd79b38a3e0897c5ad9341ccbc1f3849bf83273bb68ba12783fae76a287669",
+          "kind": "eval-report",
+          "producerAttemptId": "proposal:attempt:28",
+          "parents": [
+            {
+              "id": "C2",
+              "version": 1,
+              "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "C2",
+              "version": 1,
+              "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+            },
+            "generatorEnvelopeDigest": "20ca804483c7074b2153ad1822698a5ff1cb144765cdbab6d863910a14bd8d62",
+            "evaluator": {
+              "id": "fixture-runner",
+              "version": 1,
+              "envelopeDigest": "4560ce19999238f8b250e72b832b41f041bef14282ab5ae6fd8102d468d53a71"
+            },
+            "evalSpecDigest": "fixed-eval",
+            "hardGatePassed": true,
+            "metrics": {
+              "score": 1.2
+            }
+          }
+        }
+      },
+      "eventSeq": 45,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 30
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:27",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "E:ok",
+      "routedTarget": {
+        "kind": "node",
+        "nodeId": "C"
+      },
+      "producedArtifacts": {
+        "report": {
+          "id": "R2",
+          "version": 1,
+          "digest": "85bd79b38a3e0897c5ad9341ccbc1f3849bf83273bb68ba12783fae76a287669",
+          "kind": "eval-report",
+          "producerAttemptId": "proposal:attempt:28",
+          "parents": [
+            {
+              "id": "C2",
+              "version": 1,
+              "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "C2",
+              "version": 1,
+              "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+            },
+            "generatorEnvelopeDigest": "20ca804483c7074b2153ad1822698a5ff1cb144765cdbab6d863910a14bd8d62",
+            "evaluator": {
+              "id": "fixture-runner",
+              "version": 1,
+              "envelopeDigest": "4560ce19999238f8b250e72b832b41f041bef14282ab5ae6fd8102d468d53a71"
+            },
+            "evalSpecDigest": "fixed-eval",
+            "hardGatePassed": true,
+            "metrics": {
+              "score": 1.2
+            }
+          }
+        }
+      },
+      "eventSeq": 46,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 30
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "proposal:checkpoint:31",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "proposal",
+        "sourceEventSeq": 47,
+        "sourceBundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "frameChain": [
+          {
+            "frameInstanceId": "proposal:frame:1",
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "callSiteId": null
+          },
+          {
+            "frameInstanceId": "proposal:frame:21",
+            "graphPath": [
+              {
+                "nodeId": "search",
+                "slot": "loop_body"
+              }
+            ],
+            "graphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+            "callSiteId": "search",
+            "loopActivationId": "proposal:loop:4",
+            "iteration": 2
+          }
+        ],
+        "targetFrameId": "proposal:frame:21",
+        "completedNodeId": "E",
+        "completedActivationId": "proposal:activation:27",
+        "completedOutcome": "ok",
+        "routedEdgeId": "E:ok",
+        "nextTarget": {
+          "kind": "node",
+          "nodeId": "C"
+        },
+        "resumable": true,
+        "effectiveArtifactsSummary": {
+          "candidate": {
+            "id": "C2",
+            "version": 1,
+            "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+          },
+          "incumbent": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+          },
+          "incumbentReport": {
+            "id": "R1",
+            "version": 1,
+            "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f"
+          },
+          "report": {
+            "id": "R2",
+            "version": 1,
+            "digest": "85bd79b38a3e0897c5ad9341ccbc1f3849bf83273bb68ba12783fae76a287669"
+          }
+        }
+      },
+      "eventSeq": 47,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 31
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "proposal:activation:32",
+        "frameInstanceId": "proposal:frame:21",
+        "nodeId": "C",
+        "nodeKind": "exec",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 48,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 32
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "proposal:attempt:33",
+        "createdSeq": 49,
+        "runId": "proposal",
+        "frameInstanceId": "proposal:frame:21",
+        "activationId": "proposal:activation:32",
+        "nodeId": "C",
+        "runner": {
+          "id": "builtin:router",
+          "version": 1
+        },
+        "bindings": [],
+        "bindingDigest": "b0005ba41f01f372d3fc486c12cd3ac2279c9e688ba7d12c653b57bc50e7ecb2",
+        "status": "pending_compile"
+      },
+      "eventSeq": 49,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 34
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:32",
+      "status": "active",
+      "currentAttemptId": "proposal:attempt:33",
+      "eventSeq": 50,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 34
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:33",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "builtin:router",
+          "version": 1
+        },
+        "inputs": [],
+        "payload": {
+          "config": {
+            "changed": false
+          }
+        },
+        "envelopeDigest": "1fbf74e818b72326ce9a9c48f2a3a56c4a0d80874cd06941c770fb91fd900f75"
+      },
+      "eventSeq": 51,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 35
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:33",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {},
+      "eventSeq": 52,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 35
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:32",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "C:ok",
+      "routedTarget": {
+        "kind": "graph_outcome",
+        "outcome": "again"
+      },
+      "producedArtifacts": {},
+      "eventSeq": 53,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 35
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "proposal:checkpoint:36",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "proposal",
+        "sourceEventSeq": 54,
+        "sourceBundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "frameChain": [
+          {
+            "frameInstanceId": "proposal:frame:1",
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "callSiteId": null
+          },
+          {
+            "frameInstanceId": "proposal:frame:21",
+            "graphPath": [
+              {
+                "nodeId": "search",
+                "slot": "loop_body"
+              }
+            ],
+            "graphDigest": "a9f9725ab3c915e5c1e7fbb4ee372278946357f98928ee6721f5020844394c5c",
+            "callSiteId": "search",
+            "loopActivationId": "proposal:loop:4",
+            "iteration": 2
+          }
+        ],
+        "targetFrameId": "proposal:frame:21",
+        "completedNodeId": "C",
+        "completedActivationId": "proposal:activation:32",
+        "completedOutcome": "ok",
+        "routedEdgeId": "C:ok",
+        "nextTarget": {
+          "kind": "graph_outcome",
+          "outcome": "again"
+        },
+        "resumable": true,
+        "effectiveArtifactsSummary": {
+          "candidate": {
+            "id": "C2",
+            "version": 1,
+            "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+          },
+          "incumbent": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+          },
+          "incumbentReport": {
+            "id": "R1",
+            "version": 1,
+            "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f"
+          },
+          "report": {
+            "id": "R2",
+            "version": 1,
+            "digest": "85bd79b38a3e0897c5ad9341ccbc1f3849bf83273bb68ba12783fae76a287669"
+          }
+        }
+      },
+      "eventSeq": 54,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 36
+    },
+    {
+      "kind": "FrameClosed",
+      "frameInstanceId": "proposal:frame:21",
+      "status": "exited",
+      "exitedOutcome": "again",
+      "eventSeq": 55,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 36
+    },
+    {
+      "kind": "LoopCandidateRecorded",
+      "loopActivationId": "proposal:loop:4",
+      "candidate": {
+        "iteration": 2,
+        "iterationFrameId": "proposal:frame:21",
+        "candidateRef": {
+          "id": "C2",
+          "version": 1,
+          "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe",
+          "kind": "text",
+          "producerAttemptId": "proposal:attempt:23",
+          "parents": [
+            {
+              "id": "source",
+              "version": 2,
+              "digest": "source-2"
+            }
+          ]
+        },
+        "reportRef": {
+          "id": "R2",
+          "version": 1,
+          "digest": "85bd79b38a3e0897c5ad9341ccbc1f3849bf83273bb68ba12783fae76a287669",
+          "kind": "eval-report",
+          "producerAttemptId": "proposal:attempt:28",
+          "parents": [
+            {
+              "id": "C2",
+              "version": 1,
+              "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "C2",
+              "version": 1,
+              "digest": "ae439f60a25ff59f0f17e9fd52de5094683754c511626754b2e77e48a325c8fe"
+            },
+            "generatorEnvelopeDigest": "20ca804483c7074b2153ad1822698a5ff1cb144765cdbab6d863910a14bd8d62",
+            "evaluator": {
+              "id": "fixture-runner",
+              "version": 1,
+              "envelopeDigest": "4560ce19999238f8b250e72b832b41f041bef14282ab5ae6fd8102d468d53a71"
+            },
+            "evalSpecDigest": "fixed-eval",
+            "hardGatePassed": true,
+            "metrics": {
+              "score": 1.2
+            }
+          }
+        },
+        "hardGatePassed": true,
+        "eligibleForIncumbent": true,
+        "objectiveScore": 1.2,
+        "recordedSourceRunId": "proposal",
+        "recordedEventSeq": 56
+      },
+      "nextIncumbentIndex": 1,
+      "eventSeq": 56,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 36
+    },
+    {
+      "kind": "LoopIterationClosed",
+      "loopActivationId": "proposal:loop:4",
+      "iteration": 2,
+      "status": "completed",
+      "bodyOutcome": "again",
+      "endReason": "budget_exhausted",
+      "eventSeq": 57,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 36
+    },
+    {
+      "kind": "LoopClosed",
+      "loopActivationId": "proposal:loop:4",
+      "status": "completed",
+      "stopReason": "budget_exhausted",
+      "outcome": "completed_with_incumbent",
+      "eventSeq": 58,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 36
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:3",
+      "status": "completed",
+      "outcome": "completed_with_incumbent",
+      "routedEdgeId": "search:completed_with_incumbent",
+      "routedTarget": {
+        "kind": "node",
+        "nodeId": "consume"
+      },
+      "producedArtifacts": {
+        "best": {
+          "id": "C1",
+          "version": 1,
+          "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+          "kind": "text",
+          "producerAttemptId": "proposal:attempt:7",
+          "parents": [
+            {
+              "id": "source",
+              "version": 1,
+              "digest": "source-1"
+            }
+          ]
+        },
+        "bestReport": {
+          "id": "R1",
+          "version": 1,
+          "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f",
+          "kind": "eval-report",
+          "producerAttemptId": "proposal:attempt:12",
+          "parents": [
+            {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+            }
+          ],
+          "evalReport": {
+            "candidatePointer": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+            },
+            "generatorEnvelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900",
+            "evaluator": {
+              "id": "fixture-runner",
+              "version": 1,
+              "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+            },
+            "evalSpecDigest": "fixed-eval",
+            "hardGatePassed": true,
+            "metrics": {
+              "score": 1.3
+            }
+          }
+        }
+      },
+      "eventSeq": 59,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 36
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "proposal:checkpoint:37",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "proposal",
+        "sourceEventSeq": 60,
+        "sourceBundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "frameChain": [
+          {
+            "frameInstanceId": "proposal:frame:1",
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "callSiteId": null
+          }
+        ],
+        "targetFrameId": "proposal:frame:1",
+        "completedNodeId": "search",
+        "completedActivationId": "proposal:activation:3",
+        "completedOutcome": "completed_with_incumbent",
+        "routedEdgeId": "search:completed_with_incumbent",
+        "nextTarget": {
+          "kind": "node",
+          "nodeId": "consume"
+        },
+        "resumable": true,
+        "effectiveArtifactsSummary": {
+          "baseline": {
+            "id": "B0",
+            "version": 1,
+            "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+          },
+          "baselineReport": {
+            "id": "R0",
+            "version": 1,
+            "digest": "94c89e73816dd083cfe9cec35974ea0ba8153bad6e121fef100909491c55fb70"
+          },
+          "best": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+          },
+          "bestReport": {
+            "id": "R1",
+            "version": 1,
+            "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f"
+          }
+        }
+      },
+      "eventSeq": 60,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 37
+    },
+    {
+      "kind": "ActivationEntered",
+      "activation": {
+        "activationId": "proposal:activation:38",
+        "frameInstanceId": "proposal:frame:1",
+        "nodeId": "consume",
+        "nodeKind": "exec",
+        "status": "active",
+        "producedArtifacts": {}
+      },
+      "eventSeq": 61,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 38
+    },
+    {
+      "kind": "AttemptCreated",
+      "attempt": {
+        "id": "proposal:attempt:39",
+        "createdSeq": 62,
+        "runId": "proposal",
+        "frameInstanceId": "proposal:frame:1",
+        "activationId": "proposal:activation:38",
+        "nodeId": "consume",
+        "runner": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "bindings": [
+          {
+            "consumerPort": "best",
+            "ref": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+              "kind": "text",
+              "producerAttemptId": "proposal:attempt:7",
+              "parents": [
+                {
+                  "id": "source",
+                  "version": 1,
+                  "digest": "source-1"
+                }
+              ]
+            }
+          },
+          {
+            "consumerPort": "bestReport",
+            "ref": {
+              "id": "R1",
+              "version": 1,
+              "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f",
+              "kind": "eval-report",
+              "producerAttemptId": "proposal:attempt:12",
+              "parents": [
+                {
+                  "id": "C1",
+                  "version": 1,
+                  "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+                }
+              ],
+              "evalReport": {
+                "candidatePointer": {
+                  "id": "C1",
+                  "version": 1,
+                  "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+                },
+                "generatorEnvelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900",
+                "evaluator": {
+                  "id": "fixture-runner",
+                  "version": 1,
+                  "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+                },
+                "evalSpecDigest": "fixed-eval",
+                "hardGatePassed": true,
+                "metrics": {
+                  "score": 1.3
+                }
+              }
+            }
+          }
+        ],
+        "bindingDigest": "9fbf2076d277747bf39270859987df4817f9b8834b95c5997d0ada1b08f353fd",
+        "status": "pending_compile"
+      },
+      "eventSeq": 62,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 40
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:38",
+      "status": "active",
+      "currentAttemptId": "proposal:attempt:39",
+      "eventSeq": 63,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 40
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:39",
+      "nextStatus": "running",
+      "compiledContext": {
+        "plugin": {
+          "id": "fixture-runner",
+          "version": 1
+        },
+        "inputs": [
+          {
+            "consumerPort": "best",
+            "ref": {
+              "id": "C1",
+              "version": 1,
+              "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+              "kind": "text",
+              "producerAttemptId": "proposal:attempt:7",
+              "parents": [
+                {
+                  "id": "source",
+                  "version": 1,
+                  "digest": "source-1"
+                }
+              ]
+            }
+          },
+          {
+            "consumerPort": "bestReport",
+            "ref": {
+              "id": "R1",
+              "version": 1,
+              "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f",
+              "kind": "eval-report",
+              "producerAttemptId": "proposal:attempt:12",
+              "parents": [
+                {
+                  "id": "C1",
+                  "version": 1,
+                  "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+                }
+              ],
+              "evalReport": {
+                "candidatePointer": {
+                  "id": "C1",
+                  "version": 1,
+                  "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+                },
+                "generatorEnvelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900",
+                "evaluator": {
+                  "id": "fixture-runner",
+                  "version": 1,
+                  "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+                },
+                "evalSpecDigest": "fixed-eval",
+                "hardGatePassed": true,
+                "metrics": {
+                  "score": 1.3
+                }
+              }
+            }
+          }
+        ],
+        "payload": {
+          "config": {}
+        },
+        "envelopeDigest": "77e23f7c8fab03d7c74e222fd42f6c12a5a12492f49cfc6792782dc0e71ba3b9"
+      },
+      "eventSeq": 64,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 41
+    },
+    {
+      "kind": "AttemptTransitioned",
+      "attemptId": "proposal:attempt:39",
+      "nextStatus": "succeeded",
+      "outcome": "ok",
+      "outputs": {},
+      "eventSeq": 65,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 41
+    },
+    {
+      "kind": "ActivationUpdated",
+      "activationId": "proposal:activation:38",
+      "status": "completed",
+      "outcome": "ok",
+      "routedEdgeId": "consume:ok",
+      "routedTarget": {
+        "kind": "graph_outcome",
+        "outcome": "completed_with_incumbent"
+      },
+      "producedArtifacts": {},
+      "eventSeq": 66,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 41
+    },
+    {
+      "kind": "CheckpointRecorded",
+      "checkpoint": {
+        "checkpointId": "proposal:checkpoint:42",
+        "checkpointVersion": "wf.ckpt/v2",
+        "kind": "stage_completed",
+        "sourceRunId": "proposal",
+        "sourceEventSeq": 67,
+        "sourceBundleDigest": "efe6479be280b7ba6b60756878f27d3d18bbecd0df8c06551a1d62c8d2a5f74f",
+        "frameChain": [
+          {
+            "frameInstanceId": "proposal:frame:1",
+            "graphPath": [],
+            "graphDigest": "53cc9b237a9cbe7111512a88230bb8303fbaa32b3975a459003a3f5632602e67",
+            "callSiteId": null
+          }
+        ],
+        "targetFrameId": "proposal:frame:1",
+        "completedNodeId": "consume",
+        "completedActivationId": "proposal:activation:38",
+        "completedOutcome": "ok",
+        "routedEdgeId": "consume:ok",
+        "nextTarget": {
+          "kind": "graph_outcome",
+          "outcome": "completed_with_incumbent"
+        },
+        "resumable": false,
+        "effectiveArtifactsSummary": {
+          "baseline": {
+            "id": "B0",
+            "version": 1,
+            "digest": "1200bab6b2eb3b316ceef292cf00f895644c30c1a9abd98897a2eb02e1905e49"
+          },
+          "baselineReport": {
+            "id": "R0",
+            "version": 1,
+            "digest": "94c89e73816dd083cfe9cec35974ea0ba8153bad6e121fef100909491c55fb70"
+          },
+          "best": {
+            "id": "C1",
+            "version": 1,
+            "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+          },
+          "bestReport": {
+            "id": "R1",
+            "version": 1,
+            "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f"
+          }
+        }
+      },
+      "eventSeq": 67,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 42
+    },
+    {
+      "kind": "FrameClosed",
+      "frameInstanceId": "proposal:frame:1",
+      "status": "exited",
+      "exitedOutcome": "completed_with_incumbent",
+      "eventSeq": 68,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 42
+    },
+    {
+      "kind": "RunTerminated",
+      "status": "completed",
+      "completedOutcome": "completed_with_incumbent",
+      "eventSeq": 69,
+      "occurredAt": "2026-01-01T00:00:00.000Z",
+      "idSeqAfter": 42
+    }
+  ],
+  "factsDigest": "ac95daac3efd3ed097d2fe9b10264e3440ac0332acdd32406a3290d9a327668e",
+  "trajectoryDigest": "2f930f9b95c3a8edebda71d9637598601029760a02fd934c5d3515f065fc217d",
+  "outputs": {
+    "best": {
+      "id": "C1",
+      "version": 1,
+      "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634",
+      "kind": "text",
+      "producerAttemptId": "proposal:attempt:7",
+      "parents": [
+        {
+          "id": "source",
+          "version": 1,
+          "digest": "source-1"
+        }
+      ]
+    },
+    "bestReport": {
+      "id": "R1",
+      "version": 1,
+      "digest": "5521d24b8cf3e07b14fc0809677f011541551f586aa45b3c2b902d3c3f1ead0f",
+      "kind": "eval-report",
+      "producerAttemptId": "proposal:attempt:12",
+      "parents": [
+        {
+          "id": "C1",
+          "version": 1,
+          "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+        }
+      ],
+      "evalReport": {
+        "candidatePointer": {
+          "id": "C1",
+          "version": 1,
+          "digest": "2ff9633c4dc1451be7f900cce470abcb0a24b167f37374bcc6f587491224f634"
+        },
+        "generatorEnvelopeDigest": "494ac8825bf0f5dc287689df331e3fb5e43f4fe0075e5d95dacefdbbee12f900",
+        "evaluator": {
+          "id": "fixture-runner",
+          "version": 1,
+          "envelopeDigest": "b865cd7c2c76b1266f9567610ccc20d9c27c19fb10dd3168b5e745b21f79439c"
+        },
+        "evalSpecDigest": "fixed-eval",
+        "hardGatePassed": true,
+        "metrics": {
+          "score": 1.3
+        }
+      }
+    }
+  },
+  "checkpointId": "proposal:checkpoint:26",
+  "forkEventsDigest": "b20430bf611ee93aa05be5c6ee660a0ef6f67269508a7310a04fdabec4af7954",
+  "forkFactsDigest": "2f4edd6f686e9f66d493a61a724c08f68b90112faf552fe1c8a8a5b815407aea"
+}

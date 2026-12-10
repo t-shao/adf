@@ -1,9 +1,8 @@
+import type { EvalGateSpec, EvalGateVerdict } from '@adf/experiment';
 import type {
   ArtifactRef,
   Attempt,
   CompiledEnvelope,
-  EvalGateSpec,
-  EvalGateVerdict,
   GateState,
   GraphPathStep,
   InitRunInput,
