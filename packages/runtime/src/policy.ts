@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { release } from 'node:os';
+import { dirname, join } from 'node:path';
 import { computeCanonicalDigest, type ExecStepNode, type WorkflowBundle } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import type { PolicyProvider } from './compiler.js';
@@ -114,6 +117,85 @@ export interface TrustedOnlyPolicy {
 export const trustedOnlyNotice =
   'ADF trusted-only: approved deterministic workflows only; shell tools run with the Driver OS user, not Attempt OS isolation. Use a dedicated data directory and do not expose secrets or host management sockets.';
 
+export const unisolatedNotice =
+  'ADF unisolated: Agent and Candidate commands run with the Driver OS user and no OS isolation. Every credential, file and service reachable by that user is exposed to model output, and results are never isolation evidence. Use a dedicated non-root account and an exclusive data directory.';
+
+/** Digest of the consent text above; a consent file must name this exact version. */
+export function unisolatedRiskTextVersion(): string {
+  return createHash('sha256').update(unisolatedNotice).digest('hex');
+}
+
+/** Binds a consent file to this platform, kernel and machine identity. */
+export function unisolatedHostFingerprint(): string {
+  let machine = '';
+  try {
+    machine = readFileSync('/etc/machine-id', 'utf8').trim();
+  } catch {
+    machine = '';
+  }
+  return createHash('sha256')
+    .update([process.platform, release(), machine].join('\u0000'))
+    .digest('hex');
+}
+
+/** Owner-signed consent for execution without OS isolation. */
+export interface UnisolatedDeployment {
+  readonly scope: readonly ('agent' | 'candidate')[];
+  readonly operator: string;
+  readonly riskTextVersion: string;
+  readonly hostFingerprint: string;
+  readonly acceptedAt?: string;
+}
+
+const consentKeys = ['scope', 'operator', 'riskTextVersion', 'hostFingerprint', 'acceptedAt'];
+const consentScope = ['agent', 'candidate'];
+
+function readUnisolatedConsent(path: string): UnisolatedDeployment {
+  const refuse = (reason: string): never => {
+    throw new Error(`Invalid unisolated consent: ${reason}`);
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return refuse(`unreadable ${path}`);
+  }
+  if (!record(parsed) || !Object.keys(parsed).every(key => consentKeys.includes(key))) {
+    return refuse('unexpected or missing fields');
+  }
+  const scope: unknown = parsed.scope;
+  if (!Array.isArray(scope) || scope.length === 0) {
+    return refuse('scope must list the approved capabilities');
+  }
+  if (!scope.every(entry => typeof entry === 'string' && consentScope.includes(entry))) {
+    return refuse('scope must be a subset of ["agent","candidate"]');
+  }
+  if (new Set(scope).size !== scope.length) {
+    return refuse('scope must not repeat a capability');
+  }
+  const operator: unknown = parsed.operator;
+  if (typeof operator !== 'string' || operator.trim().length === 0 || operator.length > 200) {
+    return refuse('operator must be a non-empty string of at most 200 characters');
+  }
+  if (parsed.riskTextVersion !== unisolatedRiskTextVersion()) {
+    return refuse('riskTextVersion does not match the current risk text');
+  }
+  if (parsed.hostFingerprint !== unisolatedHostFingerprint()) {
+    return refuse('hostFingerprint does not match this host');
+  }
+  const acceptedAt: unknown = parsed.acceptedAt;
+  if (acceptedAt !== undefined && typeof acceptedAt !== 'string') {
+    return refuse('acceptedAt must be a string when present');
+  }
+  return {
+    scope: scope as ('agent' | 'candidate')[],
+    operator,
+    riskTextVersion: parsed.riskTextVersion,
+    hostFingerprint: parsed.hostFingerprint,
+    ...(acceptedAt === undefined ? {} : { acceptedAt }),
+  };
+}
+
 function dataPort(port: { readonly kind: string }): boolean {
   return ['text', 'json', 'file'].includes(port.kind);
 }
@@ -210,9 +292,19 @@ export interface HostPolicy {
   readonly policy: PolicyProvider;
   readonly debugCredentials: AdapterDebugCredentials;
   readonly trustedOnly?: TrustedOnlyPolicy;
+  readonly unisolated?: UnisolatedDeployment;
 }
 
 /** Exact template bindings include executable, arguments, ports and evaluator manifest digest. */
+export type Deployment = 'trusted-only' | 'unisolated';
+
+/** Deployment a loaded owner policy selects; `standard` keeps the accepted contract. */
+export function deploymentOf(policy: HostPolicy): 'standard' | Deployment {
+  if (policy.unisolated !== undefined) return 'unisolated';
+  if (policy.trustedOnly !== undefined) return 'trusted-only';
+  return 'standard';
+}
+
 export function loadHostPolicy(path: string): HostPolicy {
   let raw: unknown;
   try {
@@ -233,7 +325,8 @@ export function loadHostPolicy(path: string): HostPolicy {
     ) ||
     (raw.deployment !== undefined &&
       raw.deployment !== 'standard' &&
-      raw.deployment !== 'trusted-only') ||
+      raw.deployment !== 'trusted-only' &&
+      raw.deployment !== 'unisolated') ||
     (raw.deployment === 'trusted-only'
       ? !Array.isArray(raw.trustedBundles) || !raw.trustedBundles.every(isDigest)
       : raw.trustedBundles !== undefined) ||
@@ -247,6 +340,10 @@ export function loadHostPolicy(path: string): HostPolicy {
   const rules: readonly TrustedNode[] = raw.trustedExecution;
   const evaluators = raw.trustedEvaluators as readonly string[] | undefined;
   const debugCredentials = readCredentials(raw.debugCredentials);
+  const unisolated =
+    raw.deployment === 'unisolated'
+      ? readUnisolatedConsent(join(dirname(path), 'consent.json'))
+      : undefined;
   const policy: PolicyProvider = (facts, nodeId, blobs) => {
     const nodes = Object.values(facts.bundle.graphs)
       .map(graph => graph.nodes[nodeId])
@@ -282,6 +379,7 @@ export function loadHostPolicy(path: string): HostPolicy {
   return {
     policy,
     debugCredentials,
+    ...(unisolated === undefined ? {} : { unisolated }),
     ...(raw.deployment === 'trusted-only'
       ? {
           trustedOnly: {

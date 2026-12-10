@@ -1,4 +1,8 @@
-import { inspectIsolationCapabilities } from '../packages/runtime/dist/index.js';
+import {
+  inspectIsolationCapabilities,
+  unisolatedHostFingerprint,
+  unisolatedRiskTextVersion,
+} from '../packages/runtime/dist/index.js';
 
 const [flag, requirement] = process.argv.slice(2);
 if (flag !== undefined && (flag !== '--require' || !['agent', 'candidate', 'all'].includes(requirement))) {
@@ -6,7 +10,12 @@ if (flag !== undefined && (flag !== '--require' || !['agent', 'candidate', 'all'
 }
 
 const capabilities = inspectIsolationCapabilities();
-console.log(JSON.stringify({ platform: process.platform, ...capabilities }, null, 2));
+// Consent values are printed so an operator can write consent.json; they never enable anything.
+const unisolatedConsent = {
+  riskTextVersion: unisolatedRiskTextVersion(),
+  hostFingerprint: unisolatedHostFingerprint(),
+};
+console.log(JSON.stringify({ platform: process.platform, ...capabilities, unisolatedConsent }, null, 2));
 const required = requirement === 'all' ? ['agent', 'candidate'] : requirement ? [requirement] : [];
 const missing = required.filter(name => !capabilities[name].available);
 if (missing.length) {

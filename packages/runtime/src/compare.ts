@@ -21,6 +21,7 @@ import { type CompareParams, type CompareResult, RpcFault } from '@adf/protocol'
 import { verifyEvalManifest } from './execution/eval-manifest.js';
 import type { RunSnapshot } from './preview.js';
 import type { BlobStore } from './storage/blob-store.js';
+import { recordedDeployment } from './storage/owner-lock.js';
 
 export interface ControlledExperimentSpec {
   readonly experimentId: string;
@@ -1171,7 +1172,24 @@ export function compareRuns(
   blobs: BlobStore,
   getRun: GetRun,
   experimentDigest: (runId: string) => string | undefined,
+  deployment?: string,
 ): CompareResult {
+  // Isolation level is a hard precondition: an unisolated run is never evidence
+  // for, or against, an isolated one, even inside the same data directory.
+  if (deployment !== undefined) {
+    const recorded = recordedDeployment(blobs.dataDir);
+    const crossed =
+      recorded !== undefined &&
+      recorded !== deployment &&
+      (recorded === 'unisolated' || deployment === 'unisolated');
+    if (crossed) {
+      return {
+        comparable: false,
+        reasons: ['isolation_mismatch'],
+        controlEvidence: { isolation: { deployment, recorded: recorded ?? null } },
+      };
+    }
+  }
   const left = getRun(params.baselineRunId);
   const right = getRun(params.proposedRunId);
   let spec: ControlledExperimentSpec;

@@ -39,10 +39,22 @@ function buildCandidateRunner(name = 'candidate-runner', extraFlags = []) {
   }
 }
 
+function buildPassthrough() {
+  const result = spawnSync(
+    process.env.CXX ?? 'c++',
+    ['-O2', '-std=c++17', 'native/candidate-passthrough.cpp', '-o', 'dist/candidate-passthrough'],
+    { stdio: 'inherit' },
+  );
+  if (result.status !== 0) {
+    process.exit(result.status ?? 1);
+  }
+}
+
 if (process.platform === 'darwin' || process.platform === 'linux') {
   mkdirSync('dist', { recursive: true });
   build('file-lock');
   buildCandidateRunner();
+  buildPassthrough();
   if (process.platform === 'linux') {
     buildCandidateRunner('candidate-landlock', ['-DADF_LANDLOCK_INNER']);
   }

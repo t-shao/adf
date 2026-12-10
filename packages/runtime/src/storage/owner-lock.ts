@@ -7,11 +7,13 @@ import {
   ftruncateSync,
   mkdirSync,
   openSync,
+  readFileSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { RpcFault } from '@adf/protocol';
 
 const require = createRequire(import.meta.url);
 interface LockHelper {
@@ -69,6 +71,56 @@ export class FileLock {
       } finally {
         closeSync(fd);
       }
+    }
+  }
+}
+
+/** Recorded deployment of one data directory; isolation evidence never mixes. */
+export function recordedDeployment(dataDir: string): string | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(dataDir, 'deployment.json'), 'utf8')) as {
+      deployment?: unknown;
+    };
+    return typeof raw.deployment === 'string' ? raw.deployment : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Pin the deployment on first ownership. A data directory therefore holds either
+ * isolated or unisolated history, never both, which is what keeps comparisons and
+ * reports honest. Only the isolation boundary is enforced here: `standard` and
+ * `trusted-only` keep their existing admission checks, so a restricted owner still
+ * reaches the bundle validation that rejects its incompatible unfinished runs.
+ */
+export function pinDeployment(dataDir: string, deployment: string): void {
+  const recorded = recordedDeployment(dataDir);
+  if (recorded !== undefined) {
+    if (recorded !== deployment && (recorded === 'unisolated' || deployment === 'unisolated')) {
+      throw new RpcFault(
+        'deployment_mismatch',
+        `Data directory was recorded as ${recorded}; use a separate data directory for ${deployment}`,
+      );
+    }
+    return;
+  }
+  try {
+    writeFileSync(join(dataDir, 'deployment.json'), JSON.stringify({ deployment }), {
+      mode: 0o600,
+      flag: 'wx',
+    });
+  } catch (error) {
+    // Another owner won the race; its recorded deployment is authoritative.
+    const raced = recordedDeployment(dataDir);
+    if (raced !== deployment && (raced === 'unisolated' || deployment === 'unisolated')) {
+      throw new RpcFault(
+        'deployment_mismatch',
+        `Data directory was recorded as ${raced ?? 'unknown'}; use a separate data directory for ${deployment}`,
+      );
+    }
+    if (raced === undefined) {
+      throw error;
     }
   }
 }

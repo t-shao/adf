@@ -38,6 +38,7 @@ import { Compiler, type PolicyProvider } from './compiler.js';
 import { requireAgyDebugCredentials } from './execution/agy-toolchain.js';
 import { requireCodexDebugCredentials } from './execution/codex-toolchain.js';
 import { ExternalExecution, type ExternalOutcome, type StartIntent } from './execution/external.js';
+import { configureUnisolated } from './execution/isolation.js';
 import { requiresConfirmedSubmit } from './execution/trusted-executables.js';
 import { PluginRegistry } from './plugins/registry.js';
 import {
@@ -46,15 +47,26 @@ import {
   type DebugCredentials,
   normalizeDebugCredentials,
   type TrustedOnlyPolicy,
+  type UnisolatedDeployment,
 } from './policy.js';
 import { accepted, preview, type RunSnapshot } from './preview.js';
 import { eventsPage, inspectRun, spill, summarize } from './queries.js';
 import { append, reportIntent, validateOutputs } from './run-state.js';
 import { BlobStore } from './storage/blob-store.js';
-import { OwnerLock } from './storage/owner-lock.js';
+import { OwnerLock, pinDeployment } from './storage/owner-lock.js';
 import { prepareBlobPins } from './storage/pins.js';
 import { RuntimeAssets } from './storage/runtime-assets.js';
 import { type Receipt, SqliteStore } from './storage/sqlite-store.js';
+
+/** Deployment label recorded per data directory and reported to clients. */
+export function deploymentName(options: {
+  readonly unisolated?: unknown;
+  readonly trustedOnly?: unknown;
+}): 'unisolated' | 'trusted-only' | 'standard' {
+  if (options.unisolated !== undefined) return 'unisolated';
+  if (options.trustedOnly !== undefined) return 'trusted-only';
+  return 'standard';
+}
 
 type Params = Readonly<Record<string, unknown>>;
 type CommandReceipt = Omit<Receipt, 'response' | 'kind'>;
@@ -65,6 +77,8 @@ export interface DriverOptions {
   readonly registry?: PluginRegistry;
   readonly policy?: PolicyProvider;
   readonly trustedOnly?: TrustedOnlyPolicy;
+  /** Owner-signed execution without OS isolation; never selected automatically. */
+  readonly unisolated?: UnisolatedDeployment;
   readonly repositories?: Readonly<Record<string, string>>;
   readonly stopGraceMs?: number;
   readonly debugCredentials?: DebugCredentials;
@@ -163,6 +177,9 @@ export class DriverService implements RpcMethodHandler {
   private readonly assets: RuntimeAssets;
   private readonly policy: PolicyProvider | undefined;
   private readonly trustedOnly: TrustedOnlyPolicy | undefined;
+  private readonly unisolated: UnisolatedDeployment | undefined;
+  /** Deployment recorded for this data directory; compared before evidence is produced. */
+  readonly deployment: 'standard' | 'trusted-only' | 'unisolated';
   private readonly external: ExternalExecution;
   private readonly debugCredentials: AdapterDebugCredentials;
   private readonly jobs = new Set<Promise<void>>();
@@ -176,8 +193,13 @@ export class DriverService implements RpcMethodHandler {
     }
     this.owner = owner;
     this.trustedOnly = options.trustedOnly;
+    this.unisolated = options.unisolated;
+    this.deployment = deploymentName(options);
     this.ownsLock = options.owner === undefined;
     try {
+      // One data directory holds one deployment, so isolated and unisolated
+      // history can never be compared or reported together.
+      pinDeployment(owner.dataDir, this.deployment);
       this.blobs = new BlobStore(owner.dataDir, options.allowReadRoots);
       this.store = new SqliteStore(owner);
       try {
@@ -211,6 +233,9 @@ export class DriverService implements RpcMethodHandler {
       }
       throw error;
     }
+    // The deployment is fixed before any preview can freeze isolation facts; a
+    // validated consent record is the only way to reach the unisolated backend.
+    configureUnisolated(options.unisolated);
     this.compiler = new Compiler(
       options.registry ?? new PluginRegistry(),
       this.blobs,
@@ -342,7 +367,11 @@ export class DriverService implements RpcMethodHandler {
       irVersion: 'wf.ir/v1',
       driverVersion: '0.1.0',
       dataDir: this.blobs.dataDir,
-      ...(this.trustedOnly ? { deployment: 'trusted-only' as const } : {}),
+      ...(this.unisolated !== undefined
+        ? { deployment: 'unisolated' as const }
+        : this.trustedOnly
+          ? { deployment: 'trusted-only' as const }
+          : {}),
       maxFrameBytes: Math.min(
         Number(params.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES),
         DEFAULT_MAX_FRAME_BYTES,
@@ -429,6 +458,7 @@ export class DriverService implements RpcMethodHandler {
           this.blobs,
           id => this.getRun(id),
           id => this.store.experimentDigest(id),
+          this.deployment,
         );
       }
       case 'recheck_recovery':

@@ -15,7 +15,7 @@ import type {
   MutationResult,
   RpcResponse,
 } from '@adf/protocol';
-import { loadHostPolicy } from '@adf/runtime';
+import { deploymentOf, loadHostPolicy, unisolatedNotice } from '@adf/runtime';
 import { openBrowser, webSessionUrl } from './browser.js';
 import { formatCliSummary } from './summary.js';
 import { loadTemplate, uploadTemplateBlobs } from './template-run.js';
@@ -453,21 +453,32 @@ export async function runConnectedRpcCommand(
     irVersions: ['wf.ir/v1'],
     clientInfo: { name: 'adf-cli', version: '0.1.0', language: 'typescript' },
   });
+  const requestedPolicy =
+    options.webOptions.policyPath === undefined
+      ? undefined
+      : loadHostPolicy(options.webOptions.policyPath);
+  const requestedDeployment = requestedPolicy ? deploymentOf(requestedPolicy) : undefined;
+  // A successful initialize without an explicit deployment is the standard owner.
+  const ownerDeployment =
+    'error' in init ? undefined : ((init.result as InitializeResult).deployment ?? 'standard');
   if (
-    !('error' in init) &&
-    (init.result as InitializeResult).deployment !== 'trusted-only' &&
-    options.webOptions.policyPath &&
-    loadHostPolicy(options.webOptions.policyPath).trustedOnly
+    requestedDeployment !== undefined &&
+    requestedDeployment !== 'standard' &&
+    ownerDeployment !== undefined &&
+    ownerDeployment !== requestedDeployment
   ) {
     output.stderr(
-      'Requested trusted-only, but the existing Driver owner is standard; use a separate data directory.\n',
+      `Requested ${requestedDeployment}, but the existing Driver owner is ${ownerDeployment}; use a separate data directory.\n`,
     );
     return 1;
   }
-  if (!('error' in init) && (init.result as InitializeResult).deployment === 'trusted-only') {
+  if (ownerDeployment === 'trusted-only') {
     output.stderr(
       'ADF owner deployment: trusted-only (approved host tools; no Attempt OS isolation).\n',
     );
+  }
+  if (ownerDeployment === 'unisolated') {
+    output.stderr(`${unisolatedNotice}\n`);
   }
   let params = options.params;
   if (template && !('error' in init)) {

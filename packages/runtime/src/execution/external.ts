@@ -31,8 +31,9 @@ import {
 import { createCapabilities, workspaceFile } from './capabilities.js';
 import { isolatedCodexCommand, requireCodexDebugCredentials } from './codex-toolchain.js';
 import {
+  candidateIsolationBackend,
   candidateIsolationCapability,
-  candidateRunner,
+  candidateRunnerForDeployment,
   requireAgentIsolation,
 } from './isolation.js';
 import { decideRecovery } from './recovery.js';
@@ -183,11 +184,6 @@ export class ExternalExecution {
     }
     const build = workspaceFile(workspace.path, spec.candidateBuildRelative);
     mkdirSync(join(build, '.tmp'), { mode: 0o700, recursive: true });
-    const environment = {
-      ADF_CANDIDATE_RUNNER: candidateRunner,
-      ADF_CANDIDATE_BUILD_DIR: build,
-      ...(debug ? { ADF_CANDIDATE_STRICT_READ: '1' } : {}),
-    };
     // An unavailable sandbox is infrastructure failure, never a candidate compile failure.
     const capability = candidateIsolationCapability(build, debug);
     if (!capability.available) {
@@ -197,7 +193,15 @@ export class ExternalExecution {
     if (frozen?.candidateIsolation !== capability.backend) {
       throw new Error('Candidate isolation changed or was not frozen; recompile is required');
     }
-    return environment;
+    const unisolated = candidateIsolationBackend() === 'none';
+    return {
+      ADF_CANDIDATE_RUNNER: candidateRunnerForDeployment(),
+      ADF_CANDIDATE_BUILD_DIR: build,
+      // The passthrough entry refuses to run without this marker; the sandboxed
+      // runner does not read it, so no sandbox can be switched off by environment.
+      ...(unisolated ? { ADF_CANDIDATE_MODE: 'none' } : {}),
+      ...(debug && !unisolated ? { ADF_CANDIDATE_STRICT_READ: '1' } : {}),
+    };
   }
 
   private commandFor(

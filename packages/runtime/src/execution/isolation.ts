@@ -7,7 +7,7 @@ import { RpcFault } from '@adf/protocol';
 import { linuxAgentCapability, linuxAgentCommand } from './linux-agent-isolation.js';
 
 export type IsolationCapability<
-  Backend extends string = 'seatbelt' | 'bubblewrap' | 'bubblewrap-landlock',
+  Backend extends string = 'seatbelt' | 'bubblewrap' | 'bubblewrap-landlock' | 'none',
 > =
   | { readonly available: true; readonly backend: Backend }
   | { readonly available: false; readonly reason: string };
@@ -16,9 +16,52 @@ export const candidateRunner = fileURLToPath(
   new URL('../../dist/candidate-runner', import.meta.url),
 );
 
-type AgentBackend = 'seatbelt' | 'bubblewrap';
+/** Unisolated Candidate entry point; enforces only the kernel-independent guarantees. */
+export const candidatePassthrough = fileURLToPath(
+  new URL('../../dist/candidate-passthrough', import.meta.url),
+);
+
+export type AgentBackend = 'seatbelt' | 'bubblewrap' | 'none';
+
+/** Capabilities an owner may approve for the unisolated deployment. */
+export type UnisolatedScope = 'agent' | 'candidate';
+
+/** Owner-signed consent for execution without OS isolation. */
+export interface UnisolatedSelection {
+  readonly operator: string;
+  readonly riskTextVersion: string;
+  readonly hostFingerprint: string;
+  readonly scope: readonly UnisolatedScope[];
+}
+
+let unisolated: UnisolatedSelection | undefined;
+
+/**
+ * The only way to reach the unisolated deployment. It is never a fallback for a
+ * failed probe: the Runtime calls it with a validated consent record, and every
+ * envelope, report and HTTP response is stamped with the resulting limits.
+ */
+export function configureUnisolated(selection: UnisolatedSelection | undefined): void {
+  unisolated =
+    selection === undefined
+      ? undefined
+      : Object.freeze({ ...selection, scope: [...selection.scope] });
+}
+
+export function unisolatedSelection(): UnisolatedSelection | undefined {
+  return unisolated;
+}
+
+function unisolatedAllows(scope: UnisolatedScope): boolean {
+  return unisolated?.scope.includes(scope) ?? false;
+}
 
 export function agentIsolationCapability(): IsolationCapability<AgentBackend> {
+  if (unisolated !== undefined) {
+    return unisolatedAllows('agent')
+      ? { available: true, backend: 'none' }
+      : { available: false, reason: 'Unisolated deployment does not approve Agent execution' };
+  }
   if (process.platform === 'linux') return linuxAgentCapability();
   if (process.platform !== 'darwin') {
     return { available: false, reason: 'No verified Agent isolation backend for this platform' };
@@ -39,6 +82,11 @@ export function requireAgentIsolation(): AgentBackend {
     throw new RpcFault('debug_isolation_refused', capability.reason);
   }
   return capability.backend;
+}
+
+/** Machine-readable statement of what a backend does not provide. */
+export function agentIsolationLimits(backend: AgentBackend): readonly string[] {
+  return backend === 'none' ? ['no-os-isolation', 'no-filesystem-boundary'] : [];
 }
 
 /**
@@ -114,6 +162,10 @@ export function isolatedAgentCommand(request: AgentIsolationRequest): {
 } {
   const backend = requireAgentIsolation();
   switch (backend) {
+    case 'none':
+      // Owner-signed unisolated deployment: no wrapper, so the Agent runs with the
+      // Driver OS user and can reach every path that user can.
+      return { executable: request.executable, args: request.args };
     case 'bubblewrap':
       return linuxAgentCommand(request);
     case 'seatbelt':
@@ -131,11 +183,36 @@ export function candidateIsolationContract(): 'seatbelt' | 'bubblewrap-landlock'
   throw new Error('Unsupported Candidate isolation platform');
 }
 
+/** Backend frozen into the envelope; `none` only with an owner-signed consent. */
+export function candidateIsolationBackend(): 'seatbelt' | 'bubblewrap-landlock' | 'none' {
+  return unisolatedAllows('candidate') ? 'none' : candidateIsolationContract();
+}
+
+export function candidateIsolationLimits(): readonly string[] {
+  return unisolatedAllows('candidate') ? ['no-os-isolation'] : [];
+}
+
+/** The trusted verifier launches candidates through this entry point. */
+export function candidateRunnerForDeployment(): string {
+  return unisolatedAllows('candidate') ? candidatePassthrough : candidateRunner;
+}
+
 /** Probe the real candidate boundary before starting the trusted verifier. */
 export function candidateIsolationCapability(
   build: string,
   strictRead: boolean,
 ): IsolationCapability {
+  if (unisolatedAllows('candidate')) {
+    // No kernel boundary to probe; the passthrough entry still validates the build
+    // directory and environment before the first candidate command.
+    return { available: true, backend: 'none' };
+  }
+  if (unisolated !== undefined) {
+    return {
+      available: false,
+      reason: 'Unisolated deployment does not approve Candidate execution',
+    };
+  }
   const probe = spawnSync(candidateRunner, ['/usr/bin/true'], {
     env: {
       ADF_CANDIDATE_BUILD_DIR: build,
@@ -166,6 +243,10 @@ export function inspectIsolationCapabilities() {
     return {
       agent: agentIsolationCapability(),
       candidate: candidateIsolationCapability(build, true),
+      unisolated: {
+        selected: unisolated !== undefined,
+        scope: unisolated?.scope ?? [],
+      },
     };
   } finally {
     rmSync(build, { recursive: true, force: true });
