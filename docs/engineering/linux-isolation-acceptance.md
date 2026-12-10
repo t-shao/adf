@@ -67,6 +67,9 @@ build 内物化。内层受信退出协议和 Bubblewrap 私有 status FD 使 se
 
 - 推荐普通 Linux VM，x86_64 或 arm64，kernel ≥ 6.2，且运行时 Landlock ABI ≥ 3、
   kernel 已启用 Landlock LSM；**版本号不等于能力**。
+- 宿主不满足上述条件时，owner 可签署 `consent.json` 选择
+  [Unisolated 部署](unisolated-deployment.md)。该部署没有任何 OS 隔离边界，只由同意文件
+  约束能力范围；其运行结论不构成这里的验收等级，也不能代替 12 项系统用例。
 - 具备真正 rootless user namespace、mount、PID、IPC、UTS、network namespace；
   系统提供 root-owned、非 setuid/setgid、非组/其他可写的 /usr/bin/bwrap；
   推荐 Bubblewrap ≥ 0.8，并且支持 disable-userns、die-with-parent、sync-fd、

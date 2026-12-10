@@ -7,7 +7,19 @@ export {
   hostToolVersion,
   resolveHostTool,
 } from './execution/host-tools.js';
-export { inspectIsolationCapabilities, requireAgentIsolation } from './execution/isolation.js';
+export {
+  type AgentBackend,
+  agentIsolationLimits,
+  candidateIsolationBackend,
+  candidateIsolationLimits,
+  candidateRunnerForDeployment,
+  configureUnisolated,
+  inspectIsolationCapabilities,
+  requireAgentIsolation,
+  type UnisolatedScope,
+  type UnisolatedSelection,
+  unisolatedSelection,
+} from './execution/isolation.js';
 export { agyPlugin } from './plugins/agy.js';
 export { codexPlugin } from './plugins/codex.js';
 export { PluginRegistry } from './plugins/registry.js';
@@ -17,9 +29,15 @@ export { shellExecPlugin } from './plugins/shell-exec.js';
 export {
   type AdapterDebugCredentials,
   type DebugCredentials,
+  type Deployment,
+  deploymentOf,
   type HostPolicy,
   loadHostPolicy,
   type TrustedOnlyPolicy,
   trustedOnlyNotice,
+  type UnisolatedDeployment,
+  unisolatedHostFingerprint,
+  unisolatedNotice,
+  unisolatedRiskTextVersion,
 } from './policy.js';
 export { BlobStore } from './storage/blob-store.js';

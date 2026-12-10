@@ -30,6 +30,16 @@ Production 编译和严格 Debug 编译使用受支持的同一工具链。不�
 链接及运行断言；Benchmark A 在评价候选前先验证冻结的 baseline 可编译及运行，
 宿主工具链故障作为基础设施失败，而不是错误地给所有候选生成负评估报告。
 
+## 受限 Docker / Linux 的 unisolated 部署（显式同意）
+
+当宿主既不满足 Bubblewrap 视图（容器屏蔽 `/proc`）也没有 Landlock（内核 < 6.2），而客户在
+明确知悉风险后同意放弃 OS 隔离时，可由 owner 签署 `consent.json` 选择 `unisolated` 部署，
+以换取全部功能（Codex / AGY 真实执行、Candidate 编译与评估）。该部署没有文件系统边界、
+没有 Candidate 读写/网络边界，其结论不得作为隔离证据，也不能与隔离基线比较。
+详见 [Unisolated 部署](unisolated-deployment.md)。该部署不属于任何隔离后端：`backend: 'none'`
+不得视为 `bubblewrap` / `seatbelt` 的替代，`pnpm test` 与 `pnpm test:candidate` 在无隔离能力的宿主上
+照旧失败，`compare` 在隔离等级不一致时返回 `isolation_mismatch`，一个 dataDir 只能属于一个部署。
+
 ## 受限 Docker / Linux 的简化宿主执行策略
 
 需要在没有 Bubblewrap/Landlock 的宿主执行确定性数据工作流时，可启用
@@ -74,7 +84,7 @@ Codex Cloud 日常开发可使用 [可复用 Portable 环境配置](cloud-enviro
 
 | 命令 | 意义 |
 |---|---|
-| `pnpm isolation` | 打印真实 capability probe 与错误诊断；仅诊断，不证明安全契约 |
+| `pnpm isolation` | 打印真实 capability probe 与错误诊断，以及 unisolated 同意所需的 `riskTextVersion` / `hostFingerprint`；仅诊断，不证明安全契约 |
 | `pnpm test:portable` | 纯业务 + 不依赖真实 OS 隔离的离线集成；带 `[os-agent]`、`[os-candidate]` 的用例明确排除 |
 | `pnpm test:candidate` | 要求真实 Candidate 隔离；排除依赖 Agent 的系统集成；执行真实评估和 Linux/macOS Candidate 安全断言 |
 | `pnpm test` / `pnpm test:system` | 强制 Agent 和 Candidate 真实能力预检通过，再执行全部原始用例；不能把 unsupported 算作 pass |
@@ -122,6 +132,7 @@ Linux 真实 Agent + Candidate 双层方案、宿主前置条件、验证步骤�
 | C4 | 真实 Candidate 隔离不可用；portable 明确排除 |
 | C++ 原生文件与关闭 stdio、断开管道回归 | 通过 |
 | Stage 2A 真实 LLVM IR 离线 Benchmark | 通过；16 项数值等价校验通过 |
+| `unisolated` 部署（Agent + Candidate） | 通过：`deployment: unisolated`、`agentIsolation: none`、`candidateIsolation: none`、`isolationLimits: no-os-isolation`；`candidate-passthrough` 真实编译/运行候选，信号终止返回 64、设置失败 125；`deployment.json` 与 `isolation_mismatch` 拒绝跨等级复用与比较；`pnpm isolation --require all` 仍拒绝 |
 | macOS System / Linux System CI | 远端合格 Runner 全量通过；未在本云实例运行 |
 
 验证使用 Node 24.22.3、pnpm 11.25.0、Clang 19.1.7、系统 Python 3 和 Rust 1.100.1，

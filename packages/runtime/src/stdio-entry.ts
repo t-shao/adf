@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { RpcServer, StdioRpcTransport } from '@adf/protocol';
 import { DriverService } from './driver.js';
 import { connectOwnerSocket, listenOwnerSocket, proxyStdio } from './ipc/socket-server.js';
-import { loadHostPolicy, trustedOnlyNotice } from './policy.js';
+import { loadHostPolicy, trustedOnlyNotice, unisolatedNotice } from './policy.js';
 import { normalizeDataDir, OwnerLock } from './storage/owner-lock.js';
 
 async function main(): Promise<void> {
@@ -72,6 +72,7 @@ async function main(): Promise<void> {
     });
     try {
       if (policy?.trustedOnly) process.stderr.write(`${trustedOnlyNotice}\n`);
+      if (policy?.unisolated) process.stderr.write(`${unisolatedNotice}\n`);
       await driver.recover();
       const server = await listenOwnerSocket(owner, driver);
       try {

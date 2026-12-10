@@ -21,6 +21,7 @@ export const ERROR_CODES = {
   blob_digest_mismatch: -32031,
   path_access_denied: -32032,
   debug_isolation_refused: -32040,
+  deployment_mismatch: -32041,
 } as const;
 
 export class RpcFault extends Error {

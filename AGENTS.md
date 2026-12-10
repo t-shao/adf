@@ -31,3 +31,8 @@ pnpm test         # 完整安全门禁 + 全量 Vitest 确定性与回归测试
 - 工具链、临时目录与平台差异集中管理，禁止在可移植生产代码、测试或 Benchmark 中硬编码个人安装绝对路径。
 - 测试专用 synthetic host 只注册确定性 fixture 数据，使用明显的非 OS 证据标识，不执行 Agent / Candidate / verifier 脚本；生产配置和 RPC 不得选择该夹具。原系统安全断言仍由完整门禁执行。
 - Linux Agent 真实后端为 Bubblewrap；Candidate 为 Bubblewrap + Landlock；任何一层能力预检失败均拒绝。详细宿主条件与 12 项验收见 `docs/engineering/linux-isolation-acceptance.md`。
+- 上述隔离约定适用于 `standard` 部署与全部验收路径，其中包括不属于任何后端的 `none`。宿主确实无法提供真实隔离时，唯一允许的例外是由 owner 签署
+  `consent.json` 后选择的 `unisolated` 部署（见 `docs/engineering/unisolated-deployment.md`）：它是独立部署，不是 `standard` 的降级后端，
+  不得冒充或替代 `bubblewrap` / `seatbelt` / `bubblewrap-landlock`，不得作为任何隔离验收证据，也不得与隔离基线比较。
+  该部署必须保持可审计：能力预检如实报告 unavailable、`initialize` 与每个 Envelope 标注 `none` 与 `isolationLimits`、同意绑定风险文案与宿主指纹。
+  不得把它实现为环境变量开关、自动回退或对既有预检的放宽；`pnpm test` / `pnpm test:candidate` 在无隔离能力的宿主上必须继续失败。

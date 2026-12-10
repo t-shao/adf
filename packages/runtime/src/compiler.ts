@@ -22,7 +22,12 @@ import { AgyVersionProbe, TrustedAgyExecutables } from './execution/agy-toolchai
 import { probeCodex, TrustedCodexExecutables } from './execution/codex-toolchain.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
 import { hostPython } from './execution/host-tools.js';
-import { candidateIsolationContract, requireAgentIsolation } from './execution/isolation.js';
+import {
+  agentIsolationLimits,
+  candidateIsolationBackend,
+  candidateIsolationLimits,
+  requireAgentIsolation,
+} from './execution/isolation.js';
 import type { PluginRegistry } from './plugins/registry.js';
 import type { BlobStore } from './storage/blob-store.js';
 
@@ -36,6 +41,28 @@ export type PolicyProvider = (
   nodeId: string,
   blobs?: BlobStore,
 ) => CompilePolicy;
+
+/**
+ * Isolation facts frozen into a Debug envelope. `isolationLimits` states what the
+ * selected deployment does not provide, so no downstream report can present an
+ * unisolated run as isolation evidence.
+ */
+function agentIsolationFacts(): Readonly<Record<string, string>> {
+  const backend = requireAgentIsolation();
+  const limits = agentIsolationLimits(backend);
+  return {
+    agentIsolation: backend,
+    ...(limits.length === 0 ? {} : { isolationLimits: limits.join(',') }),
+  };
+}
+
+function candidateIsolationFacts(): Readonly<Record<string, string>> {
+  const limits = candidateIsolationLimits();
+  return {
+    candidateIsolation: candidateIsolationBackend(),
+    ...(limits.length === 0 ? {} : { isolationLimits: limits.join(',') }),
+  };
+}
 
 function freeze<T>(value: T): T {
   if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -214,9 +241,7 @@ export class Compiler {
         ? {
             frozenToolchainFacts: {
               ...policy.frozenToolchainFacts,
-              ...(facts.baseline.runMode === 'debug'
-                ? { agentIsolation: requireAgentIsolation() }
-                : {}),
+              ...(facts.baseline.runMode === 'debug' ? agentIsolationFacts() : {}),
               ...probeCodex(
                 this.trustedCodexExecutables.resolve(intent.config.executable),
                 facts.baseline.runMode === 'debug',
@@ -227,9 +252,7 @@ export class Compiler {
           ? {
               frozenToolchainFacts: {
                 ...policy.frozenToolchainFacts,
-                ...(facts.baseline.runMode === 'debug'
-                  ? { agentIsolation: requireAgentIsolation() }
-                  : {}),
+                ...(facts.baseline.runMode === 'debug' ? agentIsolationFacts() : {}),
                 ...this.agyVersionProbe.probe(
                   this.trustedAgyExecutables.resolve(intent.config.executable),
                   facts.baseline.runMode === 'debug',
@@ -250,7 +273,7 @@ export class Compiler {
           ...input,
           frozenToolchainFacts: {
             ...input.frozenToolchainFacts,
-            candidateIsolation: candidateIsolationContract(),
+            ...candidateIsolationFacts(),
             ...(manifest.toolchain.verifierExecutable === undefined
               ? { verifierExecutable: hostPython() }
               : {}),
