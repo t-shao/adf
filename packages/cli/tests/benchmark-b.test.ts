@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { EvolutionProposal } from '@adf/experiment';
+import { computeEnvelopeDiff } from '@adf/plugin-sdk';
 import type { CompareResult, InspectRunResult, PreviewResult } from '@adf/protocol';
 import type { ControlledExperimentSpec } from '@adf/runtime';
 import { requireAgentIsolation, hostPython as testPython } from '@adf/runtime';
@@ -25,13 +26,7 @@ import {
   registerOfflineAgent,
 } from '../../runtime/tests/fixtures/offline-host.js';
 import { benchmarkBWorkflow } from './fixtures/benchmark-b-workflow.js';
-import {
-  digest,
-  policyFile,
-  publicDriver,
-  studioScript,
-  webDiff,
-} from './fixtures/public-driver.js';
+import { digest, policyFile, publicDriver } from './fixtures/public-driver.js';
 
 type Driver = Awaited<ReturnType<typeof publicDriver>>;
 const verifier = [
@@ -221,29 +216,38 @@ async function runExperiment(
     await readyFork(driver, left, position),
     await readyFork(driver, right, position),
   ];
-  const changes = webDiff(studioScript(), before.preview.envelope, after.preview.envelope);
-  const promptChanges = [
-    {
-      path: 'instructions',
-      before: 'baseline\n\nInput draft: draft\n\nOutput candidate: final message',
-      after:
-        (score > 10 ? 'improved' : 'regressed') +
-        '\n\nInput draft: draft\n\nOutput candidate: final message',
-    },
-    { path: 'promptRef.digest', before: basePrompt.digest, after: proposedPrompt.digest },
-    {
-      path: 'payload.config.promptRef.digest',
-      before: basePrompt.digest,
-      after: proposedPrompt.digest,
-    },
-  ];
-  expect(changes).toEqual(expect.arrayContaining(promptChanges));
+  const { entries } = computeEnvelopeDiff(before.preview.envelope, after.preview.envelope);
+  const expectedInstructions = {
+    field: 'instructions',
+    left: 'baseline\n\nInput draft: draft\n\nOutput candidate: final message',
+    right:
+      (score > 10 ? 'improved' : 'regressed') +
+      '\n\nInput draft: draft\n\nOutput candidate: final message',
+  };
   expect(
-    changes.filter(
-      (change: { path: string }) =>
-        !change.path.startsWith('inputs.') && change.path !== 'envelopeDigest',
-    ),
-  ).toStrictEqual(promptChanges);
+    entries.filter(entry => entry.field !== 'inputs' && entry.field !== 'envelopeDigest'),
+  ).toStrictEqual([
+    expectedInstructions,
+    {
+      field: 'promptRef',
+      left: basePrompt,
+      right: proposedPrompt,
+    },
+    {
+      field: 'payload',
+      left: {
+        ...before.preview.envelope.payload,
+        config: { ...(before.preview.envelope.payload.config as object), promptRef: basePrompt },
+      },
+      right: {
+        ...before.preview.envelope.payload,
+        config: {
+          ...(before.preview.envelope.payload.config as object),
+          promptRef: proposedPrompt,
+        },
+      },
+    },
+  ]);
   expect(before.preview.envelope.inputs[0]?.ref.digest).toBe(
     after.preview.envelope.inputs[0]?.ref.digest,
   );

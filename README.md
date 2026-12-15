@@ -43,7 +43,7 @@ flowchart TB
     subgraph Entry["A2X 宿主与人机入口"]
         Host["外部宿主 (编译器 / 评测器)\nPython 薄客户端"]
         CLI["adf CLI\nYAML 模板 · 人类可读摘要"]
-        Web["本地 Web Studio (127.0.0.1)\n零构建原生 HTML/ESM"]
+        Web["本地 Web Inspector (127.0.0.1)\n零构建原生 HTML/ESM"]
     end
 
     subgraph L3["Local Runtime (@adf/runtime · @adf/protocol)"]
@@ -159,14 +159,14 @@ flowchart TB
 
 ```bash
 pnpm install
-pnpm build       # 编译所有 workspace 包（含 Web Studio 静态资源）
+pnpm build       # 编译所有 workspace 包（含 Web Inspector 静态资源）
 pnpm isolation   # 预检本机 Agent / Candidate 隔离能力（macOS Seatbelt / Linux Bubblewrap+Landlock）
 pnpm test        # 完整安全门禁 + 全量 Vitest 确定性与集成测试
 pnpm check       # Biome 格式与 lint 检查
 pnpm typecheck   # 严格 TypeScript 类型检查
 ```
 
-### 1. 用 YAML 模板 + 本地 Web Studio 跑起来
+### 1. 用 YAML 模板 + 本地 Web Inspector 跑起来
 
 日常使用不需要手写底层 `WorkflowBundle` JSON。CLI 内置了两套 YAML 模板：`compiler-opt`（目标寻优）和 `bug-triage`（带人工门禁的排障修复）：
 
@@ -177,13 +177,13 @@ node packages/cli/dist/bin.js init compiler-opt --out adf.yaml
 # 按需修改 adf.yaml 后启动运行（默认打印可读摘要，加 --json 输出原始 RPC 结果）
 node packages/cli/dist/bin.js run adf.yaml --data-dir /tmp/adf-demo
 
-# 启动本地 Web Studio（仅监听 127.0.0.1，带会话令牌，--open 自动打开浏览器）
+# 启动本地 Web Inspector（仅监听 127.0.0.1，带会话令牌，--open 自动打开浏览器）
 node packages/cli/dist/bin.js web --data-dir /tmp/adf-demo --open
 ```
 
 > 注：生成的 `compiler-opt` 默认使用 `codex` 生成器，运行外部模型或受信评测脚本时需要由本机启动参数（`--policy` / `--codex-executable`）显式授权；如果想先免配置离线体验完整链路，可以直接跑下一节的 `--run-mock` 标杆。
 
-Web Studio 是纯原生 HTML/ESM（零前端构建），可以直接表单化启动模板、观察逐轮指标和脱敏诊断、在检查点编辑未来节点的 Prompt / `memories` / 路由阈值并预览 Diff，以及一键发起双 Fork 受控对照。
+Web Inspector 使用原生 HTML/CSS/ESM。选择运行后即可查看时间线、逐轮指标、检查点、派生关系和脱敏诊断，预览已记录或待提交的信封，并比较已有实验的基线和提案。浏览器支持人工门禁、提交、重试、中断轮次、取消和重查恢复。工作流启动和派生通过 CLI 或 stdio RPC 完成。
 
 ### 2. 离线跑通编译器寻优标杆（无需 API Key）
 
@@ -220,7 +220,7 @@ adf/
 │   ├── plugin-sdk/      # 插件接口与 CompiledEnvelope Diff
 │   ├── protocol/        # adf.rpc/v1 线协议（NDJSON、CAS Spill、错误码、服务端分发）
 │   ├── runtime/         # SQLite 单写者存储、CAS/Git 快照、OS 隔离监管、内置插件（codex/agy/shell/router）
-│   └── cli/             # adf CLI、YAML 模板展开器与零构建本地 Web Studio
+│   └── cli/             # adf CLI、YAML 模板展开器与零构建本地 Web Inspector
 ├── clients/             # Python 薄客户端与 conformance 测试矩阵
 ├── fixtures/            # Stage 1 黄金夹具、摘要向量与静态校验负向用例
 ├── benchmarks/          # 编译器宿主延迟实测、标杆 A（离线/真实 Codex）与真实 AGY 验收
@@ -245,6 +245,6 @@ v1 刻意把边界收得很紧，先把单机与底座做扎实：
 - 架构概设与核心契约：[docs/architecture/agent-driver-v1.md](docs/architecture/agent-driver-v1.md)
 - Stage 1 · Pure Kernel 规格：[docs/design/stage1-kernel-spec.md](docs/design/stage1-kernel-spec.md)
 - Stage 2 · Runtime 与协议规格：[docs/design/stage2-runtime-spec.md](docs/design/stage2-runtime-spec.md)
-- Stage 3 · 多语言客户端、模板与 Web Studio 规格：[docs/design/stage3-spec.md](docs/design/stage3-spec.md)
+- Stage 3 · 多语言客户端、模板与 Web Inspector 规格：[docs/design/stage3-spec.md](docs/design/stage3-spec.md)
 - 编码与可读性规范：[docs/engineering/coding-standards.md](docs/engineering/coding-standards.md)
 - Linux 兼容性与隔离说明：[docs/engineering/linux-compatibility.md](docs/engineering/linux-compatibility.md) · [docs/engineering/unisolated-deployment.md](docs/engineering/unisolated-deployment.md)

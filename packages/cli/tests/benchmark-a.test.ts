@@ -150,7 +150,7 @@ it('[os-candidate] recovers round 3 after four fixed compiler rounds and observe
       expect(changes).toHaveLength(1);
       expect(changes[0].map((change: { index: number }) => change.index)).toStrictEqual([0, 2]);
       const render = script.slice(
-        script.indexOf('function addCandidate('),
+        script.indexOf('function sameCandidate('),
         script.indexOf('function renderLoop('),
       );
       const labels = JSON.parse(
@@ -158,8 +158,11 @@ it('[os-candidate] recovers round 3 after four fixed compiler rounds and observe
           `
         const labels = [];
         const incumbentChanges = new Map([[loop.loopActivationId, changes]]);
-        function append(_panel, _tag, label) { labels.push(label); }
-        function button(_panel, label) { labels.push(label); }
+        function append(_panel, tag, label) {
+          if (tag === 'td' && label !== undefined) labels.push(label);
+        }
+        function format(value) { return value ?? '—'; }
+        function button(_panel, label) { if (label === 'Diagnostics') labels.push(label); }
         ${render}
         for (const candidate of loop.candidates) addCandidate({}, loop, candidate);
         JSON.stringify(labels);
@@ -167,11 +170,27 @@ it('[os-candidate] recovers round 3 after four fixed compiler rounds and observe
           { loop, changes: changes[0] },
         ),
       );
-      expect(labels.filter((label: string) => label.startsWith('Iteration'))).toStrictEqual([
-        'Iteration 1 · hard gate passed · score 1.1 · Became incumbent',
-        'Iteration 2 · hard gate passed · score 0.95',
-        'Iteration 3 · hard gate passed · score 1.35 · Current incumbent',
-        'Iteration 4 · candidate hard gate failed · score —',
+      expect(labels.filter((label: unknown) => label !== 'Diagnostics')).toStrictEqual([
+        1,
+        'Passed',
+        1.1,
+        { equivalence_cases: 16, speedup: 1.1 },
+        'Became incumbent',
+        2,
+        'Passed',
+        0.95,
+        { equivalence_cases: 16, speedup: 0.95 },
+        '—',
+        3,
+        'Passed',
+        1.35,
+        { equivalence_cases: 16, speedup: 1.35 },
+        'Current incumbent',
+        4,
+        'Failed',
+        '—',
+        {},
+        '—',
       ]);
       expect(labels.filter((label: string) => label === 'Diagnostics')).toStrictEqual([
         'Diagnostics',

@@ -1,7 +1,7 @@
-# ADF（Agent Driver Framework）Stage 3 多语言互操作、双适配器与本地 Studio 详细设计规格
+# ADF（Agent Driver Framework）Stage 3 多语言互操作、双适配器与本地 Web Inspector 详细设计规格
 
 > **文档状态**：`Stage 3 Detailed Specification (v1.0 · Route B · Council-Reviewed & User-Confirmed)`  
-> **适用范围**：`clients/python/` 与 `clients/conformance/`、`@adf/runtime`（主机策略入口、`agy@1`、受控 `compare` 增强）、`@adf/cli`（YAML 模板层、人类可读 CLI、升级版零构建本地 Web Studio）与 `benchmarks/`（标杆 A & B 端到端验收）；验收全通过后正式冻结 **ADF v1 跨语言协议与插件/评测契约**。
+> **适用范围**：`clients/python/` 与 `clients/conformance/`、`@adf/runtime`（主机策略入口、`agy@1`、受控 `compare` 增强）、`@adf/cli`（YAML 模板层、人类可读 CLI、零构建本地 Web Inspector）与 `benchmarks/`（标杆 A & B 端到端验收）；验收全通过后正式冻结 **ADF v1 跨语言协议与插件/评测契约**。
 > **上游基准**：[产品蓝图](../prd/agent-driver-v1.md) · [架构概设](../architecture/agent-driver-v1.md) · [Stage 1 Pure Kernel 规格](./stage1-kernel-spec.md) · [Stage 2 运行时规格](./stage2-runtime-spec.md) · [编码与可读性规范](../engineering/coding-standards.md)
 
 
@@ -11,7 +11,7 @@
 
 Stage 3 采用 **路线 B** 分两段交付，再统一冻结 v1：
 - **Stage 3A（公开入口打通 + 三语言互通 + `agy@1` + 标杆 A/B 验收）**：让 Python / C++ / Rust 三种宿主真正通过同一 `adf.rpc/v1` 协议驱动本地 Driver，补齐 `agy@1` 适配器并使标杆 A、B 全部从正式公开入口（stdio / CLI / Web）端到端通过。
-- **Stage 3B（轻量友好用户入口）**：在不新增 Kernel 状态、不新增 SQLite 表、不新增 RPC 方法、不引入重型前端构建链的前提下，补齐 **YAML 声明式模板 CLI** 与 **零构建升级版 Web Studio**，让单人日常使用全程无需手写底层 `GraphBundle` JSON，并用真实人机交互验证协议顺手度后完成 v1 冻结。
+- **Stage 3B（轻量友好用户入口）**：在不新增 Kernel 状态、不新增 SQLite 表、不新增 RPC 方法、不引入重型前端构建链的前提下，补齐 **YAML 声明式模板 CLI** 与 **零构建 Web Inspector**，让单人日常使用全程无需手写底层 `GraphBundle` JSON，并用真实人机交互验证协议顺手度后完成 v1 冻结。
 
 ### 1.1 五条硬约束
 1. **`@adf/kernel` 零改动冻结**：严格保持零外部运行时依赖（`dependencies: {}`，严禁 `node:*`、`Date.now()`、`Math.random()`、全局 `crypto`），不改动 Stage 1 调度与 `Incumbent` 选优语义。
@@ -26,7 +26,7 @@ Stage 3 采用 **路线 B** 分两段交付，再统一冻结 v1：
 | **客户端与冻结口径** | 当前主分支持续验证 Python 客户端。Python / C++ / Rust 实跑统一互操作矩阵仍是 v1 冻结条件。 |
 | **真实 Agent CLI 验收** | 离线确定性测试（Fake CLI）全覆盖 `codex@1` 与 `agy@1`；真实 CLI 由 **Codex** 跑通标杆 A 多轮寻优，**AGY**（`正确配置的 AGY executable`）跑通至少一次真实隔离生成 + 独立硬验证闭环并留脱敏证据。 |
 | **标杆 B 检查点与提案归因** | 受控 `EvalGate` 对比同时支持 **位置①（进入 Loop 前，`prepare_baseline` 刚完成）** 与 **位置②（Loop 内第 1 轮步骤 B 完成后）**；完整 `EvolutionProposal` 存入现有 CAS 并将其摘要绑定进 `ControlledExperimentSpec`，`compare` 严格核对左右分支 `bundleDigest` 与固定 `evalSpecDigest`，支持仅凭 `dataDir` 重启后完整追溯。 |
-| **3B 模板格式与友好入口** | 面向人的模板配置**统一仅采用 YAML**（`adf.yaml`，严格 YAML 1.2 解析仅位于 `@adf/cli`）；机器接口（stdio RPC、canonical `WorkflowBundle`、`--json`、低级 `--bundle`）保持 JSON。内置 2 套模板（`compiler-opt`、`bug-triage`）+ 零构建升级版 Web Studio。 |
+| **3B 模板格式与友好入口** | 面向人的模板配置**统一仅采用 YAML**（`adf.yaml`，严格 YAML 1.2 解析仅位于 `@adf/cli`）；机器接口（stdio RPC、canonical `WorkflowBundle`、`--json`、低级 `--bundle`）保持 JSON。内置 2 套模板（`compiler-opt`、`bug-triage`）+ 零构建 Web Inspector。 |
 
 ---
 
@@ -179,20 +179,20 @@ Profile 由数据目录的实际 owner 决定，RPC/Bundle 无权切换。参见
        5. 将 `proposalId` 和 `proposalDigest` 写入 `CompareResult.controlEvidence` 的提案归因证据，确保**仅凭 `dataDir` 重启后仍可从 `compare` 完整回溯提案正文**，且彻底杜绝“左右分支贴反”或“提案内容与实际运行不符”。提案读取失败、结构非法、ID 不匹配、评测摘要不匹配、左右 Bundle 摘要不匹配分别返回 `proposal_not_found`、`proposal_invalid`、`proposal_mismatch`、`proposal_eval_spec_mismatch`、`proposal_bundle_mismatch`。
 2. **标杆 B 端到端公开入口验收路径**：
    - 运行完整三段式 Workflow：`prepare_baseline → LoopNode(A → B → C → Eval) → consume_winner`（断言 `consume_winner` 真实读到胜者原件）；
-   - **路径 B1（位置②：Loop 第 1 轮步骤 B 完成后）**：经公开 CLI/Web 入口从该静止检查点创建原版基线 Fork 与仅修改步骤 C（Prompt / 经验 / 路由阈值）的提案 Fork；调用模型前验证 `CompiledEnvelope` 字段级 Diff；分别跑通可比较的 **`accept`**（改进提案）、**`reject`**（退化提案）及控制条件不匹配（`comparable: false`）；确认步骤 B 未重跑；
+   - **路径 B1（位置②：Loop 第 1 轮步骤 B 完成后）**：经公开 CLI 或 stdio RPC 入口从该静止检查点创建原版基线 Fork 与仅修改步骤 C（Prompt / 经验 / 路由阈值）的提案 Fork；调用模型前验证 `CompiledEnvelope` 字段级 Diff；分别跑通可比较的 **`accept`**（改进提案）、**`reject`**（退化提案）及控制条件不匹配（`comparable: false`）；确认步骤 B 未重跑；
    - **路径 B2（位置①：`prepare_baseline` 刚完成、进入 Loop 前）**：从该检查点发起原版 vs 提案双 Fork 并通过 `compare` 产出有效 `EvalGate` verdict；
    - **防篡改与隔离断言**：尝试在草稿中修改已完成前缀（步骤 B 或 `prepare_baseline`），验证返回 `fork_prefix_incompatible` 并精确定位 `graphPath` 与 `nodeId`；核对父 Run 的事件头、产物、`Incumbent` 与工作区零污染，并对事件流做离线确定性重放一致性核验。
 
 ---
 
-## 3. Stage 3B · 轻量友好用户入口（YAML 模板 CLI + 升级版零构建 Web Studio）
+## 3. Stage 3B · 轻量友好用户入口（YAML 模板 CLI + 零构建 Web Inspector）
 
 ### 3.1 YAML 模板层与顺手 CLI（`@adf/cli`）
 
 1. **严格 YAML 1.2 解析边界**：
    - 仅在 `packages/cli` 引入轻量、零传递依赖的标准 YAML 1.2 解析库（如 `yaml`），禁用重复 key 与自定义 tag；
-   - 人类面向的模板配置文件**统一为 YAML**（默认文件名 `adf.yaml`）；内部通过共享纯函数 `expandTemplateConfig(yamlText)` 确定性展开为标准 `WorkflowBundle` 与 `RunParams`（CLI 与 Web 共用同一展开与校验器）。
-   - 机器接口保留 JSON；CLI Run 默认 debug，仅主机显式传入 `--run-mode production` 才允许 production。模板与 Web RPC 均不能提升至 production。
+   - 人类面向的模板配置文件**统一为 YAML**（默认文件名 `adf.yaml`）；内部通过共享纯函数 `expandTemplateConfig(yamlText)` 确定性展开为标准 `WorkflowBundle` 与 `RunParams`。
+   - 机器接口保留 JSON；CLI Run 默认 debug，仅主机显式传入 `--run-mode production` 才允许 production。模板固定使用 debug。
 2. **两套精选内置模板**：
    - **`compiler-opt`**（目标导向寻优模板）：复用 `prepare_baseline → Loop(agent/generator → evaluator) → consume_winner` 骨架，用户只需在 YAML 中填写仓库/基线输入、优化 Prompt、经验条目（`memories`）、最大轮数、评测命令与指标目标方向。
    - **`bug-triage`**（个人研发 / 问题排查模板）：`reproduce → diagnose → Human Gate（人工查看冻结诊断后选择放行或打回）→ fix & verify` 循环，覆盖日常个人研发流。
@@ -200,22 +200,24 @@ Profile 由数据目录的实际 owner 决定，RPC/Bundle 无权切换。参见
    - `adf init <compiler-opt|bug-triage> [--out adf.yaml]`：生成带清晰中文/英文注释、可直接编辑的 YAML 模板文件；
    - `adf run <adf.yaml>`：自动识别模板 YAML（校验、物化必要输入至 CAS、展开 `WorkflowBundle` 并调用标准 `run` RPC）；
    - **人类可读默认输出**：`run` / `inspect` / `compare` / `fork` 默认以简洁清晰的终端摘要呈现（Run ID、状态、等待原因、下一步可执行命令、轮次指标表与 `Incumbent` / `EvalGate` 结论），加上 `--json` 仍输出完整原始 JSON；
-   - `adf web [--open]`：启动本地 Web Studio 并打印带会话令牌的本地访问入口，支持 `--open` 自动唤起系统默认浏览器。
+   - `adf web [--open]`：启动本地 Web Inspector 并打印带会话令牌的本地访问入口，支持 `--open` 自动唤起系统默认浏览器。
 
 ---
 
-### 3.2 升级版零构建 Web Studio（`packages/cli/src/web/`）
+### 3.2 零构建 Web Inspector（`packages/cli/src/web/`）
 
-继续坚持 **零前端构建工具链（原生 HTML/CSS/ESM）** 与 **既有安全边界**（仅监听 `127.0.0.1`、强制 `Host`、精确 `Origin`、`X-ADF-Session-Token`、严格 CSP 与敏感信息脱敏），不新增 RPC 方法、不新增 SQLite 表：
+Inspector 使用原生 HTML/CSS/ESM，监听 `127.0.0.1`。API 校验唯一且合法的 `Host` 和 `X-ADF-Session-Token`，令牌以常量时间比较。请求带有 `Origin` 时必须与请求的 Host 精确同源，控制请求必须带有 `Origin`。静态资源与 API 响应使用严格 CSP。
 
-| 模块 | Stage 3B 升级能力 | 底层实现（零新增 RPC） |
-|---|---|---|
-| **01 · 模板启动向导** | 首屏选择 `compiler-opt` 或 `bug-triage`，可视化填写输入、预算、Prompt/经验/评测参数（支持导入/导出 YAML），点击直接启动 Run。 | Web 服务端调用与 CLI 共用的 `expandTemplateConfig`，再调用现有 `DriverService.run`。 |
-| **02 · 运行列表与实时观测** | 左侧/顶部清晰列表（状态、模式、轮次、`Incumbent` 摘要与筛选）；主视图结构化展示轮次指标趋势/对比表、每次换优标记与限长脱敏诊断正文预览（保留鉴权原文下载）。 | 复用现有 `inspect({})`、`events` 轮询并补齐 `hasMore` 连续追页、无事件变化时对运行中或未终止的执行每约 5 秒重新 inspect（包括 needs_recovery）；诊断预览复用 `blob.get` 后按安全上限脱敏截断。 |
-| **03 · 无手写 JSON 的检查点编辑与 Diff** | 选中静止检查点后，表单化展示可编辑的**未来节点** Prompt、注入经验（`memories[]`）与路由阈值（明确区分“未来路由阈值”与“已冻结的评测门槛”）；实时生成 `draftBundle` 与可导出 `EvolutionProposal`，先展示字段级 `CompiledEnvelope` Diff（未就绪输入诚实标注 `pending_bindings`）。 | **关键安全设计**：Web 服务端先通过 `events(afterEventSeq=0, limit=1)` 读取**脱敏前**的 `RunInitialized.bundle` 原件（处理 CAS spill），仅把脱敏/受控可编辑字段发给浏览器；收到表单编辑意图后在服务端对原件打补丁、调用 `@adf/kernel` 既有摘要函数自内向外重算子图与 `bundleDigest`，再调用 `preview` / `fork`，绝不拿浏览器脱敏文本回算摘要。 |
-| **04 · 一键受控对照与结论卡片** | 在检查点一键冻结实验契约（含 CAS 中的完整 `EvolutionProposal`）、使用确定性 Run ID 分别创建基线 Fork 与提案 Fork（先检查是否存在，通过单 Run 的 inspect 可选字段 experimentSpecDigest 复用已冻结且匹配检查点与提案的实验契约，未创建侧使用新的幂等键以支持主机重新授权；生成器权限仅根据检查点事件前缀或检查点预览确定）；非评测工作流也支持单独 debug Fork，对照结果以清晰卡片展示 `accept / reject / 不可比较原因`、双侧胜者指标与提案变更摘要。 | 复用现有 `fork` + `compare` 与既有 Gate / `abort_iteration` / `cancel` 控件。 |
+| 功能 | 底层接口 |
+|---|---|
+| 运行列表与详情 | `inspect` 提供状态、模式、等待原因、轮次、Incumbent、检查点和派生关系。时间线通过 `events` 的 `hasMore` 追页，运行中或仍有未终止执行时定期重新读取状态，覆盖事件头未变化的恢复状态。 |
+| 信封与已有实验 | `preview` 查看已记录或待提交的信封及 Diff，`compare` 展示现有基线与提案的 verdict、得分和不可比较原因。 |
+| 操作控制 | `decide_gate`、`submit`、`retry_step`、`abort_iteration`、`cancel`、`recheck_recovery`。 |
+| Blob | `GET /api/blobs/:digest/preview` 提供脱敏的 UTF-8 文本预览，显示上限为 16 KiB 和 200 行。`GET /api/blobs/:digest` 提供带鉴权的原文附件。 |
 
-Web 启动时一次性读取主机策略 JSON，验证后将同一份临时文件（0600）交给 Driver，初始化后删除。若附着外部已有 Owner，响应头 `X-ADF-Policy-Synced: false` 明确表示无法确认外部凭据与本地脱敏策略一致；通用凭据格式仍会脱敏。Driver 的 debugCredentials 仅经隔离执行环境传入适配器，不写入信封；适配器输出可能含凭据，鉴权原文下载仍保留。YAML 导入导出在结构化对象上脱敏，只有真实路径位于主机 allowReadRoots 内的输入/评测资产路径可以保留；Driver 在实际导入时再次独立鉴权。模板 YAML 导入与导出使用相同的大小限制：UTF-8 YAML 不超过 2 MiB（2 × 1024 × 1024 字节），序列化后的 JSON 导入请求体（`{"yaml": ...}`）不超过 4 MiB（4 × 1024 × 1024 字节）；浏览器文件选择器与服务端 API 均执行该限制，超过任一限制即拒绝。
+`POST /api/rpc` 仅允许上述十个方法，请求体上限为 4 MiB。写入 Blob、创建运行和派生运行使用 CLI 或 stdio RPC。
+
+Web 启动时读取一次主机策略，将策略及同目录下存在的 `consent.json` 保存到临时目录，文件权限均为 `0600`。Driver 使用这份快照初始化，随后临时目录被清理。附着已有 Owner 时，响应头 `X-ADF-Policy-Synced: false` 表示当前 Web 进程无法确认凭据脱敏规则与 Owner 同步。JSON 和预览文本递归脱敏凭据与宿主路径，鉴权附件提供原始字节。
 
 ---
 
@@ -234,11 +236,11 @@ Web 启动时一次性读取主机策略 JSON，验证后将同一份临时文�
 
 | 切片 | 内容 | 核心验收标准 |
 |---|---|---|
-| **3A-1 · 公开入口策略 + `agy@1`** | 打通 `stdio-entry` / CLI / Web 宿主策略与按 adapter 隔离的凭据；实现 `agy@1` 插件、macOS Debug 隔离与尝试私有长输出采集；补齐 Fake AGY 集成测试 + 真实 AGY 闭环脚本。 | 公开 `adf web` / `stdio` 可运行受信外部节点 Fork；Fake AGY 全绿；真实 `正确配置的 AGY executable` 闭环产出脱敏证据并通过 16 项硬验证。 |
+| **3A-1 · 公开入口策略 + `agy@1`** | 打通 `stdio-entry` / CLI / Web 宿主策略与按 adapter 隔离的凭据；实现 `agy@1` 插件、macOS Debug 隔离与尝试私有长输出采集；补齐 Fake AGY 集成测试 + 真实 AGY 闭环脚本。 | 通过 stdio 创建受信外部节点 Fork，并通过 `adf web` 执行操作和查看结果；Fake AGY 全绿；真实 `正确配置的 AGY executable` 闭环产出脱敏证据并通过 16 项硬验证。 |
 | **3A-2 · 薄客户端互通** | 当前主分支交付 Python 客户端与共享互操作矩阵套件（`C1`–`C4`）；C++17 / Rust 客户端交付暂缓。 | Python、C++、Rust 全部对真实 `adf serve-stdio` 跑通 `C1`–`C4`（含 spill、幂等重试、控制流）。 |
 | **3A-3 · 标杆 A & B 完整公开入口验收** | 补齐 `compare.ts` 位置①检查点支持与 CAS `EvolutionProposal` 严格归因校验；交付标杆 A（固定夹具跨重启 + 真实 Codex 多轮）与标杆 B（位置①+②双检查点 `accept/reject` + 前缀篡改 + 零污染）端到端验收。 | 标杆 A & B 全部从公开入口跑通；删除构建目录并重启 Driver 后取回 C3 重验通过；提案可重启追溯。 |
 | **3B-1 · YAML 模板层与顺手 CLI** | 在 `@adf/cli` 引入严格 YAML 1.2 模板展开器、`compiler-opt` / `bug-triage` 两套内置模板、`adf init`、人类可读输出与 `adf web --open`。 | 从零执行 `adf init` → 编辑 YAML → `adf run` → `adf inspect` 全程无需手写底层 JSON；`@adf/kernel` 仍保持零外部依赖。 |
-| **3B-2 · 升级版零构建 Web Studio & v1 冻结** | 升级 Web Studio（模板启动向导、服务端原件表单编辑、一键双 Fork 对照与 verdict 卡片、`hasMore` 追页与诊断预览）；用 Web Studio 端到端重验标杆 A/B；冻结 v1 契约文档并做全量独立 `codex_verify`。 | 用户在 Web Studio 完成一次“启动 → 观察 → 检查点改 Prompt/经验 → 预览 Diff → 受控对照看结论”全程零粘贴 JSON；全量门禁与独立 `codex_verify` 通过。 |
+| **3B-2 · 零构建 Web Inspector 与 v1 冻结** | 验证 Inspector 的观测、操作控制、事件追页和脱敏；通过 CLI 或 stdio 验证标杆 A/B。 | CLI 启动运行，Inspector 查看时间线、信封 Diff 和已有实验 verdict；全量门禁与独立 `codex_verify` 通过。 |
 
 ### 5.1 Stage 3B-1 YAML 配置与 CLI 实施约定
 
@@ -246,7 +248,7 @@ Web 启动时一次性读取主机策略 JSON，验证后将同一份临时文�
   `expandTemplateConfig`。配置使用 `template` 选择骨架，`input: {text: ...}`
   或 `input: {path: ...}` 声明入口产物，`budget.maxIterations` 为正整数。
   `expandTemplateConfig` 接受 YAML 文本或 JSON 形状的配置对象；本地文件必须经调用者显式提供的
-  `readFile` 解析器取得字节（CLI 相对于 YAML 文件目录解析；未来 Web 不得直接读取浏览器指定的宿主路径）。
+  `readFile` 解析器取得字节（CLI 相对于 YAML 文件目录解析）。
   返回 canonical `bundle`、`entryArtifacts`、`parameters`、`runMode`、
   `templateId`、`editableNodes` 和待上传的 `blobs`（带内容摘要及字节），以及每个显式路径声明对应的 `localFiles`。
 - `compiler-opt` 的 `generator` 支持 `codex`、`agy` 或 `shell-exec`。
@@ -275,8 +277,7 @@ Web 启动时一次性读取主机策略 JSON，验证后将同一份临时文�
 
 Codex 与 AGY Debug 编译信封的对应 adapter `toolPermissions.isolation` 字段记录实际
 Agent 后端标识（当前 `seatbelt`）；权限摘要包含该标识。启动时重新预检并核对已确认
-的标识，缺失或发生漂移时拒绝启动，需要重新预览确认。Studio 优先采用 owner 编译
-信封或历史证据，未获得证据的附着会话不能猜测 Debug Agent 的隔离能力。Production
+的标识，缺失或发生漂移时拒绝启动，需要重新预览确认。Inspector 从已编译信封读取隔离证据。Production
 Codex 既有权限结构不变；AGY 的 Production 权限仍为 `attempt-workspace`，不得将其理解为
 真实 Debug OS 隔离。
 

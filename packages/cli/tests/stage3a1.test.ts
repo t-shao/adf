@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,12 +12,9 @@ import { hostPython as testPython } from '@adf/runtime';
 import { expect, it } from 'vitest';
 import { canonicalJson, computeCanonicalDigest } from '../../kernel/src/index.js';
 import { preLoopWorkflow } from '../../runtime/tests/fixtures/compare-workflow.js';
-import {
-  FIXTURE_ISOLATION,
-  registerNumericVerifier,
-} from '../../runtime/tests/fixtures/offline-host.js';
+import { registerNumericVerifier } from '../../runtime/tests/fixtures/offline-host.js';
 import { parseCli, RpcClient } from '../src/index.js';
-import { serveStudioHttp } from '../src/web/server.js';
+import { serveInspectorHttp } from '../src/web/server.js';
 import { connectFixtureRpc, openFixtureOwner } from './fixtures/offline-rpc.js';
 
 const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
@@ -25,7 +22,7 @@ type Call = (method: string, params: Record<string, unknown>) => Promise<RpcResp
 interface LaunchConnection {
   call: Call;
   close(): Promise<void>;
-  seedProduction?: (params: Record<string, unknown>) => Promise<void>;
+  author: Call;
 }
 
 function digest(content: string): string {
@@ -53,12 +50,11 @@ async function launchFixture(
     await owner.waitForIdle();
     owner.close();
   };
-  if (mode === 'serve-stdio')
-    return { call: connection.client.call.bind(connection.client), close };
-  const web = await serveStudioHttp(options, connection.client, {
+  const author = connection.client.call.bind(connection.client);
+  if (mode === 'serve-stdio') return { call: author, author, close };
+  const web = await serveInspectorHttp(options, connection.client, {
     policySynced: true,
     policySecrets: [],
-    agentIsolationEvidence: () => FIXTURE_ISOLATION,
     close,
   });
   const origin = `http://127.0.0.1:${web.port}`;
@@ -76,18 +72,7 @@ async function launchFixture(
     expect(response.status).toBe(200);
     return (await response.json()) as RpcResponse;
   };
-  // The Web endpoint remains debug-only. Seed production through a separate
-  // genuine RPC session on the fixture owner, rather than through HTTP.
-  const seedProduction = async (params: Record<string, unknown>) => {
-    const seed = connectFixtureRpc(owner);
-    try {
-      await initialize(seed.client);
-      expect(await seed.client.call('run', params)).toHaveProperty('result');
-    } finally {
-      await seed.close();
-    }
-  };
-  return { call, close: web.close, seedProduction };
+  return { call, author, close: web.close };
 }
 
 async function launch(mode: 'serve-stdio' | 'web', args: string[]): Promise<LaunchConnection> {
@@ -108,7 +93,8 @@ async function launch(mode: 'serve-stdio' | 'web', args: string[]): Promise<Laun
       irVersions: ['wf.ir/v1'],
       clientInfo: { name: 'stage3a1', version: '1', language: 'typescript' },
     });
-    return { call: client.call.bind(client), close };
+    const call = client.call.bind(client);
+    return { call, author: call, close };
   }
   const lines = createInterface({ input: child.stderr });
   let origin: string | undefined;
@@ -123,7 +109,7 @@ async function launch(mode: 'serve-stdio' | 'web', args: string[]): Promise<Laun
   }
   if (!origin || !token) {
     await exited;
-    throw new Error('Web Studio did not start');
+    throw new Error('Web Inspector did not start');
   }
   const call: Call = async (method, params) => {
     const response = await fetch(`${origin}/api/rpc`, {
@@ -138,7 +124,18 @@ async function launch(mode: 'serve-stdio' | 'web', args: string[]): Promise<Laun
     expect(response.status).toBe(200);
     return (await response.json()) as RpcResponse;
   };
-  return { call, close };
+  const stdio = await launch('serve-stdio', args);
+  return {
+    call,
+    author: stdio.call,
+    close: async () => {
+      try {
+        await stdio.close();
+      } finally {
+        await close();
+      }
+    },
+  };
 }
 
 async function result<Result>(call: Call, method: string, params: Record<string, unknown>) {
@@ -265,11 +262,11 @@ async function verifyOwnerPolicy(
     args.push('--policy', policyPath, '--agy-executable', '/fixture/agy');
   }
   const connection = await (useFixture ? launchFixture(mode, args) : launch(mode, args));
-  const { call, close } = connection;
+  const { call, author, close } = connection;
   try {
-    await put(call, verifier);
-    await put(call, '[]');
-    await put(call, manifest);
+    await put(author, verifier);
+    await put(author, '[]');
+    await put(author, manifest);
     const source = {
       runId: 'source',
       runMode: 'production',
@@ -278,23 +275,7 @@ async function verifyOwnerPolicy(
       entryArtifacts: {},
       idempotencyKey: 'source',
     };
-    if (mode === 'web' && connection.seedProduction) {
-      await connection.seedProduction(source);
-    } else if (mode === 'web') {
-      // Seed production explicitly from the host CLI, never through Web RPC.
-      execFileSync(process.execPath, [
-        bin,
-        'run',
-        ...args,
-        '--run-mode',
-        'production',
-        '--params',
-        JSON.stringify(source),
-        '--json',
-      ]);
-    } else {
-      await result(call, 'run', source);
-    }
+    await result(author, 'run', source);
     const state = await result<InspectRunResult>(call, 'inspect', { runId: 'source' });
     const checkpoint = Object.values(state.checkpoints).find(
       item => item.completedNodeId === 'prepare_baseline',
@@ -318,9 +299,9 @@ async function verifyOwnerPolicy(
         minImprovement: 2,
       },
     };
-    const experimentSpecDigest = await put(call, canonicalJson(spec));
+    const experimentSpecDigest = await put(author, canonicalJson(spec));
     const fork = (runId: string, draftBundle: typeof baseline, extra = {}) =>
-      call('fork', {
+      author('fork', {
         newRunId: runId,
         draftBundle,
         sourceRunId: 'source',

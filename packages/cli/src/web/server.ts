@@ -17,22 +17,14 @@ import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { InitializeResult, RpcResponse } from '@adf/protocol';
-import { deploymentOf, loadHostPolicy, requireAgentIsolation } from '@adf/runtime';
+import { deploymentOf, loadHostPolicy } from '@adf/runtime';
 import { webSessionUrl } from '../browser.js';
 import { driverEntry, RpcClient } from '../index.js';
-import {
-  allowedAssetPath,
-  exportYaml,
-  importTemplate,
-  launch,
-  MAX_STUDIO_REQUEST_BYTES,
-  templates,
-} from './launch.js';
-import { editable, proposalCompare, proposalFork, proposalPreview, StudioFault } from './studio.js';
 
 const page = readFileSync(new URL('./static/index.html', import.meta.url));
 const script = readFileSync(new URL('./static/app.js', import.meta.url));
 const stylesheet = readFileSync(new URL('./static/style.css', import.meta.url));
+const MAX_RPC_REQUEST_BYTES = 4 * 1024 * 1024;
 const MAX_BLOB_PREVIEW_BYTES = 16 * 1024;
 
 export interface WebOptions {
@@ -47,9 +39,6 @@ export interface WebOptions {
 
 const readMethods = new Set(['inspect', 'events', 'preview', 'compare']);
 const mutationMethods = new Set([
-  'blob.put',
-  'run',
-  'fork',
   'submit',
   'retry_step',
   'decide_gate',
@@ -137,11 +126,10 @@ function redactString(
   value: string,
   roots: readonly HostRoot[],
   secrets: readonly string[] = [],
-  hidePaths = true,
 ): string {
   let redacted = value;
   for (const secret of secrets) redacted = redacted.replaceAll(secret, '[redacted credential]');
-  for (const { path, label } of hidePaths ? roots : []) {
+  for (const { path, label } of roots) {
     const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     redacted = redacted.replace(
       new RegExp(`(^|[^\\w/])${escaped}(?=/|["'<>:\\r\\n]|$)`, 'g'),
@@ -152,7 +140,6 @@ function redactString(
   // standalone token pattern, which otherwise consumes only the key prefix.
   redacted = redacted.replace(credentialAssignment, '$1=[redacted]');
   redacted = redacted.replace(standaloneCredential, '[redacted credential]');
-  if (!hidePaths) return redacted;
   return redacted.replace(
     /(?<![\w/\]])\/(?:Users|home|Volumes|private|var|tmp)\/[^"'<>\r\n]+/g,
     path => `[host path:${createHash('sha256').update(path).digest('hex').slice(0, 16)}]`,
@@ -163,13 +150,12 @@ export function redact(
   value: unknown,
   roots: readonly HostRoot[],
   secrets: readonly string[] = [],
-  hidePaths = true,
 ): unknown {
   if (typeof value === 'string') {
-    return redactString(value, roots, secrets, hidePaths);
+    return redactString(value, roots, secrets);
   }
   if (Array.isArray(value)) {
-    return value.map(child => redact(child, roots, secrets, hidePaths));
+    return value.map(child => redact(child, roots, secrets));
   }
   if (value && typeof value === 'object') {
     return Object.fromEntries(
@@ -180,50 +166,10 @@ export function redact(
               key,
             ) && !credentialKey.test(key),
         )
-        .map(([key, child]) => [
-          redactString(key, roots, secrets, hidePaths),
-          redact(child, roots, secrets, hidePaths),
-        ]),
+        .map(([key, child]) => [redactString(key, roots, secrets), redact(child, roots, secrets)]),
     );
   }
   return value;
-}
-
-function sanitizeTemplate(
-  value: unknown,
-  options: WebOptions,
-  roots: readonly HostRoot[],
-  secrets: readonly string[],
-): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    return redact(value, roots, secrets);
-  const config = value as Record<string, unknown>;
-  if (config.template !== 'compiler-opt' && config.template !== 'bug-triage')
-    return redact(value, roots, secrets);
-  // Template fields are editable compiler inputs, not a diagnostic display.
-  // Only asset paths require local-file authorization; preserve executable
-  // and command paths while continuing to remove credentials and secrets.
-  const sanitized = redact(config, roots, secrets, false) as Record<string, unknown>;
-  const preserve = (raw: unknown, target: unknown) => {
-    if (!raw || typeof raw !== 'object' || !target || typeof target !== 'object') return;
-    const path = (raw as Record<string, unknown>).path;
-    if (typeof path !== 'string') return;
-    try {
-      allowedAssetPath(path, options);
-      (target as Record<string, unknown>).path = redactString(path, [], secrets, false);
-    } catch {
-      // Unauthorized paths stay redacted even when echoing browser-supplied YAML.
-      (target as Record<string, unknown>).path = '[unauthorized local path]';
-    }
-  };
-  preserve(config.input, sanitized.input);
-  if (config.template === 'compiler-opt' && config.evalSpec && sanitized.evalSpec) {
-    const evaluation = config.evalSpec as Record<string, unknown>;
-    const clean = sanitized.evalSpec as Record<string, unknown>;
-    for (const key of ['verifier', 'testSet', 'referenceOutput'])
-      preserve(evaluation[key], clean[key]);
-  }
-  return sanitized;
 }
 
 async function requestBody(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -232,7 +178,7 @@ async function requestBody(request: IncomingMessage): Promise<Record<string, unk
   for await (const part of request) {
     const chunk = Buffer.from(part);
     length += chunk.length;
-    if (length > MAX_STUDIO_REQUEST_BYTES) {
+    if (length > MAX_RPC_REQUEST_BYTES) {
       throw new Error('Request too large');
     }
     chunks.push(chunk);
@@ -282,10 +228,7 @@ function decodePreviewText(chunk: Buffer, tail: Buffer): string | undefined {
 
 class WebDriver {
   private tail: Promise<unknown> = Promise.resolve();
-  constructor(
-    private readonly client: RpcClient,
-    readonly agentIsolationEvidence: () => string,
-  ) {}
+  constructor(private readonly client: RpcClient) {}
 
   serialized<Result>(operation: () => Promise<Result>): Promise<Result> {
     const task = this.tail.then(operation);
@@ -301,11 +244,9 @@ class WebDriver {
     return { ...response, result: await this.client.resolveResult(response.result) };
   }
 
-  async blobPreview(
-    digest: string,
-  ): Promise<{ text: string; truncated: boolean; binary: boolean }> {
+  async blobPreview(digest: string) {
     const response = await this.client.call('blob.get', { digest });
-    if ('error' in response) throw new StudioFault(response.error);
+    if ('error' in response) return { error: response.error };
     const result = response.result as { stagedPath: string; byteLength: number };
     try {
       const fd = openSync(result.stagedPath, 'r');
@@ -340,14 +281,13 @@ class WebDriver {
     }
   }
 
-  async blob(digest: string, maxBytes = Number.MAX_SAFE_INTEGER): Promise<Buffer> {
+  async blob(digest: string): Promise<Buffer> {
     const response = await this.client.call('blob.get', { digest });
     if ('error' in response) {
       throw new Error(response.error.message);
     }
     const result = response.result as { stagedPath: string; byteLength: number };
     try {
-      if (result.byteLength > maxBytes) throw new Error('Blob exceeds preview size limit');
       const bytes = readFileSync(result.stagedPath);
       if (
         bytes.length !== result.byteLength ||
@@ -366,7 +306,6 @@ async function rpc(
   request: IncomingMessage,
   response: ServerResponse,
   driver: WebDriver,
-  hosts: string[],
   roots: readonly HostRoot[],
   secrets: readonly string[],
 ) {
@@ -387,30 +326,10 @@ async function rpc(
     send(response, 400, 'Invalid request');
     return;
   }
-  if (
-    mutationMethods.has(method) &&
-    (!hosts.some(host => request.headers.origin === `http://${host}`) ||
-      request.headersDistinct.origin?.length !== 1)
-  ) {
+  if (mutationMethods.has(method) && !exactOrigin(request)) {
     send(response, 403, 'Forbidden');
     return;
   }
-  if (
-    method === 'blob.put' &&
-    (Object.hasOwn(params, 'sourcePath') || typeof params.contentBase64 !== 'string')
-  ) {
-    send(response, 403, 'Forbidden');
-    return;
-  }
-  if (
-    ['run', 'fork'].includes(method) &&
-    params.runMode !== undefined &&
-    params.runMode !== 'debug'
-  ) {
-    send(response, 403, 'Forbidden');
-    return;
-  }
-  if (method === 'run') params.runMode = 'debug';
   const result = await driver.serialized(() => driver.call(method, params));
   send(
     response,
@@ -425,64 +344,30 @@ interface RouteContext {
   hosts: string[];
   token: string;
   roots: readonly HostRoot[];
-  options: WebOptions;
   secrets: readonly string[];
-  policySynced: boolean;
 }
 
-function exactOrigin(request: IncomingMessage, hosts: string[]): boolean {
+function exactOrigin(request: IncomingMessage): boolean {
   return (
     request.headersDistinct.origin?.length === 1 &&
-    hosts.some(host => request.headers.origin === `http://${host}`)
+    request.headers.origin === `http://${request.headers.host}`
   );
 }
 
-async function studioRoute(request: IncomingMessage, url: URL, context: RouteContext) {
-  const { driver, options, roots, secrets, policySynced } = context;
-  const input = request.method === 'POST' ? await requestBody(request) : undefined;
-  const sanitize = (value: unknown) => sanitizeTemplate(value, options, roots, secrets);
-  if (request.method === 'GET' && url.pathname === '/api/templates') return templates(options);
-  if (request.method === 'POST' && url.pathname === '/api/templates/run')
-    return launch(driver, input, options);
-  if (request.method === 'POST' && url.pathname === '/api/templates/import')
-    return importTemplate(input, sanitize);
-  if (request.method === 'POST' && url.pathname === '/api/templates/export')
-    return exportYaml(input, sanitize);
-  const previewDigest = /^\/api\/blobs\/([a-f0-9]{64})\/preview$/.exec(url.pathname)?.[1];
-  if (request.method === 'GET' && previewDigest) return driver.blobPreview(previewDigest);
-  const runRoute =
-    /^\/api\/runs\/([^/]+)\/(editable|proposal-preview|proposal-compare|proposal-fork)$/.exec(
-      url.pathname,
-    );
-  if (!runRoute) return undefined;
-  const runId = decodeURIComponent(runRoute[1]!);
-  const action = runRoute[2];
-  if (request.method === 'GET' && action === 'editable')
-    return editable(driver, runId, url.searchParams.get('checkpointId') ?? '');
-  if (request.method === 'POST' && action === 'proposal-preview')
-    return proposalPreview(driver, runId, input);
-  if (request.method === 'POST' && action === 'proposal-compare')
-    return proposalCompare(driver, runId, input, options.allowReadRoots, policySynced);
-  if (request.method === 'POST' && action === 'proposal-fork')
-    return proposalFork(driver, runId, input);
-  return undefined;
-}
+type BlobPreview = { text: string; truncated: boolean; binary: boolean };
 
-function displayResult(result: unknown, url: URL, context: RouteContext) {
-  if (['/api/templates/import', '/api/templates/export'].includes(url.pathname)) return result;
-  const display = redact(result, context.roots, context.secrets);
-  if (/^\/api\/blobs\/[a-f0-9]{64}\/preview$/.test(url.pathname)) {
-    const preview = display as { text: string; truncated: boolean; binary: boolean };
-    const bytes = Buffer.from(preview.text);
-    if (bytes.length > MAX_BLOB_PREVIEW_BYTES) {
-      preview.text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        bytes.subarray(0, MAX_BLOB_PREVIEW_BYTES),
-        { stream: true },
-      );
-      preview.truncated = true;
-    }
-  }
-  return display;
+function displayPreview(result: BlobPreview, context: RouteContext): BlobPreview {
+  const text = redactString(result.text, context.roots, context.secrets);
+  const bytes = Buffer.from(text);
+  if (bytes.length <= MAX_BLOB_PREVIEW_BYTES) return { ...result, text };
+  return {
+    ...result,
+    text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      bytes.subarray(0, MAX_BLOB_PREVIEW_BYTES),
+      { stream: true },
+    ),
+    truncated: true,
+  };
 }
 
 async function apiRoute(request: IncomingMessage, response: ServerResponse, context: RouteContext) {
@@ -496,36 +381,22 @@ async function apiRoute(request: IncomingMessage, response: ServerResponse, cont
     send(response, 403, 'Forbidden');
     return;
   }
-  const path = request.url ?? '';
-  if (request.method === 'POST' && path === '/api/rpc') {
-    await rpc(request, response, driver, hosts, roots, secrets);
-    return;
-  }
-  if (
-    (request.method === 'POST' || request.headers.origin !== undefined) &&
-    !exactOrigin(request, hosts)
-  ) {
+  if (request.headers.origin !== undefined && !exactOrigin(request)) {
     send(response, 403, 'Forbidden');
     return;
   }
-  const url = new URL(path, 'http://localhost');
-  try {
-    const result = await driver.serialized(() => studioRoute(request, url, context));
-    if (result !== undefined) {
-      send(response, 200, JSON.stringify(displayResult(result, url, context)), 'application/json');
-      return;
-    }
-  } catch (error) {
-    const detail =
-      error instanceof StudioFault
-        ? error.detail
-        : { message: error instanceof Error ? error.message : 'Request failed' };
-    send(
-      response,
-      400,
-      JSON.stringify(redact({ error: detail }, roots, secrets)),
-      'application/json',
-    );
+  const path = request.url ?? '';
+  if (request.method === 'POST' && path === '/api/rpc') {
+    await rpc(request, response, driver, roots, secrets);
+    return;
+  }
+  const previewDigest = /^\/api\/blobs\/([a-f0-9]{64})\/preview$/.exec(path)?.[1];
+  if (request.method === 'GET' && previewDigest) {
+    const result = await driver.serialized(() => driver.blobPreview(previewDigest));
+    const display = result.error
+      ? redact({ error: result.error }, roots, secrets)
+      : displayPreview(result, context);
+    send(response, result.error ? 400 : 200, JSON.stringify(display), 'application/json');
     return;
   }
   const digest = /^\/api\/blobs\/([a-f0-9]{64})$/.exec(path)?.[1];
@@ -588,7 +459,6 @@ function policySnapshot(path: string | undefined) {
       secrets: [],
       path: undefined,
       deployment: 'standard' as const,
-      agentIsolation: () => requireAgentIsolation(),
       cleanup: () => {},
     };
   }
@@ -616,7 +486,6 @@ function policySnapshot(path: string | undefined) {
       secrets,
       path: snapshotPath,
       deployment,
-      agentIsolation: deployment === 'unisolated' ? () => 'none' : () => requireAgentIsolation(),
       cleanup,
     };
   } catch (error) {
@@ -688,14 +557,13 @@ export async function startWebServer(options: WebOptions) {
   // A proxy attaches to an existing owner's policy; do not claim synchronization.
   const policySynced = ownsDriver(options.dataDir, child.pid);
   snapshot.cleanup();
-  return serveStudioHttp(
+  return serveInspectorHttp(
     options,
     client,
     {
       policySynced,
       deployment,
       policySecrets: snapshot.secrets,
-      agentIsolationEvidence: snapshot.agentIsolation,
       close: async () => {
         child.stdin.end();
         await exited;
@@ -706,18 +574,17 @@ export async function startWebServer(options: WebOptions) {
 }
 
 /**
- * HTTP/Studio application over an already initialized RPC transport. The
+ * HTTP Inspector over an already initialized RPC transport. The
  * transport owns execution authority; this layer only renders policy evidence.
  * Normal startWebServer always starts the real Runtime subprocess above.
  */
-export async function serveStudioHttp(
+export async function serveInspectorHttp(
   options: WebOptions,
   client: RpcClient,
   connection: {
     readonly policySynced: boolean;
     readonly deployment?: 'standard' | 'trusted-only' | 'unisolated';
     readonly policySecrets: readonly string[];
-    readonly agentIsolationEvidence: () => string;
     close(): Promise<void>;
   },
   roots = hostRoots(options),
@@ -727,7 +594,7 @@ export async function serveStudioHttp(
   const secrets = [...connection.policySecrets, sessionToken].sort(
     (left, right) => right.length - left.length,
   );
-  const driver = new WebDriver(client, connection.agentIsolationEvidence);
+  const driver = new WebDriver(client);
   const server = createServer((request, response) => {
     const port = (server.address() as AddressInfo).port;
     response.setHeader('X-ADF-Policy-Synced', String(policySynced));
@@ -737,9 +604,7 @@ export async function serveStudioHttp(
       hosts: [`127.0.0.1:${port}`, `localhost:${port}`],
       token: sessionToken,
       roots,
-      options,
       secrets,
-      policySynced,
     }).catch(() => {
       if (!response.headersSent) {
         send(response, 400, 'Request failed');

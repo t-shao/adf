@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { bundleFor, router } from '../../runtime/tests/fixtures/workflow.js';
 import { startWebServer } from '../src/web/server.js';
+import { publicDriver } from './fixtures/public-driver.js';
 
 it('reports the actual trusted-only owner profile through the public Web entry', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'adf-trusted-web-'));
@@ -24,6 +25,21 @@ it('reports the actual trusted-only owner profile through the public Web entry',
     const dataDir = join(directory, 'data');
     const web = await startWebServer({ dataDir, policyPath });
     try {
+      const driver = await publicDriver(dataDir, ['--policy', policyPath]);
+      try {
+        expect(
+          await driver.call('run', {
+            runId: 'web',
+            runMode: 'debug',
+            bundle: workflow,
+            idempotencyKey: 'run',
+            entryArtifacts: {},
+            parameters: { route: { score: 12 } },
+          }),
+        ).toMatchObject({ status: 'completed' });
+      } finally {
+        await driver.close();
+      }
       const origin = `http://127.0.0.1:${web.port}`;
       const response = await fetch(`${origin}/api/rpc`, {
         method: 'POST',
@@ -35,19 +51,13 @@ it('reports the actual trusted-only owner profile through the public Web entry',
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
-          method: 'run',
-          params: {
-            runId: 'web',
-            runMode: 'debug',
-            bundle: workflow,
-            idempotencyKey: 'run',
-            entryArtifacts: {},
-            parameters: { route: { score: 12 } },
-          },
+          method: 'inspect',
+          params: { runId: 'web' },
         }),
       });
       expect(response.headers.get('X-ADF-Deployment')).toBe('trusted-only');
-      expect(await response.json()).toMatchObject({ result: { status: 'completed' } });
+      expect(response.headers.get('X-ADF-Policy-Synced')).toBe('true');
+      expect(await response.json()).toMatchObject({ result: { run: { status: 'completed' } } });
       // An attaching Web instance does not replace the existing owner's policy.
       const attached = await startWebServer({ dataDir });
       try {

@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { runInNewContext } from 'node:vm';
 import type { EventsResult, InspectRunResult, PreviewResult } from '@adf/protocol';
 import { expect } from 'vitest';
 import {
@@ -131,20 +130,3 @@ export async function publicDriver(dataDir: string, args: string[] = [], fixture
   };
   return { call, raw, close, inspect, put, events, wait, activationPreview, submit };
 }
-
-export function webDiff(script: string, before: unknown, after: unknown) {
-  // Exercise the actual Studio diff implementation, not a second implementation.
-  const diff = script.slice(
-    script.indexOf('function fieldDiff('),
-    script.indexOf('function renderDiff('),
-  );
-  return JSON.parse(
-    runInNewContext(
-      `${diff}\nconst changes = []; fieldDiff(before, after, '', changes); JSON.stringify(changes);`,
-      { before, after },
-    ),
-  );
-}
-
-export const studioScript = () =>
-  readFileSync(new URL('../../src/web/static/app.js', import.meta.url), 'utf8');
