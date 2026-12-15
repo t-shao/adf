@@ -1,6 +1,6 @@
 # ADF (Agent Driver Framework)
 
-ADF 是一个本地优先、可嵌入的 Agent 驱动框架。它不是多 Agent 聊天编排库，也不是重型团队协作平台，而是面向 **AI-Native 编译器、算子调优、自动化评测和个人工程研发** 的底层驱动器——让宿主程序（Python / C++ / Rust）或开发者本人，能以确定、可控、可复现的方式驱动 Coding Agent。
+ADF 是一个本地优先、可编程、可调试的 **Agent 引擎**。它不是多 Agent 聊天编排库，也不是重型团队协作平台，而是面向 **模型适配、性能优化、自动化评测与 Prompt/Workflow 演化实验（如 GEPA）** 的本地驱动底座——让你可以通过 CLI、TypeScript/JavaScript 或 Python 薄客户端，以确定、可控、可复现的方式驱动 Coding Agent。
 
 ---
 
@@ -40,10 +40,10 @@ ADF 把「调度决策」和「外部世界」切得很干净：
 
 ```mermaid
 flowchart TB
-    subgraph Entry["A2X 宿主与人机入口"]
-        Host["外部宿主 (编译器 / 评测器)\nPython 薄客户端"]
+    subgraph Entry["A2X 外部实验与人机入口"]
+        Host["外部实验程序 / 优化器\nPython 薄客户端 · GEPA 等"]
         CLI["adf CLI\nYAML 模板 · 人类可读摘要"]
-        Web["本地 Web Inspector (127.0.0.1)\n零构建原生 HTML/ESM"]
+        Web["本地 Web Inspector (127.0.0.1)\n零构建原生 HTML/ESM · 观测与轻量控制"]
     end
 
     subgraph L3["Local Runtime (@adf/runtime · @adf/protocol)"]
@@ -185,19 +185,24 @@ node packages/cli/dist/bin.js web --data-dir /tmp/adf-demo --open
 
 Web Inspector 使用原生 HTML/CSS/ESM。选择运行后即可查看时间线、逐轮指标、检查点、派生关系和脱敏诊断，预览已记录或待提交的信封，并比较已有实验的基线和提案。浏览器支持人工门禁、提交、重试、中断轮次、取消和重查恢复。工作流启动和派生通过 CLI 或 stdio RPC 完成。
 
-### 2. 离线跑通编译器寻优标杆（无需 API Key）
+### 2. 离线跑通编译器寻优与演化对照基准（无需 API Key）
 
-仓库自带完整的 C++ 编译器优化验收链路——使用真实的 `clang++ -O2` 编译、16 组数值等价性硬校验和性能计时，离线就能跑通公开入口全流程：
+仓库自带多组离线可复现的公开入口验收基准：
 
 ```bash
-# 真实编译器 + 16 项硬校验 + 性能采样（使用本地离线 Mock 生成器）
+# 真实 C++ 编译器 + 16 项硬校验 + 性能采样（使用本地离线 Mock 生成器）
 node benchmarks/stage3a-benchmark-a-real/run_real_benchmark_a.mjs --run-mock
 
 # 固定 4 轮轨迹验收：1.10x -> 0.95x -> 1.35x -> 编译失败，删目录重启后从 CAS 取回 C3 复验
 pnpm --filter @adf/cli exec vitest run tests/benchmark-a.test.ts
+
+# 跨领域工作流结构对照（工单导入路由：with-legacy accept / without-legacy reject + 重启复核）
+node benchmarks/workflow-ticket-import/run.mjs --state-dir /tmp/adf-ticket-state --out /tmp/adf-ticket-report.json
 ```
 
-接入真实 **Codex** 或 **AGY** CLI 的实测方式见 [benchmarks/stage3a-benchmark-a-real/README.md](benchmarks/stage3a-benchmark-a-real/README.md) 和 [benchmarks/stage3a-real-agy/README.md](benchmarks/stage3a-real-agy/README.md)。
+更多实测与演化实验见：
+- GEPA 编译器 Prompt 演化对照（离线闭环与真实对照）：[benchmarks/gepa-compiler-prompt/README.md](benchmarks/gepa-compiler-prompt/README.md)
+- 真实 **Codex** / **AGY** 验收：[benchmarks/stage3a-benchmark-a-real/README.md](benchmarks/stage3a-benchmark-a-real/README.md) · [benchmarks/stage3a-real-agy/README.md](benchmarks/stage3a-real-agy/README.md)
 
 ### 3. 从 Python 宿主嵌入调用
 
@@ -223,7 +228,7 @@ adf/
 │   └── cli/             # adf CLI、YAML 模板展开器与零构建本地 Web Inspector
 ├── clients/             # Python 薄客户端与 conformance 测试矩阵
 ├── fixtures/            # Stage 1 黄金夹具、摘要向量与静态校验负向用例
-├── benchmarks/          # 编译器宿主延迟实测、标杆 A（离线/真实 Codex）与真实 AGY 验收
+├── benchmarks/          # 编译器寻优、GEPA Prompt 演化、工单导入工作流对照与真实 Codex/AGY 验收
 └── docs/                # 产品蓝图、架构概设、Stage 1~3 详设与编码规范
 ```
 
@@ -233,8 +238,8 @@ adf/
 
 v1 刻意把边界收得很紧，先把单机与底座做扎实：
 
-- **目前不做多用户服务端**：没有中心 Server、账号角色或团队审批流，专注单人单机和本地宿主嵌入。
-- **先打牢 RSI 底座，再挂自动演化算法**：v1 跑通了不可变证据链、手写 `EvolutionProposal` 和 `EvalGate` 对照；后续可在此之上平滑接入自动反思优化器、进化树 / Pareto 前沿搜索、滚动回归集，或按需探索在 Workflow 层引入受控的 Orchestrator。
+- **目前不做多用户服务端与原生 C++/Rust 宿主嵌入**：专注单人单机 Agent 引擎、Python/TS 编程接口与轻量本地观测控制（早期 C++/Rust 客户端已移出主线，保留在 Git 历史中按需取回）。
+- **先打牢 RSI 底座，优化器留在 Engine 外部**：v1 已跑通不可变证据链、`EvolutionProposal` / `EvalGate` 受控对照以及外部 GEPA Prompt 演化闭环；搜索、反思、预算分配与 Pareto 选择由外部实验程序驱动，保持 Engine 内核精干。
 - **平台与隔离说明**：支持 **macOS 与 Linux**。标准部署下强制 OS 级 fail-closed 隔离（macOS 为 Seatbelt，Linux 为 Bubblewrap + Landlock）；若宿主环境无法提供 OS 隔离，仅允许由本机 owner 显式签署 `consent.json` 后使用可审计的 `unisolated` 部署（详见 [docs/engineering/linux-compatibility.md](docs/engineering/linux-compatibility.md) 与 [docs/engineering/unisolated-deployment.md](docs/engineering/unisolated-deployment.md)）。
 
 ---
@@ -245,6 +250,6 @@ v1 刻意把边界收得很紧，先把单机与底座做扎实：
 - 架构概设与核心契约：[docs/architecture/agent-driver-v1.md](docs/architecture/agent-driver-v1.md)
 - Stage 1 · Pure Kernel 规格：[docs/design/stage1-kernel-spec.md](docs/design/stage1-kernel-spec.md)
 - Stage 2 · Runtime 与协议规格：[docs/design/stage2-runtime-spec.md](docs/design/stage2-runtime-spec.md)
-- Stage 3 · 多语言客户端、模板与 Web Inspector 规格：[docs/design/stage3-spec.md](docs/design/stage3-spec.md)
+- Stage 3 · 客户端、模板与 Web Inspector 规格：[docs/design/stage3-spec.md](docs/design/stage3-spec.md)
 - 编码与可读性规范：[docs/engineering/coding-standards.md](docs/engineering/coding-standards.md)
 - Linux 兼容性与隔离说明：[docs/engineering/linux-compatibility.md](docs/engineering/linux-compatibility.md) · [docs/engineering/unisolated-deployment.md](docs/engineering/unisolated-deployment.md)
