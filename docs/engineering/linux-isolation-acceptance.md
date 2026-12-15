@@ -80,8 +80,8 @@ build 内物化。内层受信退出协议和 Bubblewrap 私有 status FD 使 se
 - 工作目录、system toolchain 和 approved readonly roots 不得含敏感 bind mount /
   IPC socket / 专用凭据的别名；不可使用同时承载其他信任域的多租户共享账户或
   有凭据的日常开发环境。ADF 数据目录必须为账户独占，工作区不得置于系统读根下。
-- 安装 Node/pnpm、clang/C++17、Python 3、Linux landlock 开发头文件、Git、
-  OpenSSL 开发头文件、Rust。CI 使用固定 Node 24.22.3、Rust 1.100.1、packageManager
+- 安装 Node/pnpm、clang/C++17、Python 3、Linux Landlock 开发头文件和 Git。
+  CI 使用固定 Node 24.22.3 和 packageManager
   指定的 pnpm；能力测试的 clang 与 Python 使用安装在正常系统工具路径的版本。
 
 ## 3. 验证顺序（无模型服务/真实 API Key）
@@ -96,8 +96,6 @@ build 内物化。内层受信退出协议和 Bubblewrap 私有 status FD 使 se
     pnpm test:isolation
     pnpm test:system
     python3 clients/python/test_conformance.py
-    make -C clients/cpp all test
-    cargo test --offline --manifest-path clients/rust/Cargo.toml
 
 预检必须报告 Linux agent=bubblewrap、candidate=bubblewrap-landlock 且 available=true。
 任一不可用时停止系统验收，不继续宣称“安全已验证”。单独 Candidate 验收允许先执行

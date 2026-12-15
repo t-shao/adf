@@ -23,7 +23,7 @@ case "$mode" in
 esac
 
 [[ "$(uname -s)" == Linux ]] || fail "This profile is intended for Linux cloud development."
-for command in node pnpm c++ make git; do
+for command in node pnpm c++ git; do
   require_command "$command"
 done
 node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)' ||
@@ -50,18 +50,6 @@ if [[ -z "${ADF_PYTHON:-}" ]]; then
   fi
 fi
 export ADF_PYTHON
-
-if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
-  # Preserve an already provisioned user-level Rust toolchain in this workspace.
-  rust_root="${ADF_CLOUD_RUST_ROOT:-$workspace_root/scratch/adf-rust}"
-  if [[ -x "$rust_root/cargo/bin/cargo" && -d "$rust_root/rustup/toolchains" ]]; then
-    export CARGO_HOME="$rust_root/cargo"
-    export RUSTUP_HOME="$rust_root/rustup"
-    export PATH="$CARGO_HOME/bin:$PATH"
-  fi
-fi
-require_command rustc
-require_command cargo
 
 # The runtime native addons must use headers matching the actual Node runtime.
 node_version="$(node -p 'process.versions.node')"
@@ -97,8 +85,6 @@ node --version
 pnpm --version
 "$ADF_TEST_CXX" --version | sed -n '1p'
 "$ADF_PYTHON" --version
-rustc --version
-cargo --version
 printf 'Node headers: %s\n' "$ADF_NODE_INCLUDE_DIR"
 
 case "$mode" in
@@ -115,8 +101,6 @@ case "$mode" in
     pnpm typecheck
     pnpm test:portable
     ADF_TEST_PROFILE=portable "$ADF_PYTHON" clients/python/test_conformance.py
-    ADF_TEST_PROFILE=portable make -C clients/cpp all test
-    ADF_TEST_PROFILE=portable cargo test --offline --manifest-path clients/rust/Cargo.toml -- --skip c4_control_flow
     printf '\nPortable verification passed. Real OS isolation and C4 remain separate acceptance gates.\n'
     ;;
 esac

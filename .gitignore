@@ -5,6 +5,4 @@ coverage/
 *.tsbuildinfo
 .env
 .env.local
-clients/rust/target/
-clients/cpp/build/
 __pycache__/

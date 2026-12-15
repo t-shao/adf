@@ -8,7 +8,7 @@
 | Portable 离线业务测试 | 支持 | 支持 | 支持 |
 | Shell Evaluator 真实候选隔离 | Seatbelt | Bubblewrap + Landlock（Ubuntu 22.04 CI 已验收） | 系统调用不支持时拒绝 |
 | Codex / AGY Debug 真实 Agent 隔离 | Seatbelt（CI 已验收） | Bubblewrap（Ubuntu 22.04 CI 已验收） | 拒绝 |
-| 三语言客户端 | C1–C4 需候选隔离 | C1–C4 需候选隔离 | C1–C3；C4 需候选隔离 |
+| Python 客户端 | C1–C4（C4 需候选隔离） | C1–C4（C4 需候选隔离） | C1–C3；C4 需候选隔离 |
 
 此表描述实现与运行前置条件。已在合格 Ubuntu 22.04 CI 与 macOS 15 CI 通过完整 System
 474/474 及三语言 C1–C4；每个其他宿主仍须独立通过预检，未检测环境不视为已验收。
@@ -49,10 +49,8 @@ Production 编译和严格 Debug 编译使用受支持的同一工具链。不�
 ## 开发工具链
 
 - Node.js ≥ 22（CI 固定 24.22.3）、pnpm 使用 `package.json` 的 `packageManager` 版本；
-  C++17 编译器、Clang（编译器 Benchmark）、Python 3、Git、Make；Rust 客户端需要支持
-  Cargo.lock v4 的稳定 Rust 工具链（CI 固定 1.100.1）。Linux C++ / Rust 客户端使用系统 OpenSSL libcrypto
-  （如 Ubuntu 的 `libssl-dev`）；macOS 保留 CommonCrypto。客户端不新增在线 Cargo 依赖。
-- `CXX`：原生 Runtime 构建和 C++ 客户端编译器；未设置时使用系统 C++ 工具。
+  C++17 编译器（Runtime 原生构建）、Clang（编译器 Benchmark）、Python 3、Git。
+- `CXX`：Runtime 原生构建的编译器；未设置时使用系统 C++ 工具。
 - `ADF_TEST_CXX`：测试和 Benchmark 编译器，优先于 `CXX`，默认 `clang++`。
 - `ADF_PYTHON`：测试、Benchmark、生成 CLI 模板时的 Python 解释器，默认 `python3`。
 - `ADF_NODE_INCLUDE_DIR`：与 Node 运行时版本一致的原生头文件目录（包含 `node_api.h`）。

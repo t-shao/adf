@@ -1,7 +1,7 @@
 # ADF（Agent Driver Framework）Stage 3 多语言互操作、双适配器与本地 Studio 详细设计规格
 
 > **文档状态**：`Stage 3 Detailed Specification (v1.0 · Route B · Council-Reviewed & User-Confirmed)`  
-> **适用范围**：`clients/{python,cpp,rust}`、`@adf/runtime`（主机策略入口、`agy@1`、受控 `compare` 增强）、`@adf/cli`（YAML 模板层、人类可读 CLI、升级版零构建本地 Web Studio）与 `benchmarks/`（标杆 A & B 端到端验收）；验收全通过后正式冻结 **ADF v1 跨语言协议与插件/评测契约**。  
+> **适用范围**：`clients/python/` 与 `clients/conformance/`、`@adf/runtime`（主机策略入口、`agy@1`、受控 `compare` 增强）、`@adf/cli`（YAML 模板层、人类可读 CLI、升级版零构建本地 Web Studio）与 `benchmarks/`（标杆 A & B 端到端验收）；验收全通过后正式冻结 **ADF v1 跨语言协议与插件/评测契约**。
 > **上游基准**：[产品蓝图](../prd/agent-driver-v1.md) · [架构概设](../architecture/agent-driver-v1.md) · [Stage 1 Pure Kernel 规格](./stage1-kernel-spec.md) · [Stage 2 运行时规格](./stage2-runtime-spec.md) · [编码与可读性规范](../engineering/coding-standards.md)
 
 
@@ -18,12 +18,12 @@ Stage 3 采用 **路线 B** 分两段交付，再统一冻结 v1：
 2. **零新增持久化表、零新增 RPC 方法**：复用 Stage 2 的 6 张 SQLite 表、CAS 内容库与 `adf.rpc/v1` 既有方法集（`initialize`、`blob.put/get`、`run`、`fork`、`inspect`、`events`、`preview`、`compare`、`submit`、`retry_step`、`decide_gate`、`abort_iteration`、`cancel`、`recheck_recovery`）。
 3. **信任边界单向收口**：Debug 执行策略（`trustedExecution`）、受信工具路径（`trustedCodexExecutables`、`trustedAgyExecutables`）、只读白名单与按 adapter 隔离的凭据，**仅能由本机单写者 Driver 启动时的宿主配置授予**；浏览器请求、模板参数、草稿 Bundle、提案正文与后续接入的代理客户端一律不得自行提权。
 4. **单人单机边界不漂移**：继续坚持本地 `127.0.0.1` 单用户调试形态，不引入多用户鉴权、远端 Daemon、重型前端 SPA 构建链或自动改写 Meta-Agent。
-5. **诚实验收、禁止模拟替代实测**：三语言互操作须在本机安装 `rustup`（`rustc` / `cargo`）后由 Python / C++ / Rust 全部对真实 `adf serve-stdio` 实跑；真实 Agent 验收须保留脱敏实测证据。
+5. **诚实验收、禁止模拟替代实测**：客户端互操作须对真实 `adf serve-stdio` 实跑；真实 Agent 验收须保留脱敏实测证据。
 
 ### 1.2 已确认的四项产品与范围决策
 | 决策项 | 已确认方案 |
 |---|---|
-| **Rust 工具链与冻结口径** | 本机安装 `rustup`（`rustc` / `cargo`），Python / C++ / Rust 全部实跑统一互操作矩阵后冻结 v1。 |
+| **客户端与冻结口径** | 当前主分支持续验证 Python 客户端。Python / C++ / Rust 实跑统一互操作矩阵仍是 v1 冻结条件。 |
 | **真实 Agent CLI 验收** | 离线确定性测试（Fake CLI）全覆盖 `codex@1` 与 `agy@1`；真实 CLI 由 **Codex** 跑通标杆 A 多轮寻优，**AGY**（`正确配置的 AGY executable`）跑通至少一次真实隔离生成 + 独立硬验证闭环并留脱敏证据。 |
 | **标杆 B 检查点与提案归因** | 受控 `EvalGate` 对比同时支持 **位置①（进入 Loop 前，`prepare_baseline` 刚完成）** 与 **位置②（Loop 内第 1 轮步骤 B 完成后）**；完整 `EvolutionProposal` 存入现有 CAS 并将其摘要绑定进 `ControlledExperimentSpec`，`compare` 严格核对左右分支 `bundleDigest` 与固定 `evalSpecDigest`，支持仅凭 `dataDir` 重启后完整追溯。 |
 | **3B 模板格式与友好入口** | 面向人的模板配置**统一仅采用 YAML**（`adf.yaml`，严格 YAML 1.2 解析仅位于 `@adf/cli`）；机器接口（stdio RPC、canonical `WorkflowBundle`、`--json`、低级 `--bundle`）保持 JSON。内置 2 套模板（`compiler-opt`、`bug-triage`）+ 零构建升级版 Web Studio。 |
@@ -93,16 +93,14 @@ Profile 由数据目录的实际 owner 决定，RPC/Bundle 无权切换。参见
 [宿主执行策略使用说明](../engineering/trusted-only-deployment.md)。
 
 
-### 2.2 三语言薄客户端与统一互操作矩阵（`clients/{python,cpp,rust}`）
+### 2.2 薄客户端与统一互操作矩阵
 
 #### 目录布局与依赖原则
 - `clients/python/`：标准库零外部依赖同步客户端模块 + 示例 + 互操作测试（提取并修复 `benchmarks/stage2a-compiler-host/rpc_client.py` 中硬编码 Node 路径、无界 `readline()` 和未解析 spill 的问题）。
-- `clients/cpp/`：C++17 薄客户端（内置轻量化 `json.hpp` / `json.cpp`；macOS CommonCrypto / Linux libcrypto SHA-256，支持 `CXX`）+ 示例 + 互操作测试。
-- `clients/rust/`：零外部 crate 依赖 Cargo crate（`Cargo.toml` 仅使用 Rust `std` 与 macOS CommonCrypto / Linux libcrypto，支持完全离线 `cargo test --offline` 编译运行）+ 示例 + 互操作测试。
-- 注：协议与领域内核零依赖约束在 `@adf/kernel`；C++/Rust 客户侧通过零三方依赖实现支持完全离线构建与 CI 验证。
+- `clients/conformance/`：共享 C1–C4 矩阵和确定性夹具。C++17 / Rust 客户端已从主分支移除，早期实现保留在 Git 历史。
 
 #### 最小统一客户端 API 契约
-三种语言提供等价的极薄接口（不复刻 Kernel 领域状态机）：
+薄客户端接口约定（不复刻 Kernel 领域状态机）：
 - `connect(command, args, clientInfo, maxFrameBytes?)` → 启动或复用常驻 `adf serve-stdio` 并完成 `initialize` 握手，校验 `protocolVersion === 'adf.rpc/v1'` 与协商帧长；
 - `call(method, params)` → 严格串行单在途请求，按 UTF-8 字节数（含 `\n`）校验收发帧长，保留结构化 `RpcError(code, message, data)`；
 - `blob_put(bytes | path, expectedDigest?)` / `blob_get(digest, inlineBase64?)` → 支持内联与暂存文件，校验字节长度与 SHA-256 摘要，消费完后清理暂存文件；
@@ -110,7 +108,7 @@ Profile 由数据目录的实际 owner 决定，RPC/Bundle 无权切换。参见
 - `events(runId, afterEventSeq, limit?, maxBytes?)` → 消费并校验成功后再推进客户端游标；
 - `close()` → 干净关闭 stdin 并等待子进程退出。
 
-#### 统一跨语言互操作测试矩阵（Python / C++ / Rust 均对真实 `adf serve-stdio` 实跑）
+#### 统一互操作测试矩阵（当前由 Python 客户端对真实 `adf serve-stdio` 实跑）
 | 编号 | 互操作场景 | 必过断言 |
 |---|---|---|
 | `C1` | 握手与分帧 | 协议版本不兼容报错；协商小 `maxFrameBytes`；多字节 UTF-8 拆帧与连续帧；超限入站请求被拒且零副作用，下一合法帧仍可正常响应。 |
@@ -237,7 +235,7 @@ Web 启动时一次性读取主机策略 JSON，验证后将同一份临时文�
 | 切片 | 内容 | 核心验收标准 |
 |---|---|---|
 | **3A-1 · 公开入口策略 + `agy@1`** | 打通 `stdio-entry` / CLI / Web 宿主策略与按 adapter 隔离的凭据；实现 `agy@1` 插件、macOS Debug 隔离与尝试私有长输出采集；补齐 Fake AGY 集成测试 + 真实 AGY 闭环脚本。 | 公开 `adf web` / `stdio` 可运行受信外部节点 Fork；Fake AGY 全绿；真实 `正确配置的 AGY executable` 闭环产出脱敏证据并通过 16 项硬验证。 |
-| **3A-2 · 三语言薄客户端互通** | 本机安装 `rustup`；交付 `clients/{python,cpp,rust}` 与共享互操作矩阵套件（`C1`–`C4`）。 | Python、C++、Rust 全部对真实 `adf serve-stdio` 跑通 `C1`–`C4`（含 spill、幂等重试、控制流）。 |
+| **3A-2 · 薄客户端互通** | 当前主分支交付 Python 客户端与共享互操作矩阵套件（`C1`–`C4`）；C++17 / Rust 客户端交付暂缓。 | Python、C++、Rust 全部对真实 `adf serve-stdio` 跑通 `C1`–`C4`（含 spill、幂等重试、控制流）。 |
 | **3A-3 · 标杆 A & B 完整公开入口验收** | 补齐 `compare.ts` 位置①检查点支持与 CAS `EvolutionProposal` 严格归因校验；交付标杆 A（固定夹具跨重启 + 真实 Codex 多轮）与标杆 B（位置①+②双检查点 `accept/reject` + 前缀篡改 + 零污染）端到端验收。 | 标杆 A & B 全部从公开入口跑通；删除构建目录并重启 Driver 后取回 C3 重验通过；提案可重启追溯。 |
 | **3B-1 · YAML 模板层与顺手 CLI** | 在 `@adf/cli` 引入严格 YAML 1.2 模板展开器、`compiler-opt` / `bug-triage` 两套内置模板、`adf init`、人类可读输出与 `adf web --open`。 | 从零执行 `adf init` → 编辑 YAML → `adf run` → `adf inspect` 全程无需手写底层 JSON；`@adf/kernel` 仍保持零外部依赖。 |
 | **3B-2 · 升级版零构建 Web Studio & v1 冻结** | 升级 Web Studio（模板启动向导、服务端原件表单编辑、一键双 Fork 对照与 verdict 卡片、`hasMore` 追页与诊断预览）；用 Web Studio 端到端重验标杆 A/B；冻结 v1 契约文档并做全量独立 `codex_verify`。 | 用户在 Web Studio 完成一次“启动 → 观察 → 检查点改 Prompt/经验 → 预览 Diff → 受控对照看结论”全程零粘贴 JSON；全量门禁与独立 `codex_verify` 通过。 |

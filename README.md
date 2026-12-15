@@ -36,12 +36,12 @@ ADF 把「调度决策」和「外部世界」切得很干净：
 
 - **Layer 1 · `@adf/kernel`（纯内核）与 `@adf/experiment`**：`@adf/kernel` 的 `dependencies` 为空，不碰文件、网络、系统时间、随机数，也不解释任意表达式；静态校验、状态推进（`advance`）、事件归约（`applyEvents`）、检查点分叉（`initFork`）和候选选优全是纯函数，只要有历史事件流就能离线重放出一模一样的结果。跨 Run 的 `EvolutionProposal` 与 `EvalGate` 契约则独立收敛在 `@adf/experiment` 中。
 - **Layer 2 · `@adf/plugin-sdk` + 内置插件**：负责把节点配置和资产编译成实际下发的 `CompiledEnvelope`，并驱动具体执行器。目前已内置 `codex@1`、`agy@1`、`shell-exec@1`、`shell-evaluator@1`，以及进程内零子进程开销的 `builtin:router@1`。
-- **Layer 3 · `@adf/runtime` + `@adf/protocol`（本地运行时与 A2X 协议）**：由 `Driver` 协调内核推进、SQLite 单写者短事务、CAS 不可变存储、每轮干净工作目录与进程组停写，对外暴露基于 stdio 的 JSON-RPC 2.0 协议（`adf.rpc/v1`），并附带零第三方依赖的 **Python / C++17 / Rust** 薄客户端。
+- **Layer 3 · `@adf/runtime` + `@adf/protocol`（本地运行时与 A2X 协议）**：由 `Driver` 协调内核推进、SQLite 单写者短事务、CAS 不可变存储、每轮干净工作目录与进程组停写，对外暴露基于 stdio 的 JSON-RPC 2.0 协议（`adf.rpc/v1`），并附带零第三方依赖的 **Python** 薄客户端。
 
 ```mermaid
 flowchart TB
     subgraph Entry["A2X 宿主与人机入口"]
-        Host["外部宿主 (编译器 / 评测器)\nPython · C++17 · Rust 薄客户端"]
+        Host["外部宿主 (编译器 / 评测器)\nPython 薄客户端"]
         CLI["adf CLI\nYAML 模板 · 人类可读摘要"]
         Web["本地 Web Studio (127.0.0.1)\n零构建原生 HTML/ESM"]
     end
@@ -155,7 +155,7 @@ flowchart TB
 
 ### 环境要求与构建
 
-需要 **Node.js >= 22** 和 **pnpm**（如果运行 C++ / Rust 客户端或真实编译器标杆，本机还需 `clang++`、`python3` 和 `cargo`）：
+需要 **Node.js >= 22** 和 **pnpm**。Runtime 原生构建需要 C++17 编译器，真实编译器标杆还需 `clang++` 和 `python3`：
 
 ```bash
 pnpm install
@@ -199,21 +199,13 @@ pnpm --filter @adf/cli exec vitest run tests/benchmark-a.test.ts
 
 接入真实 **Codex** 或 **AGY** CLI 的实测方式见 [benchmarks/stage3a-benchmark-a-real/README.md](benchmarks/stage3a-benchmark-a-real/README.md) 和 [benchmarks/stage3a-real-agy/README.md](benchmarks/stage3a-real-agy/README.md)。
 
-### 3. 从 Python / C++17 / Rust 宿主嵌入调用
+### 3. 从 Python 宿主嵌入调用
 
-三种语言的薄客户端均零第三方依赖，直接通过 `adf serve-stdio` 与常驻 Driver 通信（API 细节与跨语言一致矩阵 `C1-C4` 见 [clients/README.md](clients/README.md)）：
+Python 薄客户端仅依赖标准库，通过 `adf serve-stdio` 与常驻 Driver 通信（API 细节与 conformance 矩阵 `C1-C4` 见 [clients/README.md](clients/README.md)）：
 
 ```bash
 # Python 3（仅标准库）
 python3 clients/python/example.py node packages/cli/dist/bin.js serve-stdio --data-dir /tmp/adf-py
-
-# C++17
-make -C clients/cpp all
-clients/cpp/build/example node packages/cli/dist/bin.js serve-stdio --data-dir /tmp/adf-cpp
-
-# Rust（零外部 crate，macOS 用 CommonCrypto / Linux 用 libcrypto，支持 --offline）
-cargo run --manifest-path clients/rust/Cargo.toml --example inspect -- \
-  node packages/cli/dist/bin.js serve-stdio --data-dir /tmp/adf-rs
 ```
 
 ---
@@ -229,7 +221,7 @@ adf/
 │   ├── protocol/        # adf.rpc/v1 线协议（NDJSON、CAS Spill、错误码、服务端分发）
 │   ├── runtime/         # SQLite 单写者存储、CAS/Git 快照、OS 隔离监管、内置插件（codex/agy/shell/router）
 │   └── cli/             # adf CLI、YAML 模板展开器与零构建本地 Web Studio
-├── clients/             # Python / C++17 / Rust 零三方依赖薄客户端 + 跨语言互操作测试矩阵
+├── clients/             # Python 薄客户端与 conformance 测试矩阵
 ├── fixtures/            # Stage 1 黄金夹具、摘要向量与静态校验负向用例
 ├── benchmarks/          # 编译器宿主延迟实测、标杆 A（离线/真实 Codex）与真实 AGY 验收
 └── docs/                # 产品蓝图、架构概设、Stage 1~3 详设与编码规范
@@ -243,7 +235,7 @@ v1 刻意把边界收得很紧，先把单机与底座做扎实：
 
 - **目前不做多用户服务端**：没有中心 Server、账号角色或团队审批流，专注单人单机和本地宿主嵌入。
 - **先打牢 RSI 底座，再挂自动演化算法**：v1 跑通了不可变证据链、手写 `EvolutionProposal` 和 `EvalGate` 对照；后续可在此之上平滑接入自动反思优化器、进化树 / Pareto 前沿搜索、滚动回归集，或按需探索在 Workflow 层引入受控的 Orchestrator。
-- **平台与隔离说明**：支持 **macOS 与 Linux**（包括 Python / C++17 / Rust 三语言薄客户端）。标准部署下强制 OS 级 fail-closed 隔离（macOS 为 Seatbelt，Linux 为 Bubblewrap + Landlock）；若宿主环境无法提供 OS 隔离，仅允许由本机 owner 显式签署 `consent.json` 后使用可审计的 `unisolated` 部署（详见 [docs/engineering/linux-compatibility.md](docs/engineering/linux-compatibility.md) 与 [docs/engineering/unisolated-deployment.md](docs/engineering/unisolated-deployment.md)）。
+- **平台与隔离说明**：支持 **macOS 与 Linux**。标准部署下强制 OS 级 fail-closed 隔离（macOS 为 Seatbelt，Linux 为 Bubblewrap + Landlock）；若宿主环境无法提供 OS 隔离，仅允许由本机 owner 显式签署 `consent.json` 后使用可审计的 `unisolated` 部署（详见 [docs/engineering/linux-compatibility.md](docs/engineering/linux-compatibility.md) 与 [docs/engineering/unisolated-deployment.md](docs/engineering/unisolated-deployment.md)）。
 
 ---
 

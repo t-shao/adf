@@ -1,4 +1,4 @@
-"""Deterministic, provider-free workflows for all three language hosts."""
+"""Deterministic, provider-free workflows for the client conformance matrix."""
 import hashlib
 import json
 import sys
