@@ -1,0 +1,305 @@
+{
+  "mode": "offline",
+  "measurements": "synthetic scores; no model invocation and no wall-clock measurement",
+  "sourceDigest": "6b131d5598e43e116c3f868e2ee0736754dc9ae4ae15fbdaf37e5e063b3ac8c6",
+  "baselinePromptDigest": "b6d67e777afa11a6b44b324a4242a7a7d8c340d13c5beebb550c9f4da1b0b61e",
+  "manifests": {
+    "development": "55ea1278eca1bc26836783f657597c17a75dabd79b93352eb591744577a7da1f",
+    "acceptance": "157ac847d251abeacafb576fb1dfc5b1845c437ea265023cbd4653f531872865"
+  },
+  "minImprovement": 0.05,
+  "limits": {
+    "dev": 8,
+    "reflect": 2,
+    "baseline": 1,
+    "proposed": 1
+  },
+  "cases": {
+    "improve": {
+      "status": "compared",
+      "gepa": {
+        "version": "0.1.4",
+        "stop": "finished",
+        "bestPromptDigest": "ec184bbbb5a79cba896bd828d9f0bf270dad112f3b838bc069b3faa8d59ff8f7"
+      },
+      "development": {
+        "baseline": {
+          "promptDigest": "b6d67e777afa11a6b44b324a4242a7a7d8c340d13c5beebb550c9f4da1b0b61e",
+          "runId": "dev-1",
+          "score": 2
+        },
+        "proposed": {
+          "promptDigest": "ec184bbbb5a79cba896bd828d9f0bf270dad112f3b838bc069b3faa8d59ff8f7",
+          "runId": "dev-2",
+          "score": 3
+        }
+      },
+      "budgetSpent": {
+        "dev": 3,
+        "reflect": 2,
+        "baseline": 1,
+        "proposed": 1
+      },
+      "acceptance": {
+        "proposalDigest": "a1588981253fb3bd1ee0fcf9b07b86001f84698461a73b539ed3e0d9d578a2ac",
+        "proposal": {
+          "proposalId": "compiler-prompt",
+          "baselineBundleDigest": "9a482161b581c503c128d4088c536eae211875efb57b8ce2433ae7d70f7dac7a",
+          "proposedBundleDigest": "6af38c07dd3ad0b90a6927d23917c0d04a649e8552886a71b7488639e50604fc",
+          "evalSpecDigest": "157ac847d251abeacafb576fb1dfc5b1845c437ea265023cbd4653f531872865",
+          "targetChangeSummary": "Change only step C Prompt asset",
+          "evidenceRunIds": [
+            "dev-2"
+          ]
+        },
+        "params": {
+          "experimentSpecDigest": "fb6d1be8559f58cddf7bdcf600a38c14223a5151b408171088272975a65f4e03",
+          "baselineRunId": "acceptance-baseline",
+          "proposedRunId": "acceptance-proposed"
+        },
+        "mismatchParams": {
+          "experimentSpecDigest": "981ba3913bab856e02527e47313477398f9d3f2a9f86b8fcf4acd00e42000f8d",
+          "baselineRunId": "acceptance-baseline",
+          "proposedRunId": "acceptance-proposed"
+        },
+        "restartVerified": true,
+        "before": {
+          "runId": "acceptance-baseline",
+          "candidateDigest": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35",
+          "reportDigest": "ad93f308f011d93fd907a907128dbe60114a5568e0848f3bb1f106aa1d90e9ed",
+          "hardGatePassed": true,
+          "failureCategory": null,
+          "metrics": {
+            "speedup": 2
+          }
+        },
+        "after": {
+          "runId": "acceptance-proposed",
+          "candidateDigest": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+          "reportDigest": "bda473af6962c1c72c9c2dde23c8bf152b34f77cb4ce98cd9fa795a2b719415c",
+          "hardGatePassed": true,
+          "failureCategory": null,
+          "metrics": {
+            "speedup": 3
+          }
+        },
+        "comparison": {
+          "comparable": true,
+          "reasons": [],
+          "verdict": {
+            "gateId": "speedup",
+            "decision": "accept",
+            "reasonCode": "improved",
+            "baselineScore": 2,
+            "proposedScore": 3,
+            "delta": 1,
+            "message": "improved"
+          }
+        },
+        "mismatch": {
+          "comparable": false,
+          "reasons": [
+            "experiment_binding_mismatch"
+          ]
+        }
+      }
+    },
+    "regress": {
+      "status": "compared",
+      "gepa": {
+        "version": "0.1.4",
+        "stop": "finished",
+        "bestPromptDigest": "b6d67e777afa11a6b44b324a4242a7a7d8c340d13c5beebb550c9f4da1b0b61e"
+      },
+      "development": {
+        "baseline": {
+          "promptDigest": "b6d67e777afa11a6b44b324a4242a7a7d8c340d13c5beebb550c9f4da1b0b61e",
+          "runId": "dev-1",
+          "score": 2
+        },
+        "proposed": {
+          "promptDigest": "accee8422abf4038d284c76ecb9f3093e7b47f43c531953794b5c2f71f7125ef",
+          "runId": "dev-2",
+          "score": 1
+        }
+      },
+      "budgetSpent": {
+        "dev": 3,
+        "reflect": 2,
+        "baseline": 1,
+        "proposed": 1
+      },
+      "acceptance": {
+        "proposalDigest": "a5433fbc1762d68df382a46976a1a968d698f2f5c66407b8a6615f7a0031c075",
+        "proposal": {
+          "proposalId": "compiler-prompt",
+          "baselineBundleDigest": "7dcbf886ff1215722389d1152772f90bf0b772fdab9c882afbf5b4330f22d16f",
+          "proposedBundleDigest": "4aaf4b1904382421764d01817c87a40a71f8637ea15401c375b2899b301634cd",
+          "evalSpecDigest": "157ac847d251abeacafb576fb1dfc5b1845c437ea265023cbd4653f531872865",
+          "targetChangeSummary": "Change only step C Prompt asset",
+          "evidenceRunIds": [
+            "dev-2"
+          ]
+        },
+        "params": {
+          "experimentSpecDigest": "974d80168c055c8cd76d988742ac98c9026aab09d91b8aaf19a216812ddaab9b",
+          "baselineRunId": "acceptance-baseline",
+          "proposedRunId": "acceptance-proposed"
+        },
+        "mismatchParams": {
+          "experimentSpecDigest": "e8b4cfa9f514cf4a5c6a17b657d932c6b5a5dfc852ce9e7aa419f8bfce685174",
+          "baselineRunId": "acceptance-baseline",
+          "proposedRunId": "acceptance-proposed"
+        },
+        "restartVerified": true,
+        "before": {
+          "runId": "acceptance-baseline",
+          "candidateDigest": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35",
+          "reportDigest": "8f9b2b70844abe6655944b09968cf1cd61034a2437fdcdf33658899bd689ad87",
+          "hardGatePassed": true,
+          "failureCategory": null,
+          "metrics": {
+            "speedup": 2
+          }
+        },
+        "after": {
+          "runId": "acceptance-proposed",
+          "candidateDigest": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+          "reportDigest": "b05cb9b3946b50935ebd6036fdb9dcfee21e901d6cd47e2370650246cb11fba9",
+          "hardGatePassed": true,
+          "failureCategory": null,
+          "metrics": {
+            "speedup": 1
+          }
+        },
+        "comparison": {
+          "comparable": true,
+          "reasons": [],
+          "verdict": {
+            "gateId": "speedup",
+            "decision": "reject",
+            "reasonCode": "insufficient_improvement",
+            "baselineScore": 2,
+            "proposedScore": 1,
+            "delta": -1,
+            "message": "insufficient_improvement"
+          }
+        },
+        "mismatch": {
+          "comparable": false,
+          "reasons": [
+            "experiment_binding_mismatch"
+          ]
+        }
+      }
+    },
+    "hard-fail": {
+      "status": "compared",
+      "gepa": {
+        "version": "0.1.4",
+        "stop": "finished",
+        "bestPromptDigest": "b6d67e777afa11a6b44b324a4242a7a7d8c340d13c5beebb550c9f4da1b0b61e"
+      },
+      "development": {
+        "baseline": {
+          "promptDigest": "b6d67e777afa11a6b44b324a4242a7a7d8c340d13c5beebb550c9f4da1b0b61e",
+          "runId": "dev-1",
+          "score": 2
+        },
+        "proposed": {
+          "promptDigest": "316165be91ac19dd2198eff2ab9af9e12ac929aae0f15e55bc2e266061354bc7",
+          "runId": "dev-2",
+          "score": 0,
+          "failureCategory": "correctness_failed"
+        }
+      },
+      "budgetSpent": {
+        "dev": 2,
+        "reflect": 2,
+        "baseline": 1,
+        "proposed": 1
+      },
+      "acceptance": {
+        "proposalDigest": "7e57f4597d134f3e55ea2146260596310c37887a0da540293a4f9f6a21e86aa3",
+        "proposal": {
+          "proposalId": "compiler-prompt",
+          "baselineBundleDigest": "9da137fdaa29716bb3891d17e28bb5e577d826804c2d1b85678f8bb8e05c3797",
+          "proposedBundleDigest": "61c3b8201679e25b1ce702d0908cc7d1d277cf28b925b23a10091c70016054bf",
+          "evalSpecDigest": "157ac847d251abeacafb576fb1dfc5b1845c437ea265023cbd4653f531872865",
+          "targetChangeSummary": "Change only step C Prompt asset",
+          "evidenceRunIds": [
+            "dev-2"
+          ]
+        },
+        "params": {
+          "experimentSpecDigest": "f0b434e8f961ce6d6070daa467fa11d42310acdb2fcff9b671b8dcd1c6d802ca",
+          "baselineRunId": "acceptance-baseline",
+          "proposedRunId": "acceptance-proposed"
+        },
+        "mismatchParams": {
+          "experimentSpecDigest": "a8522957457fad2d97c03d785671160adedadccaeca490562469c4fe8c12bb6e",
+          "baselineRunId": "acceptance-baseline",
+          "proposedRunId": "acceptance-proposed"
+        },
+        "restartVerified": true,
+        "before": {
+          "runId": "acceptance-baseline",
+          "candidateDigest": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35",
+          "reportDigest": "7b3276d14523e496e20766e21daeb09256741aa8923422606f331e7d411dd004",
+          "hardGatePassed": true,
+          "failureCategory": null,
+          "metrics": {
+            "speedup": 2
+          }
+        },
+        "after": {
+          "runId": "acceptance-proposed",
+          "candidateDigest": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9",
+          "reportDigest": "e33ca76563b3a0adc087d003b36a66a733b28bec20a8af4f595fc2640b3b649c",
+          "hardGatePassed": false,
+          "failureCategory": "correctness_failed",
+          "metrics": {}
+        },
+        "comparison": {
+          "comparable": false,
+          "reasons": [
+            "eval_manifest_or_policy_mismatch",
+            "report_selection_mismatch",
+            "eval_spec_digest_mismatch"
+          ]
+        },
+        "mismatch": {
+          "comparable": false,
+          "reasons": [
+            "experiment_binding_mismatch",
+            "eval_manifest_or_policy_mismatch",
+            "report_selection_mismatch",
+            "eval_spec_digest_mismatch"
+          ]
+        }
+      }
+    },
+    "no-change": {
+      "status": "no_change",
+      "gepa": {
+        "version": "0.1.4",
+        "stop": "finished",
+        "bestPromptDigest": "b6d67e777afa11a6b44b324a4242a7a7d8c340d13c5beebb550c9f4da1b0b61e"
+      },
+      "development": {
+        "baseline": {
+          "promptDigest": "b6d67e777afa11a6b44b324a4242a7a7d8c340d13c5beebb550c9f4da1b0b61e",
+          "runId": "dev-1",
+          "score": 2
+        },
+        "proposed": null
+      },
+      "budgetSpent": {
+        "dev": 1,
+        "reflect": 2,
+        "baseline": 0,
+        "proposed": 0
+      }
+    }
+  }
+}

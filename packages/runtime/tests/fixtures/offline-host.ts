@@ -45,6 +45,8 @@ type MeasurementFixture = {
   readonly allowedScores?: readonly number[];
   readonly constantScore?: number;
   readonly equality?: boolean;
+  readonly metric?: string;
+  readonly failureCategory?: 'correctness_failed' | 'candidate_compile_error';
 };
 const agents = new Map<string, AgentFixture>();
 const verifiers = new Map<string, MeasurementFixture>();
@@ -132,7 +134,7 @@ function fixtureAgent(plugin: RunnerPlugin, adapter: AgentFixture['adapter']): R
           }
           const fixture = registeredAgent(spec.executable, adapter);
           const response = fixture.reply({
-            instructions: envelope.instructions ?? '',
+            instructions: spec.stdin ?? envelope.instructions ?? '',
             hasIncumbent: existsSync(join(capabilities.workspaceDir, 'incumbent')),
             readInput: name => readFileSync(join(capabilities.workspaceDir, name), 'utf8'),
           });
@@ -198,7 +200,10 @@ function fixtureEvaluator(): RunnerPlugin {
             'handoff/result.json',
             JSON.stringify({
               hardGatePassed: passed,
-              metrics: passed ? { score } : {},
+              metrics: passed ? { [fixture.metric ?? 'score']: score } : {},
+              ...(!passed && fixture.failureCategory
+                ? { failureCategory: fixture.failureCategory }
+                : {}),
               ...(fixture.diagnostic !== undefined
                 ? { diagnosticsRelativePath: 'build/diagnostic.txt' }
                 : {}),

@@ -1,0 +1,47 @@
+{
+  "mode": "real",
+  "status": "blocked_before_search",
+  "controls": {
+    "source": "Benchmark A kernel.cpp",
+    "flags": [
+      "-O2",
+      "-std=c++17"
+    ],
+    "timeoutMs": 600000,
+    "minImprovement": 0.05,
+    "platform": "linux",
+    "arch": "x64",
+    "kernel": "6.18.64",
+    "node": "v24.22.3",
+    "codexModel": null,
+    "reflectionModel": null,
+    "codexCLI": "codex-cli 0.172.0-alpha.2",
+    "compiler": "Debian clang version 19.1.7 (3+b1)",
+    "isolation": {
+      "agent": {
+        "available": true,
+        "backend": "bubblewrap"
+      },
+      "candidate": {
+        "available": false,
+        "reason": "candidate isolation refused: Landlock ABI probe failed: Function not implemented"
+      }
+    }
+  },
+  "blockers": [
+    "candidate: candidate isolation refused: Landlock ABI probe failed: Function not implemented",
+    "Missing dedicated configuration: ADF_CODEX_MODEL",
+    "Missing dedicated configuration: GEPA_REFLECTION_MODEL",
+    "Missing dedicated configuration: ADF_CODEX_API_KEY",
+    "Missing dedicated configuration: GEPA_REFLECTION_API_KEY"
+  ],
+  "modelInvoked": false,
+  "budgetSpent": {
+    "dev": 0,
+    "reflect": 0,
+    "baseline": 0,
+    "proposed": 0
+  },
+  "acceptance": null,
+  "speedupDelta": null
+}

@@ -173,6 +173,8 @@ export interface PluginCompileInput {
 export interface ManagedProcessSpec {
   readonly executable: string;
   readonly args: readonly string[];
+  /** 最多 64 KiB 的 UTF-8 文本，经监督器的独立管道写入子进程标准输入 */
+  readonly stdin?: string;
   /** 必须是本次 Attempt 工作目录或其内部相对子目录（经 realpath 核验防越界） */
   readonly cwdRelative?: string;
   /** 仅允许在 Runtime 白名单基础之上附加非敏感变量；严禁覆盖隔离 HOME/TMPDIR/凭据边界 */
@@ -395,6 +397,7 @@ export interface RunnerPlugin {
 
 #### (4) `codex@1`（Stage 2 最小非交互 Agent 适配器）
 - **执行形态**：仅支持单次非交互 `codex exec`（`shell: false`），由 Runtime 固定工作区、只读物化输入文件、输出候选收集路径、模型/审批/沙箱 CLI 参数与超时。
+- `config.stdinInputs` 可声明要随 Prompt 通过标准输入传给 Codex 的 UTF-8 输入端口。端口须已声明、唯一且未列在 `inputFiles` 中。Runtime 使用信封已绑定的 Blob 摘要读取正文，按端口标注后，通过受管进程的 `stdin` 传给 `codex exec -`。完整请求上限为 64 KiB，超限或非 UTF-8 输入拒绝执行。正文只经专用输入管道交给子进程。`inputFiles` 继续提供只读文件，未使用 `stdinInputs` 的节点沿用原命令行形式。
 - **版本冻结**：`codex --version` 由 Runtime 在编译前预探测并写入 `PluginCompileInput.frozenToolchainFacts`（或仅记为执行观测），**严禁在纯 `compile()` 内执行外部子进程探测**。
 - **隔离与边界**：接入同一 POSIX 进程组停写监督；在 `debug` 模式下仅使用显式注入的调试凭据，不继承宿主机生产凭据；若需执行不受信任候选代码，须满足 §5.4 隔离要求；启动前人工确认通过 `activationMode: 'explicit'` + `preview` + `submit(expectedEnvelopeDigest)` 实现；Stage 2 不实现阶段内 `steer`/`queue`/PTY。
 

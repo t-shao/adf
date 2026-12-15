@@ -4,6 +4,7 @@ import type { ArtifactRef, AssetRef, CompiledEnvelope } from '@adf/kernel';
 import {
   computeEnvelopeDigest,
   type ExecutionCapabilities,
+  MAX_MANAGED_STDIN_BYTES,
   type ManagedProcessResult,
   type PluginCompileInput,
   type PluginExecuteResult,
@@ -31,6 +32,7 @@ interface CodexConfig {
   readonly skills?: CompiledEnvelope['skills'];
   readonly memories?: readonly AssetRef[];
   readonly inputFiles?: Readonly<Record<string, string>>;
+  readonly stdinInputs?: readonly string[];
   readonly outputSpecs: Readonly<Record<string, CodexOutput>>;
   readonly successOutcome: string;
   readonly timeoutMs?: number;
@@ -67,6 +69,16 @@ function validConfig(
         ))) ||
     (config.memories !== undefined &&
       (!Array.isArray(config.memories) || !config.memories.every(assetValid))) ||
+    (config.stdinInputs !== undefined &&
+      (!Array.isArray(config.stdinInputs) ||
+        new Set(config.stdinInputs).size !== config.stdinInputs.length ||
+        !config.stdinInputs.every(
+          port =>
+            typeof port === 'string' &&
+            Object.hasOwn(node.inputs, port) &&
+            node.inputs[port]?.kind !== 'git-ref' &&
+            !Object.hasOwn(config.inputFiles ?? {}, port),
+        ))) ||
     (config.timeoutMs !== undefined &&
       (!Number.isSafeInteger(config.timeoutMs) || config.timeoutMs <= 0)) ||
     !node.outcomes.includes(config.successOutcome) ||
@@ -122,6 +134,9 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
     ...Object.entries(config.inputFiles ?? {})
       .filter(([port]) => input.bindings.some(binding => binding.consumerPort === port))
       .map(([port, path]) => `Input ${port}: ${normalizeSafeRelative(path)}`),
+    ...(config.stdinInputs ?? [])
+      .filter(port => input.bindings.some(binding => binding.consumerPort === port))
+      .map(port => `Input ${port}: supplied inline below. Use these contents directly.`),
     ...Object.entries(config.outputSpecs).map(
       ([port, spec]) =>
         `Output ${port}: ${spec.fromLastMessage ? 'final message' : normalizeSafeRelative(spec.relativePath)}`,
@@ -157,6 +172,29 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
 
 function configOf(envelope: CompiledEnvelope): CodexConfig {
   return envelope.payload.config as unknown as CodexConfig;
+}
+
+async function stdinPrompt(
+  envelope: CompiledEnvelope,
+  ports: readonly string[],
+  capabilities: ExecutionCapabilities,
+): Promise<string> {
+  let prompt = envelope.instructions ?? '';
+  for (const port of ports) {
+    const binding = envelope.inputs.find(input => input.consumerPort === port);
+    if (!binding) continue;
+    if (binding.ref.kind === 'git-ref') {
+      throw new Error('Codex stdin input requires a readable UTF-8 blob');
+    }
+    const heading = `\n\n[Input ${port} contents]\n`;
+    const footer = `\n[End of input ${port}]`;
+    const remaining = MAX_MANAGED_STDIN_BYTES - Buffer.byteLength(prompt + heading + footer);
+    if (remaining < 0) throw new Error('Codex stdin prompt exceeds byte limit');
+    const bytes = await capabilities.readBlobBytes(binding.ref.digest, remaining);
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    prompt += heading + text + footer;
+  }
+  return prompt;
 }
 
 async function collect(
@@ -222,6 +260,9 @@ async function execute(
       return { status: 'failed', error: 'codex_output_already_exists' };
     }
   }
+  const stdin = config.stdinInputs?.length
+    ? await stdinPrompt(envelope, config.stdinInputs, capabilities)
+    : undefined;
   const result = await capabilities.runManagedProcess({
     executable: String(envelope.payload.executable),
     args: [
@@ -237,9 +278,9 @@ async function execute(
       '-o',
       join(capabilities.workspaceDir, lastMessage),
       ...(config.model ? ['-m', config.model] : []),
-      '--',
-      envelope.instructions ?? '',
+      ...(stdin === undefined ? ['--', envelope.instructions ?? ''] : ['-']),
     ],
+    ...(stdin === undefined ? {} : { stdin }),
     timeoutMs: config.timeoutMs ?? DEFAULT_CODEX_TIMEOUT_MS,
   });
   return collect(envelope, result, capabilities);

@@ -49,9 +49,13 @@ export interface PluginCompileInput {
   readonly frozenToolchainFacts?: Readonly<Record<string, string>>;
 }
 
+export const MAX_MANAGED_STDIN_BYTES = 64 * 1024;
+
 export interface ManagedProcessSpec {
   readonly executable: string;
   readonly args: readonly string[];
+  /** UTF-8 text passed only to the child process's standard input. */
+  readonly stdin?: string;
   /** 必须是本次 Attempt 工作目录或其内部相对子目录（经 realpath 核验防越界） */
   readonly cwdRelative?: string;
   /** 仅允许在 Runtime 白名单基础之上附加非敏感变量；严禁覆盖隔离 HOME/TMPDIR/凭据边界 */

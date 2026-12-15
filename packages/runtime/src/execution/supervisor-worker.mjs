@@ -254,8 +254,20 @@ async function runCommand(spec) {
       cwd: spec.cwd,
       env: spec.env ?? process.env,
       shell: false,
-      stdio: ['ignore', spec.stdoutByteLimit === undefined ? stdout : 'pipe', stderr, 'pipe'],
+      stdio: [
+        spec.stdin === undefined ? 'ignore' : 'pipe',
+        spec.stdoutByteLimit === undefined ? stdout : 'pipe',
+        stderr,
+        'pipe',
+      ],
     });
+    let inputFailed = false;
+    if (child.stdin) {
+      child.stdin.on('error', () => {
+        inputFailed = true;
+      });
+      child.stdin.end(spec.stdin, 'utf8');
+    }
     const captured = child.stdout
       ? captureBoundedStdout(child.stdout, stdout, spec.stdoutByteLimit)
       : undefined;
@@ -277,7 +289,7 @@ async function runCommand(spec) {
     }
     return {
       ...result,
-      ...(overflow ? { exitCode: 1 } : {}),
+      ...(overflow || inputFailed ? { exitCode: 1 } : {}),
       ...(captureUncertain ? { captureUncertain: true } : {}),
       durationMs: performance.now() - started,
       stdoutPreview: preview(stdout),
