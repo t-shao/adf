@@ -9,12 +9,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { computeGraphDigest, type KernelEvent, type LoopNode } from '@adf/kernel';
 import type { EventsResult, InspectRunResult, MutationResult } from '@adf/protocol';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bundle, edge, graph } from '../../../fixtures/templates/kernel.js';
 import { bundleFor, router } from '../../runtime/tests/fixtures/workflow.js';
 import { startWebServer } from '../src/index.js';
@@ -341,6 +341,110 @@ it('serves the Inspector panels with CSP and safe DOM rendering and delegates re
   }
 });
 
+it('clears confirmation when a preview starts or its target or mode changes', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const script = await (await fetch(`${origin}/app.js`)).text();
+  class ElementFixture {
+    children: ElementFixture[] = [];
+    textContent = '';
+    value = '';
+    disabled = false;
+    onclick?: () => unknown;
+    onchange?: () => void;
+    oninput?: () => void;
+
+    append(child: ElementFixture) {
+      this.children.push(child);
+    }
+    replaceChildren() {
+      this.children = [];
+    }
+    addEventListener(_event: string, listener: () => unknown) {
+      this.onclick = listener;
+    }
+  }
+  const elements = new Map<string, ElementFixture>();
+  function element(id: string) {
+    if (!elements.has(id)) elements.set(id, new ElementFixture());
+    return elements.get(id)!;
+  }
+  const compiled = {
+    status: 'compiled',
+    envelopeDigest: 'digest-a',
+    envelope: { plugin: { id: 'codex' }, inputs: [] },
+  };
+  const fetchRpc = vi.fn(async (_path: string, options: { body: string }) => {
+    const { method, params } = JSON.parse(options.body);
+    if (method === 'preview' && params.targetActivationId === 'A') {
+      return Response.json({ result: compiled });
+    }
+    return Response.json({ error: { message: 'Preview B failed', data: { code: 'not_found' } } });
+  });
+  runInNewContext(
+    `${script.slice(0, script.lastIndexOf('\nguarded(refresh);'))}
+    currentRun = 'source';
+    state = {
+      run: { status: 'running' },
+      waitingReasons: [{ code: 'awaiting_submit', activationId: 'A' }],
+    };`,
+    {
+      location: { hash: '', pathname: '/' },
+      sessionStorage: { getItem: () => '' },
+      history: { replaceState() {} },
+      URLSearchParams,
+      crypto: { randomUUID: () => 'test-id' },
+      document: { getElementById: element, createElement: () => new ElementFixture() },
+      fetch: fetchRpc,
+    },
+  );
+  const preview = element('preview').onclick!;
+  const submit = () =>
+    element('envelope').children.find(child => child.textContent === 'Submit confirmed envelope');
+  element('mode').value = 'activation';
+  element('target').value = 'A';
+  await preview();
+  expect(submit()?.onclick).toBeTypeOf('function');
+  expect(element('reference').disabled).toBe(false);
+
+  const repeat = preview();
+  expect(submit()).toBeUndefined();
+  expect(element('reference').disabled).toBe(true);
+  await repeat;
+  const staleSubmit = submit()!.onclick!;
+
+  element('target').value = 'B';
+  element('target').oninput!();
+  expect(submit()).toBeUndefined();
+  await preview();
+  expect(element('status').textContent).toContain('Preview B failed');
+  expect(submit()).toBeUndefined();
+  expect(element('reference').disabled).toBe(true);
+  await staleSubmit();
+  expect(fetchRpc.mock.calls.map(([, { body }]) => JSON.parse(body))).toStrictEqual(
+    ['A', 'A', 'B'].map(targetActivationId => ({
+      jsonrpc: '2.0',
+      id: 'test-id',
+      method: 'preview',
+      params: { mode: 'activation', runId: 'source', targetActivationId },
+    })),
+  );
+
+  element('target').value = 'A';
+  await preview();
+  expect(submit()).toBeDefined();
+  element('mode').value = 'recorded';
+  element('mode').onchange!();
+  expect(submit()).toBeUndefined();
+  expect(element('reference').disabled).toBe(true);
+  element('mode').value = 'activation';
+  const pending = preview();
+  element('mode').value = 'recorded';
+  element('mode').onchange!();
+  await pending;
+  expect(submit()).toBeUndefined();
+  expect(element('reference').disabled).toBe(true);
+});
+
 it('inspects stdio-created forks, previews envelopes, gate decisions and stale operations through HTTP', async () => {
   const draftBundle = bundleFor({
     route: router(undefined, 'auto'),
@@ -375,6 +479,16 @@ it('inspects stdio-created forks, previews envelopes, gate decisions and stale o
       targetNodeId: 'next',
     }),
   ).toMatchObject({ status: 'pending_bindings' });
+  for (const slot of [['call'], { toString: 0 }]) {
+    const invalidPath = await rpc('preview', {
+      mode: 'draft',
+      sourceRunId: 'source',
+      checkpointId: checkpoint.checkpointId,
+      draftBundle,
+      targetGraphPath: [{ nodeId: 'next', slot }],
+    });
+    expect(await invalidPath.json()).toMatchObject({ error: { code: -32602 } });
+  }
   await driver.call('fork', {
     newRunId: 'fork',
     sourceRunId: 'source',
@@ -916,6 +1030,76 @@ async function expectRedactedEvents(
     if (server !== web) await driver.close();
   }
 }
+
+it('redacts trusted executables and host roots in URI and flag paths through HTTP', async () => {
+  const codex = '/opt/acme/review/bin/codex';
+  const codexBinary = join(directory, 'codex-binary');
+  const codexAlias = join(directory, 'codex-alias');
+  const realExecutable = join(directory, 'agy-binary');
+  const agy = join(directory, 'agy-alias');
+  writeFileSync(codexBinary, '', { mode: 0o700 });
+  symlinkSync(codexBinary, codexAlias);
+  writeFileSync(realExecutable, '', { mode: 0o700 });
+  symlinkSync(realExecutable, agy);
+  const dataDir = join(directory, 'path-driver');
+  const server = await startWebServer({
+    dataDir,
+    trustedCodexExecutables: [codex, codexAlias],
+    trustedAgyExecutables: [agy],
+  });
+  const home = homedir();
+  const unrelated = `keep ${codex}-helper and prefix-I${home}/project/headers`;
+  try {
+    await expectRedactedEvents(
+      {
+        codex: [
+          `started ${codex} successfully`,
+          codexAlias,
+          realpathSync(codexAlias),
+          `file://${codex}?debug=1`,
+          `spawn (${codex})`,
+        ],
+        agy: [agy, realpathSync(agy)],
+        paths: [
+          `-I${home}/project/headers`,
+          `-I${home} -L${home}/lib`,
+          `-L${home}/project/lib`,
+          `-isystem${home}/sdk/include`,
+          `-iquote${home}/project/include`,
+          `file://${home}/work/input`,
+          `include=${home}/project/headers`,
+          `path:${home}/project/lib`,
+        ],
+        unrelated,
+      },
+      {
+        codex: [
+          'started [codex-executable:0] successfully',
+          '[codex-executable:1]',
+          '[codex-executable:1]',
+          'file://[codex-executable:0]?debug=1',
+          'spawn ([codex-executable:0])',
+        ],
+        agy: ['[agy-executable:0]', '[agy-executable:0]'],
+        paths: [
+          '-I[home]/project/headers',
+          '-I[home] -L[home]/lib',
+          '-L[home]/project/lib',
+          '-isystem[home]/sdk/include',
+          '-iquote[home]/project/include',
+          'file://[home]/work/input',
+          'include=[home]/project/headers',
+          'path:[home]/project/lib',
+        ],
+        unrelated,
+      },
+      server,
+      dataDir,
+    );
+  } finally {
+    await server.close();
+  }
+});
 
 it('recursively removes credential keys without dropping ordinary workflow fields', async () => {
   const keys = [

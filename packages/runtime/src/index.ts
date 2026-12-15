@@ -4,6 +4,7 @@ export { type DriverOptions, DriverService } from './driver.js';
 export {
   hostCompiler,
   hostPython,
+  hostToolProbeEnvironment,
   hostToolVersion,
   resolveHostTool,
 } from './execution/host-tools.js';

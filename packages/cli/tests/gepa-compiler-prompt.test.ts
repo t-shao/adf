@@ -2,8 +2,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hostPython } from '@adf/runtime';
-import { expect, it } from 'vitest';
-import { runOptimizer } from '../../../benchmarks/gepa-compiler-prompt/bridge.mjs';
+import { expect, it, vi } from 'vitest';
+import { readGepaVersion, runOptimizer } from '../../../benchmarks/gepa-compiler-prompt/bridge.mjs';
 import {
   checkCodexLogin,
   codexLoginHome,
@@ -32,6 +32,37 @@ const improve = 'fixture-improve';
 const regress = 'fixture-regress';
 const regressLater = 'fixture-regress-later';
 const invalid = 'fixture-invalid';
+
+it('probes the GEPA version without exposing reflection or adapter credentials', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-version-'));
+  try {
+    const executable = join(directory, 'python-fixture');
+    writeFileSync(
+      executable,
+      `#!/bin/sh
+set -eu
+test "$1 $2" = '-I -c'
+test -z "\${ADF_CODEX_API_KEY+x}\${GEPA_REFLECTION_API_KEY+x}\${OPENAI_API_KEY+x}"
+test -z "\${CODEX_HOME+x}\${AGY_HOME+x}"
+printf '0.1.4\\n'
+`,
+      { mode: 0o700 },
+    );
+    for (const name of [
+      'ADF_CODEX_API_KEY',
+      'GEPA_REFLECTION_API_KEY',
+      'OPENAI_API_KEY',
+      'CODEX_HOME',
+      'AGY_HOME',
+    ]) {
+      vi.stubEnv(name, 'synthetic-host-value');
+    }
+    expect(readGepaVersion(executable)).toBe('0.1.4');
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it('[os-agent] stages only the selected Codex login for GEPA reflection', () => {
   const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-login-fixture-'));

@@ -978,6 +978,94 @@ it('rejects Codex stdin ports that are unknown, repeated or also mapped to a fil
   }
 });
 
+const stdinInstructions = 'Review the draft.';
+const stdinByteLimit = 65_536;
+function stdinPromptWithDraft(text: string): string {
+  return `${stdinInstructions}\n\n[Input draft contents]\n${text}\n[End of input draft]`;
+}
+const exactStdinText = `é${'x'.repeat(stdinByteLimit - Buffer.byteLength(stdinPromptWithDraft('é')))}`;
+
+it.each([
+  { name: 'accepts a complete 65,536-byte prompt', blobs: [Buffer.from(exactStdinText)] },
+  {
+    name: 'rejects one oversized input',
+    blobs: [Buffer.alloc(stdinByteLimit + 1, 'x')],
+    error: 'blob_size_exceeded',
+  },
+  {
+    name: 'rejects a complete prompt one byte over the limit',
+    blobs: [Buffer.from(`${exactStdinText}x`)],
+    error: 'blob_size_exceeded',
+  },
+  {
+    name: 'rejects inputs exceeding the limit in aggregate',
+    blobs: [Buffer.alloc(32_768, 'x'), Buffer.alloc(32_769, 'y')],
+    error: 'blob_size_exceeded',
+  },
+  {
+    name: 'rejects invalid UTF-8',
+    blobs: [Buffer.from([0xc3, 0x28])],
+    error: TypeError,
+  },
+])('Codex stdinInputs $name', async ({ blobs, error }) => {
+  const node = fakeNode(join(directory, 'codex'));
+  const ports = ['draft', 'context'].slice(0, blobs.length);
+  const inputs = await Promise.all(
+    ports.map(async (port, index) => ({
+      consumerPort: port,
+      ref: {
+        id: port,
+        version: 1,
+        kind: 'file' as const,
+        digest: (await driver.blobs.putBytes(blobs[index]!)).digest,
+        producerAttemptId: null,
+        parents: [],
+      },
+    })),
+  );
+  const envelope = {
+    plugin: node.runner,
+    inputs,
+    instructions: stdinInstructions,
+    payload: {
+      config: { ...node.config, stdinInputs: ports, outputSpecs: {} },
+      executable: node.config.executable,
+    },
+    envelopeDigest: 'test',
+  };
+  const runManagedProcess = vi.fn<ExecutionCapabilities['runManagedProcess']>(async () => ({
+    exitCode: 0,
+    signal: null,
+    timedOut: false,
+    durationMs: 1,
+    stdoutPreview: '',
+    stderrPreview: '',
+  }));
+  const capabilities: Pick<
+    ExecutionCapabilities,
+    'workspaceDir' | 'readBlobBytes' | 'runManagedProcess'
+  > = {
+    workspaceDir: directory,
+    readBlobBytes: async (digest, maxBytes) => driver.blobs.read(digest, maxBytes),
+    runManagedProcess,
+  };
+  const execution = codexPlugin.execute(envelope, capabilities as ExecutionCapabilities);
+  if (error !== undefined) {
+    await expect(execution).rejects.toThrow(error);
+    expect(runManagedProcess).not.toHaveBeenCalled();
+    return;
+  }
+  await expect(execution).resolves.toStrictEqual({
+    status: 'succeeded',
+    outcome: 'ok',
+    outputs: {},
+  });
+  expect(runManagedProcess).toHaveBeenCalledTimes(1);
+  const stdin = runManagedProcess.mock.calls[0]?.[0].stdin;
+  expect(stdin).toBe(stdinPromptWithDraft(exactStdinText));
+  expect(Buffer.byteLength(stdin!)).toBe(stdinByteLimit);
+});
+
 it('rejects auto and implicit Codex activation modes', () => {
   const node = fakeNode(join(directory, 'codex'));
   const { activationMode: _mode, ...implicit } = node;

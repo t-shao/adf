@@ -57,6 +57,35 @@ it('validates a compiler symlink target while preserving its invocation name', (
   expect(() => hostCompiler()).toThrow('Host tool unavailable');
 });
 
+it('keeps host credentials and unrelated variables out of tool version probes', () => {
+  const executable = join(directory, 'version-fixture');
+  writeFileSync(
+    executable,
+    `#!/bin/sh
+set -eu
+test "$1" = --version
+test "$PATH" = /usr/bin:/bin
+test -z "\${ADF_CODEX_API_KEY+x}\${GEPA_REFLECTION_API_KEY+x}\${OPENAI_API_KEY+x}"
+test -z "\${CODEX_HOME+x}\${AGY_HOME+x}\${CUSTOM_TOKEN+x}\${UNRELATED_HOST_VALUE+x}"
+printf 'fixture 1.2.3\\n'
+`,
+    { mode: 0o700 },
+  );
+  vi.stubEnv('PATH', '/usr/bin:/bin');
+  for (const name of [
+    'ADF_CODEX_API_KEY',
+    'GEPA_REFLECTION_API_KEY',
+    'OPENAI_API_KEY',
+    'CODEX_HOME',
+    'AGY_HOME',
+    'CUSTOM_TOKEN',
+    'UNRELATED_HOST_VALUE',
+  ]) {
+    vi.stubEnv(name, 'synthetic-host-value');
+  }
+  expect(hostToolVersion(executable)).toBe('fixture 1.2.3');
+});
+
 it('links a trusted static C++ fixture with the configured host compiler driver', () => {
   const source = join(directory, 'static.cpp');
   const executable = join(directory, 'static');

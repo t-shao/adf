@@ -10,7 +10,7 @@
 ## 1. 目标、硬约束与已确认决策
 
 Stage 3 采用 **路线 B** 分两段交付，再统一冻结 v1：
-- **Stage 3A（公开入口打通 + 三语言互通 + `agy@1` + 标杆 A/B 验收）**：让 Python / C++ / Rust 三种宿主真正通过同一 `adf.rpc/v1` 协议驱动本地 Driver，补齐 `agy@1` 适配器并使标杆 A、B 全部从正式公开入口（stdio / CLI / Web）端到端通过。
+- **Stage 3A（公开入口、Python 客户端、`agy@1` 与标杆 A/B 验收）**：通过 Python 客户端和真实本地 Driver 验证 `adf.rpc/v1` 互操作，补齐 `agy@1` 适配器，并从正式公开入口（stdio / CLI / Web）端到端验证标杆 A、B。
 - **Stage 3B（轻量友好用户入口）**：在不新增 Kernel 状态、不新增 SQLite 表、不新增 RPC 方法、不引入重型前端构建链的前提下，补齐 **YAML 声明式模板 CLI** 与 **零构建 Web Inspector**，让单人日常使用全程无需手写底层 `GraphBundle` JSON，并用真实人机交互验证协议顺手度后完成 v1 冻结。
 
 ### 1.1 五条硬约束
@@ -23,7 +23,7 @@ Stage 3 采用 **路线 B** 分两段交付，再统一冻结 v1：
 ### 1.2 已确认的四项产品与范围决策
 | 决策项 | 已确认方案 |
 |---|---|
-| **客户端与冻结口径** | 当前主分支持续验证 Python 客户端。Python / C++ / Rust 实跑统一互操作矩阵仍是 v1 冻结条件。 |
+| **客户端与冻结口径** | Python 客户端在主线对真实 Driver 跑通统一互操作矩阵是 v1 冻结条件。C++ 和 Rust 客户端及其验收记录保留在 Git 历史中。 |
 | **真实 Agent CLI 验收** | 离线确定性测试（Fake CLI）全覆盖 `codex@1` 与 `agy@1`；真实 CLI 由 **Codex** 跑通标杆 A 多轮寻优，**AGY**（`正确配置的 AGY executable`）跑通至少一次真实隔离生成 + 独立硬验证闭环并留脱敏证据。 |
 | **标杆 B 检查点与提案归因** | 受控 `EvalGate` 对比同时支持 **位置①（进入 Loop 前，`prepare_baseline` 刚完成）** 与 **位置②（Loop 内第 1 轮步骤 B 完成后）**；完整 `EvolutionProposal` 存入现有 CAS 并将其摘要绑定进 `ControlledExperimentSpec`，`compare` 严格核对左右分支 `bundleDigest` 与固定 `evalSpecDigest`，支持仅凭 `dataDir` 重启后完整追溯。 |
 | **3B 模板格式与友好入口** | 面向人的模板配置**统一仅采用 YAML**（`adf.yaml`，严格 YAML 1.2 解析仅位于 `@adf/cli`）；机器接口（stdio RPC、canonical `WorkflowBundle`、`--json`、低级 `--bundle`）保持 JSON。内置 2 套模板（`compiler-opt`、`bug-triage`）+ 零构建 Web Inspector。 |
@@ -219,12 +219,14 @@ Inspector 使用原生 HTML/CSS/ESM，监听 `127.0.0.1`。API 校验唯一且�
 
 Web 启动时读取一次主机策略，将策略及同目录下存在的 `consent.json` 保存到临时目录，文件权限均为 `0600`。Driver 使用这份快照初始化，随后临时目录被清理。附着已有 Owner 时，响应头 `X-ADF-Policy-Synced: false` 表示当前 Web 进程无法确认凭据脱敏规则与 Owner 同步。JSON 和预览文本递归脱敏凭据与宿主路径，鉴权附件提供原始字节。
 
+宿主路径脱敏覆盖配置的受信 Codex / AGY 可执行路径及可解析的实际路径，也识别 URI 和常见编译器选项中的宿主根路径。变更预览目标或模式、发起新预览时立即清除当前提交确认。预览失败时须重新成功预览才能提交。
+
 ---
 
 ## 4. v1 跨语言协议与插件/评测契约冻结清单
 
 当 Stage 3A 与 Stage 3B 全部完成并通过独立验证后，在 `docs/design/v1-contract-freeze.md`（或更新架构总览状态）正式冻结以下契约：
-1. **线协议冻结（`adf.rpc/v1`）**：NDJSON UTF-8 字节分帧、`OversizedCasSpill` 溢出语义、15 个标准 RPC 方法签名与错误码区间、幂等键冲突语义；经 Python / C++ / Rust 三语言实跑矩阵验证。
+1. **线协议冻结（`adf.rpc/v1`）**：通过 Python 客户端实跑统一互操作矩阵，验证 NDJSON UTF-8 字节分帧、`OversizedCasSpill` 溢出语义、15 个标准 RPC 方法签名与错误码区间，以及幂等键冲突语义。
 2. **内核 IR 与评测契约冻结（`wf.ir/v1`）**：`WorkflowBundle`、`CompiledEnvelope`、`EvaluationReport`、`Trajectory`、`EvolutionProposal`、`EvalGateSpec` / `EvalGateVerdict` 的 canonical JSON 与摘要口径。
 3. **插件边界冻结（`@adf/plugin-sdk`）**：`RunnerPlugin`（`compile` / `execute` / `collectResult`）、`builtin:router@1`、`shell-exec@1`、`shell-evaluator@1`、`codex@1`、`agy@1` 的隔离、显式激活与恢复契约。
 
@@ -237,7 +239,7 @@ Web 启动时读取一次主机策略，将策略及同目录下存在的 `conse
 | 切片 | 内容 | 核心验收标准 |
 |---|---|---|
 | **3A-1 · 公开入口策略 + `agy@1`** | 打通 `stdio-entry` / CLI / Web 宿主策略与按 adapter 隔离的凭据；实现 `agy@1` 插件、macOS Debug 隔离与尝试私有长输出采集；补齐 Fake AGY 集成测试 + 真实 AGY 闭环脚本。 | 通过 stdio 创建受信外部节点 Fork，并通过 `adf web` 执行操作和查看结果；Fake AGY 全绿；真实 `正确配置的 AGY executable` 闭环产出脱敏证据并通过 16 项硬验证。 |
-| **3A-2 · 薄客户端互通** | 当前主分支交付 Python 客户端与共享互操作矩阵套件（`C1`–`C4`）；C++17 / Rust 客户端交付暂缓。 | Python、C++、Rust 全部对真实 `adf serve-stdio` 跑通 `C1`–`C4`（含 spill、幂等重试、控制流）。 |
+| **3A-2 · 薄客户端互通** | 主线交付 Python 客户端与共享互操作矩阵套件（`C1`–`C4`）。 | Python 客户端对真实 `adf serve-stdio` 跑通 `C1`–`C4`（含 spill、幂等重试、控制流）。 |
 | **3A-3 · 标杆 A & B 完整公开入口验收** | 补齐 `compare.ts` 位置①检查点支持与 CAS `EvolutionProposal` 严格归因校验；交付标杆 A（固定夹具跨重启 + 真实 Codex 多轮）与标杆 B（位置①+②双检查点 `accept/reject` + 前缀篡改 + 零污染）端到端验收。 | 标杆 A & B 全部从公开入口跑通；删除构建目录并重启 Driver 后取回 C3 重验通过；提案可重启追溯。 |
 | **3B-1 · YAML 模板层与顺手 CLI** | 在 `@adf/cli` 引入严格 YAML 1.2 模板展开器、`compiler-opt` / `bug-triage` 两套内置模板、`adf init`、人类可读输出与 `adf web --open`。 | 从零执行 `adf init` → 编辑 YAML → `adf run` → `adf inspect` 全程无需手写底层 JSON；`@adf/kernel` 仍保持零外部依赖。 |
 | **3B-2 · 零构建 Web Inspector 与 v1 冻结** | 验证 Inspector 的观测、操作控制、事件追页和脱敏；通过 CLI 或 stdio 验证标杆 A/B。 | CLI 启动运行，Inspector 查看时间线、信封 Diff 和已有实验 verdict；全量门禁与独立 `codex_verify` 通过。 |
@@ -281,9 +283,8 @@ Agent 后端标识（当前 `seatbelt`）；权限摘要包含该标识。启动
 Codex 既有权限结构不变；AGY 的 Production 权限仍为 `attempt-workspace`，不得将其理解为
 真实 Debug OS 隔离。
 
-薄客户端使用系统 SHA-256 实现，不增加在线依赖；Linux C++ 写入断开的管道按线程屏蔽和
-消费本次 SIGPIPE，不更改宿主进程全局信号处置。完整 C1–C4 继续使用真实 Driver 入口，
-其中 C4 必须预检真实候选隔离；portable 签名与传输测试 C1–C3 不宣称 C4 通过。
+Python 客户端使用标准库 SHA-256 实现。完整 C1–C4 使用真实 Driver 入口，其中 C4
+必须预检真实候选隔离。Portable 套件覆盖 C1–C3 的签名与传输测试。
 
 
 ### Linux Debug Agent 控制面分离（目标 B）

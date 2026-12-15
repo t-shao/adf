@@ -628,44 +628,46 @@ function renderEnvelope(parent, result) {
     for (const note of result.dryRun.lateBoundNotes ?? []) append(parent, 'p', note, 'quiet');
   }
 }
+function clearPreview() {
+  previewRevision++;
+  lastEnvelope = undefined;
+  element('reference').disabled = true;
+  element('envelope').replaceChildren();
+  renderDiff();
+}
 async function preview() {
+  clearPreview();
   const mode = value('mode');
   const runId = currentRun;
   const target = value('target').trim();
   if (!target) throw new Error('Enter an attempt or activation ID');
-  const request = ++previewRevision;
+  const request = previewRevision;
   const revision = selectionRevision;
+  const isCurrent = () => revision === selectionRevision && request === previewRevision;
   const result = await rpc('preview', {
     mode,
     runId,
     ...(mode === 'recorded' ? { attemptId: target } : { targetActivationId: target }),
   });
-  if (revision !== selectionRevision || request !== previewRevision) return;
+  if (!isCurrent()) return;
+  const parent = element('envelope');
+  renderEnvelope(parent, result);
   lastEnvelope = result.status === 'compiled' ? result : undefined;
   element('reference').disabled = !lastEnvelope;
-  const parent = element('envelope');
-  parent.replaceChildren();
-  renderEnvelope(parent, result);
   renderDiff();
   const waiting = state.waitingReasons.some(
     (reason) => reason.code === 'awaiting_submit' && reason.activationId === target,
   );
   if (mode === 'activation' && state.run.status === 'running' && waiting) {
+    const submit = (params) => {
+      if (isCurrent()) return mutate('submit', { targetActivationId: target, ...params }, runId);
+    };
     if (result.status === 'compiled') {
       button(parent, 'Submit confirmed envelope', () =>
-        mutate(
-          'submit',
-          {
-            targetActivationId: target,
-            expectedEnvelopeDigest: result.envelopeDigest,
-          },
-          runId,
-        ),
+        submit({ expectedEnvelopeDigest: result.envelopeDigest }),
       );
     } else if (result.status === 'not_exec') {
-      button(parent, 'Submit activation', () =>
-        mutate('submit', { targetActivationId: target }, runId),
-      );
+      button(parent, 'Submit activation', () => submit({}));
     }
   }
 }
@@ -752,6 +754,8 @@ element('runs').onchange = () => {
   selectRun(value('runs'));
   guarded(events);
 };
+element('target').oninput = clearPreview;
+element('mode').onchange = clearPreview;
 element('preview').onclick = () => guarded(preview);
 element('reference').onclick = () => {
   reference = lastEnvelope?.envelope;

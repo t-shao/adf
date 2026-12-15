@@ -104,7 +104,7 @@ CLI 参数解析及输出保持实际运行。对照实验的工具链/权限证
 原 69 项逐项分类见 [Portable 测试审计](portable-test-audit.md)，仅 12 项真正依赖真实
 OS 隔离或编译执行的系统用例仍按能力门禁排除。
 
-Linux 真实 Agent + Candidate 双层方案、宿主前置条件、验证步骤与 12 项系统门禁详见
+Linux 真实 Agent + Candidate 双层方案、宿主前置条件、验证步骤与 14 项系统门禁详见
 [目标 B：Linux 真实隔离验收](linux-isolation-acceptance.md)。开发和真实系统验证分别
 使用 portable/system profile。CI 两平台尝试实际完整 system，预检不足显式失败；
 授权、具备能力的自建 runner 可通过手动 readiness workflow 验收。仓库维护者在通过

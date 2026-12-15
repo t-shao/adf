@@ -1,12 +1,27 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { hostToolProbeEnvironment } from '../../packages/runtime/dist/index.js';
 import { experimentPath } from './workflow.mjs';
 
 const callbackKinds = new Set(['evaluate', 'reflect', 'proposal']);
+
+export function readGepaVersion(python) {
+  return execFileSync(
+    python,
+    ['-I', '-c', 'from importlib.metadata import version; import gepa; print(version("gepa"))'],
+    {
+      env: hostToolProbeEnvironment(),
+      encoding: 'utf8',
+      timeout: 15_000,
+      maxBuffer: 16 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
+  ).trim();
+}
 
 export async function runOptimizer({ python, config, transcript, callback }) {
   // No host credentials, paths to CAS or held-out data are passed as optimizer inputs.

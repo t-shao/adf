@@ -69,7 +69,7 @@ build 内物化。内层受信退出协议和 Bubblewrap 私有 status FD 使 se
   kernel 已启用 Landlock LSM；**版本号不等于能力**。
 - 宿主不满足上述条件时，owner 可签署 `consent.json` 选择
   [Unisolated 部署](unisolated-deployment.md)。该部署没有任何 OS 隔离边界，只由同意文件
-  约束能力范围；其运行结论不构成这里的验收等级，也不能代替 12 项系统用例。
+  约束能力范围；其运行结论不构成这里的验收等级，也不能代替 14 项系统用例。
 - 具备真正 rootless user namespace、mount、PID、IPC、UTS、network namespace；
   系统提供 root-owned、非 setuid/setgid、非组/其他可写的 /usr/bin/bwrap；
   推荐 Bubblewrap ≥ 0.8，并且支持 disable-userns、die-with-parent、sync-fd、
@@ -107,7 +107,7 @@ CI 在 Linux 和 macOS hosted runner 尝试真实完整系统门禁，能力不�
 runner 上进行完整验收。该 runner 必须为专用、无真实凭据的受信测试环境，并提前
 安装上述依赖。不在普通 PR 上盲目使用具有特权的自建 runner。
 
-## 4. 剩余 12 项系统测试逐项验收
+## 4. 真实隔离系统测试逐项验收
 
 | # | 测试 | 真实通过条件 |
 |---:|---|---|
@@ -118,14 +118,16 @@ runner 上进行完整验收。该 runner 必须为专用、无真实凭据的�
 | 5 | Runtime Stage2B — 编译器不可用 | 缺工具/隔离 setup 与普通编译失败区别明确，无伪造 EvalReport |
 | 6 | Runtime Stage2C — Debug Codex | 仅显式 auth 可用；host 读写拒绝；真实 supervisor lock/proof 不可访问，凭据清理；取消后无继续写入，持久停止证明有效 |
 | 7 | Runtime Stage3A2 — Debug AGY | 仅专用凭据，owner-approved root 只读；host 私有读写拒绝；AGY settings 只读、raw result/lock 拒绝篡改，捕获完整结果及凭据清理 |
-| 8 | CLI Studio — 启动策略快照和 owner | 实际独立 owner、真实进程凭据注入、政策快照一致及脱敏，无错误声称同步 |
+| 8 | CLI Web Inspector — 启动策略快照和 owner | 实际独立 owner、真实进程凭据注入、策略快照一致及脱敏，准确报告附着外部 owner 时的同步状态 |
 | 9 | CLI Benchmark A — 实编译四轮 | 四轮真实候选执行、持久化、独立恢复 C3、真实数值等价验证 |
 | 10 | CLI Benchmark A — mock Codex + 真实 timing | 真实隔离下运行假 CLI，实际编译与计时，明确 mock，无模型调用 |
 | 11 | CLI Stage3A1 — serve-stdio | real owner 策略拒绝/接受正确；实际 verifier 凭据隔离、对照比较正确 |
 | 12 | CLI Stage3A1 — Web | HTTP 真实 owner 策略不可越权；实际 verifier 凭据隔离、对照比较正确 |
+| 13 | Runtime Stage2C — Codex stdin | 绑定输入通过受监督进程的 stdin 完整传递，无工作区文件或命令行参数副本 |
+| 14 | CLI GEPA — Codex 登录 | 隔离进程只收到选定的登录材料，宿主原始登录文件不可读，其他凭据和设置未注入 |
 
-硬门禁：12/12 在真实 Linux 通过且无 skipped；全量 system 与 Linux native C1–C4 通过；
-macOS system 与 native C1–C4 无回归。任何失败须保留实际错误和失败测试名，不能改
+硬门禁要求全部 `[os-agent]` 和 `[os-candidate]` 用例在真实 Linux 通过且无跳过，
+Linux 和 macOS 的完整 system 套件及 Python C1–C4 均须通过。任何失败须保留实际错误和失败测试名，不能改
 profile、删除断言、扩大挂载权限或用 synthetic host 代替真实后端。保留原始测试报告、
 capability 诊断、kernel/工具版本及 CI run 证据，才可把目标 B 标记完成。
 

@@ -93,7 +93,7 @@ jobs:
           /usr/bin/xcrun --sdk macosx --show-sdk-path
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Linux dedicated real isolation acceptance (12 tests)
+      - name: Linux real OS isolation acceptance
         if: runner.os == 'Linux'
         run: pnpm test:isolation
       - name: Real OS isolation and offline integration

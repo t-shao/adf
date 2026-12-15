@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, release } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -6,11 +6,13 @@ import { parseArgs } from 'node:util';
 import {
   hostCompiler,
   hostPython,
+  hostToolProbeEnvironment,
   hostToolVersion,
   inspectIsolationCapabilities,
   resolveHostTool,
 } from '../../packages/runtime/dist/index.js';
 import { digest } from '../stage3a-benchmark-a-real/host.mjs';
+import { readGepaVersion } from './bridge.mjs';
 import { checkCodexLogin, codexLoginHome, reflectWithCodex } from './codex-login.mjs';
 import { runExperiment } from './experiment.mjs';
 import {
@@ -155,16 +157,12 @@ async function main(values) {
     throw new Error('Use a private state directory owned by the experiment user (chmod 700)');
   }
   const python = resolve(values.python); // Preserve the venv invocation path.
-  const gepaVersion = execFileSync(
-    python,
-    ['-I', '-c', 'from importlib.metadata import version; import gepa; print(version("gepa"))'],
-    { encoding: 'utf8', timeout: 15_000 },
-  ).trim();
+  const gepaVersion = readGepaVersion(python);
   if (gepaVersion !== '0.1.4') throw new Error('This experiment requires gepa==0.1.4');
   const probe = spawnSync(
     process.execPath,
     [experimentPath('../../scripts/check-isolation.mjs'), '--require', 'all'],
-    { encoding: 'utf8', timeout: 20_000 },
+    { env: hostToolProbeEnvironment(), encoding: 'utf8', timeout: 20_000 },
   );
   if (probe.status !== 0) throw new Error('Strict ADF isolation preflight failed');
   const settings = {

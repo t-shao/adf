@@ -30,8 +30,14 @@ export function resolveHostTool(configured: string): string {
   return resolveConfiguredHostTool(configured, false);
 }
 
+export function hostToolProbeEnvironment(): NodeJS.ProcessEnv {
+  const { PATH, HOME, TMPDIR, LANG, LC_ALL, DEVELOPER_DIR, SDKROOT } = process.env;
+  return { PATH, HOME, TMPDIR, LANG, LC_ALL, DEVELOPER_DIR, SDKROOT };
+}
+
 export function hostToolVersion(executable: string): string {
   const version = execFileSync(executable, ['--version'], {
+    env: hostToolProbeEnvironment(),
     encoding: 'utf8',
     timeout: 5000,
     maxBuffer: 16 * 1024,

@@ -64,10 +64,10 @@ function send(
   response.end(body);
 }
 
-type HostRoot = { readonly path: string; readonly label: string };
+type HostRoot = { readonly path: string; readonly label: string; readonly executable?: true };
 
 function hostRoots(options: WebOptions): HostRoot[] {
-  const roots = [
+  const roots: HostRoot[] = [
     { path: options.dataDir, label: '[dataDir]' },
     ...Object.entries(options.repositories ?? {}).map(([id, path]) => ({
       path,
@@ -77,6 +77,20 @@ function hostRoots(options: WebOptions): HostRoot[] {
       path,
       label: `[allowRoot:${index}]`,
     })),
+    ...(options.trustedCodexExecutables ?? []).map(
+      (path, index): HostRoot => ({
+        path,
+        label: `[codex-executable:${index}]`,
+        executable: true,
+      }),
+    ),
+    ...(options.trustedAgyExecutables ?? []).map(
+      (path, index): HostRoot => ({
+        path,
+        label: `[agy-executable:${index}]`,
+        executable: true,
+      }),
+    ),
     { path: homedir(), label: '[home]' },
     { path: tmpdir(), label: '[tmpdir]' },
     { path: '/tmp', label: '[tmpdir]' },
@@ -122,6 +136,8 @@ const standaloneCredential = new RegExp(
   'gi',
 );
 
+const hostPathPrefix = String.raw`(^|(?<![\w/.-])(?:[a-zA-Z][\w+.-]*://|-[a-zA-Z][\w-]*)|[^\w/])`;
+
 function redactString(
   value: string,
   roots: readonly HostRoot[],
@@ -129,10 +145,15 @@ function redactString(
 ): string {
   let redacted = value;
   for (const secret of secrets) redacted = redacted.replaceAll(secret, '[redacted credential]');
-  for (const { path, label } of roots) {
+  for (const { path, label, executable } of roots) {
     const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // A directory path can continue after a space, as in "/tmp/project two/file.cpp",
+    // whereas another CLI option (" -L...") or line end terminates the root token.
+    const end = executable
+      ? String.raw`(?=/|[\s"'<>:;,?#)\]}]|$)`
+      : String.raw`(?=/|["'<>:;,?#)\]}\r\n]|[ \t]+(?=-)|[ \t]*$)`;
     redacted = redacted.replace(
-      new RegExp(`(^|[^\\w/])${escaped}(?=/|["'<>:\\r\\n]|$)`, 'g'),
+      new RegExp(`${hostPathPrefix}${escaped}${end}`, 'g'),
       (_, prefix) => prefix + label,
     );
   }
