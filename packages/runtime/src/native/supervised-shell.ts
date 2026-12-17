@@ -25,6 +25,7 @@ interface ShellRequest {
   readonly role: string;
   readonly node: ExecStepNode;
   readonly inputs: Readonly<Record<string, ArtifactRef>>;
+  readonly expectedEnvelopeDigest?: string;
 }
 
 /**
@@ -90,14 +91,30 @@ export class NativeSupervisedShell {
     }
   }
 
-  private async executeLocked(request: ShellRequest) {
+  previewEnvelopeDigest(request: ShellRequest): string {
+    return this.compile(request).envelope.envelopeDigest;
+  }
+
+  private compile(request: ShellRequest) {
     const baseline = { runMode: 'debug', parameters: {} } as const;
-    const { envelope, bindings } = compileNativeStep(this.compiler, this.policy, this.blobs, {
-      nodeId: request.role,
-      node: request.node,
-      artifacts: request.inputs,
+    return {
       baseline,
-    });
+      ...compileNativeStep(this.compiler, this.policy, this.blobs, {
+        nodeId: request.role,
+        node: request.node,
+        artifacts: request.inputs,
+        baseline,
+      }),
+    };
+  }
+
+  private async executeLocked(request: ShellRequest) {
+    const { baseline, envelope, bindings } = this.compile(request);
+    if (
+      request.expectedEnvelopeDigest !== undefined &&
+      request.expectedEnvelopeDigest !== envelope.envelopeDigest
+    )
+      throw new Error('Native approval does not match the compiled envelope');
     const identity = computeCanonicalDigest(['native-process/v1', request.runId, request.key]);
     const binding = {
       key: identity,

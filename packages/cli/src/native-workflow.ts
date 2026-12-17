@@ -131,6 +131,7 @@ function localWorker(
   return {
     async executeStep(request) {
       if (!runner) throw new Error('Native status cannot execute steps');
+      let expectedEnvelopeDigest: string | undefined;
       if (request.node.runner.id === 'codex') {
         const { promptRef, memories, executable, model, sandbox } = request.node.config;
         const asset = (ref: unknown) => {
@@ -143,6 +144,11 @@ function localWorker(
             throw new Error('Missing Codex approval asset');
           return blobs.read(ref.digest, 64 * 1024).toString('utf8');
         };
+        expectedEnvelopeDigest = runner.previewEnvelopeDigest({
+          ...request,
+          runId,
+          manifestDigest,
+        });
         const requestReview = {
           kind: 'codex_execution',
           step: request.role,
@@ -152,7 +158,8 @@ function localWorker(
           inputs: Object.keys(request.inputs),
           prompt: asset(promptRef),
           memories: Array.isArray(memories) ? memories.map(asset) : [],
-          binding: digest([manifestDigest, request]),
+          envelopeDigest: expectedEnvelopeDigest,
+          binding: digest([manifestDigest, request, expectedEnvelopeDigest]),
         };
         const response: unknown = interrupt(requestReview);
         if (!response || typeof response !== 'object' || !('decision' in response))
@@ -163,7 +170,12 @@ function localWorker(
         if (decision === 'reject') throw new NativeExecutionDeclined();
         if (decision !== 'approve') throw new Error('Invalid Codex execution approval');
       }
-      const result = await runner.executeStep({ ...request, runId, manifestDigest });
+      const result = await runner.executeStep({
+        ...request,
+        runId,
+        manifestDigest,
+        ...(expectedEnvelopeDigest === undefined ? {} : { expectedEnvelopeDigest }),
+      });
       for (const artifact of Object.values(result.outputs)) await record(artifact);
       return result;
     },

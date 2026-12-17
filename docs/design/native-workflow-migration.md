@@ -121,7 +121,8 @@ flag for status, decisions and recovery. The owner manifest pins the policy
 and executable bytes. Use the real executable path rather than a symlink.
 
 Each Codex step pauses before dispatch. `adf native status` shows the step,
-model, permissions, prompt and input ports. Review it, then use
+model, permissions, prompt, input ports and the compiled envelope digest. Dispatch
+compiles again and verifies the same digest before creating a process. Review it, then use
 `adf native decide --approval ID --outcome approve|reject`. Approving a
 diagnosis does not approve a later fix. A rejected execution ends the run
 without dispatch, and a stale decision cannot advance a different step.

@@ -150,7 +150,11 @@ if test -f diagnosis; then printf fixed > candidate; else printf diagnosis > dia
     const state = join(dir, 'accept');
     expect(run(state, 'run', '--config', config).status).not.toBe(0);
     const diagnosis = checked(state, 'run', '--config', config);
-    expect(diagnosis.approval.value).toMatchObject({ kind: 'codex_execution', step: 'diagnose' });
+    expect(diagnosis.approval.value).toMatchObject({
+      kind: 'codex_execution',
+      step: 'diagnose',
+      envelopeDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
     expect(countCodex(state)).toBe(0);
     expect(checked(state, 'resume')).toEqual(diagnosis);
     writeFileSync(executable, `${script}# modified\n`, { mode: 0o700 });
@@ -159,6 +163,16 @@ if test -f diagnosis; then printf fixed > candidate; else printf diagnosis > dia
     await approveInInspector(state, executable, policy, diagnosis.approval.id);
     const review = checked(state, 'status');
     expect(countCodex(state)).toBe(1);
+    const db = new DatabaseSync(join(state, 'receipts.sqlite'), { readOnly: true });
+    try {
+      expect(
+        db
+          .prepare("SELECT envelope_digest FROM native_process_receipts WHERE runner_id='codex'")
+          .get()?.envelope_digest,
+      ).toBe(diagnosis.approval.value.envelopeDigest);
+    } finally {
+      db.close();
+    }
     expect(review.approval.value.diagnosis).toBeTruthy();
     const fix = decide(state, review.approval.id, 'approve');
     expect(fix.approval.value).toMatchObject({ kind: 'codex_execution', step: 'fix' });
