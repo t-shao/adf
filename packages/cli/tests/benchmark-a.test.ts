@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import type { EventsResult, InspectRunResult } from '@adf/protocol';
 import { expect, it } from 'vitest';
-import { startWebServer } from '../src/index.js';
+import { startWebServer } from '../src/legacy-entry.js';
 
 const execute = promisify(execFile);
 const runner = fileURLToPath(
@@ -64,7 +64,7 @@ it('[os-candidate] recovers round 3 after four fixed compiler rounds and observe
       bestReport: evidence.bestReportRef,
       verification: '16 exact numerical equivalence cases passed',
     });
-    const cliBin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+    const cliBin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
     const summary = await execute(process.execPath, [
       cliBin,
       'inspect',

@@ -13,7 +13,7 @@ import {
   registerOfflineAgent,
 } from '../../runtime/tests/fixtures/offline-host.js';
 import { browserLaunchCommand, webSessionUrl } from '../src/browser.js';
-import { parseCli, runConnectedRpcCommand } from '../src/index.js';
+import { parseCli, runConnectedRpcCommand } from '../src/legacy-entry.js';
 import {
   expandTemplateConfig,
   parseTemplateYaml,
@@ -23,7 +23,7 @@ import {
 import { openFixtureRpc } from './fixtures/offline-rpc.js';
 import { policyFile } from './fixtures/public-driver.js';
 
-const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+const bin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
 const invoke = (...args: string[]) =>
   execFileSync(process.execPath, [bin, ...args], { encoding: 'utf8' });
 

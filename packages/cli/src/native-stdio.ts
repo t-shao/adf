@@ -18,8 +18,7 @@ import {
   RpcServer,
   StdioRpcTransport,
 } from '@adf/protocol';
-import { BlobStore } from '@adf/runtime';
-import { FileLock, NativeReceipts } from '@adf/runtime/native-owner';
+import { BlobStore, FileLock, NativeReceipts } from '@adf/runtime/native-owner';
 import {
   executeNativeOwner,
   nativeExecutableFingerprint,
@@ -231,10 +230,18 @@ class NativeStdioOwner implements RpcMethodHandler {
 export async function executeNativeStdio(args: readonly string[]): Promise<number> {
   const { values } = parseArgs({
     args: [...args],
-    options: { registry: { type: 'string' }, 'data-dir': { type: 'string' } },
+    options: {
+      registry: { type: 'string' },
+      'data-dir': { type: 'string' },
+      help: { type: 'boolean' },
+    },
   });
+  if (values.help) {
+    process.stdout.write('adf serve-stdio --registry FILE --data-dir DIR\n');
+    return 0;
+  }
   if (!values.registry || !values['data-dir'])
-    throw new Error('native serve-stdio requires --registry and --data-dir');
+    throw new Error('serve-stdio requires --registry and --data-dir');
   const requested = resolve(values['data-dir']);
   mkdirSync(requested, { recursive: true, mode: 0o700 });
   const stat = lstatSync(requested);

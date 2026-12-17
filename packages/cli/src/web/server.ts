@@ -19,7 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { InitializeResult, RpcResponse } from '@adf/protocol';
 import { deploymentOf, loadHostPolicy } from '@adf/runtime';
 import { webSessionUrl } from '../browser.js';
-import { driverEntry, RpcClient } from '../index.js';
+import { driverEntry, RpcClient } from '../legacy-entry.js';
 import { exactOrigin, hasOwnerSession, send } from './session.js';
 
 const page = readFileSync(new URL('./static/index.html', import.meta.url));

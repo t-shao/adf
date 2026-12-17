@@ -96,7 +96,7 @@ it('does not silently use a standard owner when Web explicitly requests trusted-
       const cli = spawnSync(
         process.execPath,
         [
-          fileURLToPath(new URL('../dist/bin.js', import.meta.url)),
+          fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url)),
           'inspect',
           '--data-dir',
           dataDir,

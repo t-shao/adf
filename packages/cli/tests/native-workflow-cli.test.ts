@@ -15,13 +15,26 @@ import { TemplateAssets } from '../src/templates/assets.js';
 import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 
 const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+// A successful default CLI run must not even load the old Driver or Inspector.
+const guard = Buffer.from(`
+  import { registerHooks } from 'node:module';
+  registerHooks({ load(url, context, next) {
+    if (['/dist/driver.js','/dist/stdio-entry.js','/dist/legacy-entry.js','/dist/web/server.js']
+      .some(path => url.endsWith(path))) throw new Error('Legacy module reached by native CLI: ' + url);
+    return next(url, context);
+  } });
+`).toString('base64');
+const guardEnv = {
+  ...process.env,
+  NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=data:text/javascript;base64,${guard}`]
+    .filter(Boolean)
+    .join(' '),
+};
 
 async function checkBrowserEndpoint(state: string, policy: string, digest: string) {
-  const child = spawn(
-    process.execPath,
-    [cli, 'native', 'web', '--data-dir', state, '--policy', policy],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
-  );
+  const child = spawn(process.execPath, [cli, 'web', '--data-dir', state, '--policy', policy], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
   const pending = once(child, 'exit');
   const lines = createInterface({ input: child.stderr });
   try {
@@ -55,8 +68,8 @@ async function checkBrowserEndpoint(state: string, policy: string, digest: strin
 async function decideInBrowser(state: string, policy: string, approval: string, outcome: string) {
   const child = spawn(
     process.execPath,
-    [cli, 'native', 'web', '--data-dir', state, '--policy', policy, '--allow-decisions'],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
+    [cli, 'web', '--data-dir', state, '--policy', policy, '--allow-decisions'],
+    { stdio: ['ignore', 'ignore', 'pipe'], env: guardEnv },
   );
   const pending = once(child, 'exit');
   const lines = createInterface({ input: child.stderr });
@@ -141,8 +154,8 @@ async function decideInBrowser(state: string, policy: string, approval: string, 
 async function cancelInBrowser(state: string, policy: string) {
   const viewer = spawn(
     process.execPath,
-    [cli, 'native', 'web', '--data-dir', state, '--policy', policy, '--allow-cancel'],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
+    [cli, 'web', '--data-dir', state, '--policy', policy, '--allow-cancel'],
+    { stdio: ['ignore', 'ignore', 'pipe'], env: guardEnv },
   );
   const exited = once(viewer, 'exit');
   const lines = createInterface({ input: viewer.stderr });
@@ -247,6 +260,7 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
       {
         encoding: 'utf8',
         timeout: 30000,
+        env: guardEnv,
       },
     );
     expect(python.status, python.stderr).toBe(0);
@@ -258,11 +272,11 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
       artifactVerified: true,
     });
     const run = (state: string, action: string, ...rest: string[]) =>
-      spawnSync(
-        process.execPath,
-        [cli, 'native', action, '--data-dir', state, '--policy', policy, ...rest],
-        { encoding: 'utf8', timeout: 20000 },
-      );
+      spawnSync(process.execPath, [cli, action, '--data-dir', state, '--policy', policy, ...rest], {
+        encoding: 'utf8',
+        timeout: 20000,
+        env: guardEnv,
+      });
     const json = (result: ReturnType<typeof run>) => {
       expect(result.status, result.stderr).toBe(0);
       return JSON.parse(result.stdout);
@@ -326,7 +340,6 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
       process.execPath,
       [
         cli,
-        'native',
         'decide',
         '--data-dir',
         stopState,
@@ -337,7 +350,7 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
         '--outcome',
         'approve',
       ],
-      { stdio: 'ignore' },
+      { stdio: 'ignore', env: guardEnv },
     );
     const stoppedOwner = once(child, 'exit');
     const db = new DatabaseSync(join(stopState, 'receipts.sqlite'), { readOnly: true });

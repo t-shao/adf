@@ -10,7 +10,7 @@ import {
   type KernelEvent,
   type WorkflowBundle,
 } from '../../../kernel/src/index.js';
-import { parseCli, RpcClient } from '../../src/index.js';
+import { parseCli, RpcClient } from '../../src/legacy-entry.js';
 import { openFixtureRpc } from './offline-rpc.js';
 
 export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -42,7 +42,7 @@ export async function publicDriver(dataDir: string, args: string[] = [], fixture
   const connection = fixture
     ? await openFixtureRpc(parseCli(['serve-stdio', '--data-dir', dataDir, ...args]).webOptions)
     : (() => {
-        const bin = fileURLToPath(new URL('../../dist/bin.js', import.meta.url));
+        const bin = fileURLToPath(new URL('../../dist/legacy-bin.js', import.meta.url));
         const child = spawn(process.execPath, [bin, 'serve-stdio', '--data-dir', dataDir, ...args]);
         const exit = new Promise(resolve => child.once('close', resolve));
         return {

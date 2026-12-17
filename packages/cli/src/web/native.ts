@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { BlobStore } from '@adf/runtime';
+import { BlobStore } from '@adf/runtime/native-owner';
 import { openBrowser, webSessionUrl } from '../browser.js';
 import { executeNativeOwner, type NativeOwnerStatus, nativeOutputs } from '../native-workflow.js';
 import { exactOrigin, hasOwnerSession, send } from './session.js';
@@ -193,7 +193,7 @@ export async function executeNativeWeb(args: readonly string[]) {
   });
   if (values.help) {
     process.stdout.write(
-      'adf native web --data-dir DIR --policy FILE [--port N] [--open] [--allow-decisions] [--allow-cancel] [--codex-executable ABSOLUTE_PATH]\n',
+      'adf web --data-dir DIR --policy FILE [--port N] [--open] [--allow-decisions] [--allow-cancel] [--codex-executable ABSOLUTE_PATH]\n',
     );
     return 0;
   }

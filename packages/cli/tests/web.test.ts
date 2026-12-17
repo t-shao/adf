@@ -17,7 +17,7 @@ import type { EventsResult, InspectRunResult, MutationResult } from '@adf/protoc
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bundle, edge, graph } from '../../../fixtures/templates/kernel.js';
 import { bundleFor, router } from '../../runtime/tests/fixtures/workflow.js';
-import { startWebServer } from '../src/index.js';
+import { startWebServer } from '../src/legacy-entry.js';
 import {
   expandTemplateConfig,
   parseTemplateYaml,

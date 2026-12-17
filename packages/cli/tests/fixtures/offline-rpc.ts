@@ -3,7 +3,7 @@ import { RpcServer, StdioRpcTransport } from '@adf/protocol';
 import type { DriverService } from '../../../runtime/src/driver.js';
 import { loadHostPolicy } from '../../../runtime/src/policy.js';
 import { offlineDriver } from '../../../runtime/tests/fixtures/offline-host.js';
-import { RpcClient } from '../../src/index.js';
+import { RpcClient } from '../../src/legacy-entry.js';
 import type { WebOptions } from '../../src/web/server.js';
 
 export async function openFixtureOwner(options: WebOptions): Promise<DriverService> {

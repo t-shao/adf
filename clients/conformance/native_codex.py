@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
 from adf_client import Client, RpcError  # noqa: E402
 
 node, cli, registry, directory = sys.argv[1:]
-command = [node, cli, "native", "serve-stdio", "--registry", registry, "--data-dir", directory]
+command = [node, cli, "serve-stdio", "--registry", registry, "--data-dir", directory]
 with Client.open(command, {"name": "native Codex fixture", "version": "1", "language": "python"}) as client:
     submit = {"profile": "triage", "idempotencyKey": "codex-stdio"}
     try:

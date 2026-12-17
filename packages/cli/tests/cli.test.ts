@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCli } from '../src/index.js';
+import { parseCli } from '../src/legacy-entry.js';
 
 describe('CLI parameter contract', () => {
   it('maps control commands and explicit credential-free repository paths', () => {
@@ -60,7 +60,7 @@ it('owns a pure stdio channel and proxies a competing CLI to the same driver', a
   const { createInterface } = await import('node:readline');
   const { fileURLToPath } = await import('node:url');
   const directory = mkdtempSync(join(tmpdir(), 'adf-cli-'));
-  const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+  const bin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
   const child = spawn(process.execPath, [bin, 'serve-stdio', '--data-dir', directory]);
   const exited = new Promise<number | null>(resolve => child.once('exit', resolve));
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -133,7 +133,7 @@ it('runs, previews, submits, forks, reads events and cancels through durable CLI
   const { join } = await import('node:path');
   const { fileURLToPath } = await import('node:url');
   const { bundleFor, router } = await import('../../runtime/tests/fixtures/workflow.js');
-  const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+  const bin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
   const directory = mkdtempSync(join(tmpdir(), 'adf-cli-flow-'));
   const invoke = (command: string, params: Record<string, unknown>) =>
     JSON.parse(
@@ -219,7 +219,7 @@ it('routes gate, retry, abort-iteration and recovery recheck commands end to end
   const { fileURLToPath } = await import('node:url');
   const { bundleFor, router } = await import('../../runtime/tests/fixtures/workflow.js');
   const { bundle, edge, graph } = await import('../../../fixtures/templates/kernel.js');
-  const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+  const bin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
   const directory = mkdtempSync(join(tmpdir(), 'adf-cli-control-'));
   const invoke = (command: string, params: Record<string, unknown>) =>
     JSON.parse(
@@ -353,7 +353,7 @@ it('passes both repository flags through an actual CLI Run and records the froze
   const source = join(directory, 'source');
   const dataDir = join(directory, 'data');
   mkdirSync(source);
-  const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+  const bin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
   try {
     const git = (...args: string[]) =>
       execFileSync('/usr/bin/git', ['-C', source, ...args], {
@@ -428,7 +428,7 @@ it('recommends a valid reject decision for a nested reject-only Gate in the insp
   const { fileURLToPath } = await import('node:url');
   const { computeGraphDigest } = await import('@adf/kernel');
   const { bundle, edge, graph } = await import('../../../fixtures/templates/kernel.js');
-  const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+  const bin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
   const directory = mkdtempSync(join(tmpdir(), 'adf-cli-reject-only-'));
   const invoke = (command: string, params: Record<string, unknown>, machine = false) =>
     execFileSync(

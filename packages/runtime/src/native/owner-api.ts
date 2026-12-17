@@ -1,4 +1,9 @@
 /** Narrow in-process API for the local owner; not registered in remote RPC. */
+
+export { Compiler } from '../compiler.js';
+export { PluginRegistry } from '../plugins/registry.js';
+export { deploymentOf, loadHostPolicy } from '../policy.js';
+export { BlobStore } from '../storage/blob-store.js';
 export { FileLock } from '../storage/owner-lock.js';
 export { createBugTriageGraph } from './bug-triage.js';
 export { cancelNativeProcessGroup } from './cancellation.js';

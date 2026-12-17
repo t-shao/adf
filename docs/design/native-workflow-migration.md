@@ -83,10 +83,10 @@ rejects Codex, AGY, credential-bearing policies and arbitrary graph modules.
 Use a fresh private directory for each native run:
 
 ```sh
-adf native run --config template.yaml --data-dir state --policy owner-policy.json
-adf native status --data-dir state --policy owner-policy.json
-adf native decide --data-dir state --policy owner-policy.json --approval ID --outcome approve
-adf native resume --data-dir state --policy owner-policy.json
+adf run --config template.yaml --data-dir state --policy owner-policy.json
+adf status --data-dir state --policy owner-policy.json
+adf decide --data-dir state --policy owner-policy.json --approval ID --outcome approve
+adf resume --data-dir state --policy owner-policy.json
 ```
 
 The directory pins the run ID, source descriptor, steps and policy; changed
@@ -97,7 +97,7 @@ runs through the legacy Inspector or remote RPC.
 
 ### Owner-scoped stdio
 
-The optional `adf native serve-stdio` entry and the local CLI call the same
+The optional `adf serve-stdio` entry and the local CLI call the same
 typed owner implementation. The daemon owner registers profile names with
 local config and policy; RPC receives no path or solver/module arguments.
 The existing stdlib-only Python transport can reuse the pinned receipt after
@@ -120,10 +120,10 @@ by digest and configure only the Codex debug credential. Supply the same
 flag for status, decisions and recovery. The owner manifest pins the policy
 and executable bytes. Use the real executable path rather than a symlink.
 
-Each Codex step pauses before dispatch. `adf native status` shows the step,
+Each Codex step pauses before dispatch. `adf status` shows the step,
 model, permissions, prompt, input ports and the compiled envelope digest. Dispatch
 compiles again and verifies the same digest before creating a process. Review it, then use
-`adf native decide --approval ID --outcome approve|reject`. Approving a
+`adf decide --approval ID --outcome approve|reject`. Approving a
 diagnosis does not approve a later fix. A rejected execution ends the run
 without dispatch, and a stale decision cannot advance a different step.
 The trusted stock supervisor and OS isolation remain mandatory. The local Inspector accepts the same
@@ -137,7 +137,7 @@ with exact provenance.
 
 ### Native Inspector
 
-`adf native web --data-dir DIR --policy FILE` serves the current run on loopback
+`adf web --data-dir DIR --policy FILE` serves the current run on loopback
 with an owner session token. It shows the workflow, current status and published
 outputs without exposing internal run IDs or raw graph state. The download
 endpoint serves only a digest already published by this run. It is read-only by default. Run with `--allow-decisions` to let the local
@@ -154,7 +154,7 @@ receipt does not prove that its process is still running.
 
 ### Native cancellation
 
-The owner can run `adf native cancel` or start the local Inspector with
+The owner can run `adf cancel` or start the local Inspector with
 `--allow-cancel`. The owner first fences the run and its pending processes
 in the durable receipt store. The supervisor stops only a verified process
 group. The run becomes cancelled only after proof that no process can still
@@ -185,6 +185,15 @@ connecting to the old Driver. A separate stock smoke test runs real
 isolated C++ compilation and evaluation with a local Codex fixture.
 Neither test exercises a live GEPA model account.
 
+### Default entry and archival tools
+
+The shipped CLI dispatches directly to the native owner and does not import
+the legacy Driver or Inspector. Archived compatibility tests and historical
+benchmark scripts call `packages/cli/dist/legacy-bin.js` explicitly; it is not
+a package executable or a fallback for the normal CLI. Generic IR preview,
+fork and compare are archival commands; the named GEPA benchmark uses native
+checkpoint and evaluation evidence. No old state conversion is needed.
+
 ### Default cutover checklist
 
 Do not route legacy checkpoints into a native graph. A new run has one
@@ -193,7 +202,7 @@ or be explicitly archived. Verify these surfaces before changing defaults:
 
 | Surface | Native path now | Required before retiring the legacy path |
 | --- | --- | --- |
-| CLI and template entry | `adf native` for owner-admitted, credential-free `bug-triage` and `compiler-opt`; separate ticket-import pilot | Inventory in-use profiles and callers. Validate their inputs, outputs, approval behavior and recovery on the native path, or explicitly retire unused commands and profiles. |
+| CLI and template entry | `adf native` for owner-admitted `bug-triage` and `compiler-opt`; separate ticket-import pilot | Inventory in-use profiles and callers. Validate their inputs, outputs, approval behavior and recovery on the native path, or explicitly retire unused commands and profiles. |
 | RPC and Inspector | Owner-local native stdio; loopback Inspector with opt-in pending diagnosis review | Account for clients that use the legacy RPC, multi-run inspection, event cursors, preview/compare, manual submit/retry, cancel, and recheck-recovery. Do not claim parity from a similarly named operation. |
 | Agent and repository effects | Offline stock Codex adapter passed Linux isolation; native owner CLI, local Inspector and stdio profile support explicit Codex opt-in | Codex is required in v1; AGY is explicitly deferred and does not block retirement. |
 | Recovery | Local stock supervisor recovery and committed receipt replay validated | For each in-use external executor, prove that a dropped receipt does not dispatch again and that an unresolved outcome stays blocked. Verify cancel behavior if the executor is expected to support it. |

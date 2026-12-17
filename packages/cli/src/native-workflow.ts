@@ -16,18 +16,22 @@ import {
   computeCanonicalDigest as digest,
 } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import { BlobStore, Compiler, deploymentOf, loadHostPolicy, PluginRegistry } from '@adf/runtime';
 import {
+  BlobStore,
   bugTriageWorkerOperations,
+  Compiler,
   cancelNativeProcessGroup,
   compilerOptWorkerOperations,
   createBugTriageGraph,
   createCompilerOptGraph,
+  deploymentOf,
   FileLock,
+  loadHostPolicy,
   NativeExecutionDeclined,
   NativeReceipts,
   NativeSupervisedShell,
   type NativeWorkerPort,
+  PluginRegistry,
 } from '@adf/runtime/native-owner';
 import { Command, interrupt, type StateSnapshot } from '@langchain/langgraph';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
@@ -39,10 +43,12 @@ import { parseTemplateYaml } from './templates/yaml.js';
 
 const version = 'adf-native-owner/v1';
 const usage =
-  'adf native run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
-  'adf native status|resume|cancel --data-dir DIR --policy FILE\n' +
-  'adf native decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
-  'adf native web --data-dir DIR --policy FILE [--open]\n' +
+  'adf run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
+  'adf status|resume|cancel --data-dir DIR --policy FILE\n' +
+  'adf decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
+  'adf web --data-dir DIR --policy FILE [--open] [--allow-decisions] [--allow-cancel]\n' +
+  'adf serve-stdio --registry FILE --data-dir DIR\n' +
+  'adf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\n' +
   'Native Codex CLI operations also require --codex-executable ABSOLUTE_PATH.\n';
 
 function readWorkflow(path: string, codexExecutable?: string) {

@@ -11,7 +11,7 @@ sys.path.insert(0, str(HERE.parent / "python"))
 from adf_client import Client, RpcError, verify_blob  # noqa: E402
 
 node, cli, registry, directory = sys.argv[1:]
-command = [node, cli, "native", "serve-stdio", "--registry", registry, "--data-dir", directory]
+command = [node, cli, "serve-stdio", "--registry", registry, "--data-dir", directory]
 info = {"name": "native owner conformance", "version": "1", "language": "python"}
 
 

@@ -3,14 +3,14 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { RpcClient } from '../../packages/cli/dist/index.js';
+import { RpcClient } from '../../packages/cli/dist/legacy-entry.js';
 
 export function digest(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
 export async function connect(dataDir, args = []) {
-  const bin = fileURLToPath(new URL('../../packages/cli/dist/bin.js', import.meta.url));
+  const bin = fileURLToPath(new URL('../../packages/cli/dist/legacy-bin.js', import.meta.url));
   const child = spawn(process.execPath, [bin, 'serve-stdio', '--data-dir', dataDir, ...args]);
   const exit = new Promise(resolve => child.once('close', resolve));
   const client = new RpcClient(child);

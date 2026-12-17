@@ -186,26 +186,19 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 
 写新流程时从 [这个 StateGraph 定义](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) 开始。要跑并行或对照实验，见[示例说明](benchmarks/workflow-ticket-import/langgraph/README.md)。当前版本的动态派发不支持 `maxConcurrency: 1`；单槽设备的并发上限由执行器队列保证。
 
-本机有受信宿主策略时，也可以用 `adf native` 启动原生 `bug-triage` / `compiler-opt`。入口只接收受信 Shell 和真实隔离评测，不接收任意图模块。审批和续跑用同一个私有运行目录。见[本机原生 CLI](docs/design/native-workflow-migration.md#local-owner-cli)。
+### 2. 原生模板和本机 Web Inspector
 
-### 2. 已有流程：用 YAML 模板和本地 Web Inspector
-
-日常使用不需要手写底层 `WorkflowBundle` JSON。CLI 内置了两套 YAML 模板：`compiler-opt`（目标寻优）和 `bug-triage`（带人工门禁的排障修复）：
+首版默认使用 LangGraph。提供模板配置和明确的宿主执行策略后，用同一个私有运行目录查看、审批、续跑和取消：
 
 ```bash
-# 生成模板（可换为 bug-triage）
-node packages/cli/dist/bin.js init compiler-opt --out adf.yaml
-
-# 按需修改 adf.yaml 后启动运行（默认打印可读摘要，加 --json 输出原始 RPC 结果）
-node packages/cli/dist/bin.js run adf.yaml --data-dir /tmp/adf-demo
-
-# 启动本地 Web Inspector（仅监听 127.0.0.1，带会话令牌，--open 自动打开浏览器）
-node packages/cli/dist/bin.js web --data-dir /tmp/adf-demo --open
+node packages/cli/dist/bin.js run --config adf.yaml --data-dir /tmp/adf-state --policy owner-policy.json
+node packages/cli/dist/bin.js status --data-dir /tmp/adf-state --policy owner-policy.json
+node packages/cli/dist/bin.js web --data-dir /tmp/adf-state --policy owner-policy.json --open
 ```
 
-> 注：生成的 `compiler-opt` 默认使用 `codex` 生成器，运行外部模型或受信评测脚本时需要由本机启动参数（`--policy` / `--codex-executable`）显式授权；如果想先免配置离线体验完整链路，可以直接跑下一节的 `--run-mock` 标杆。
+本机 Inspector 默认只读，只监听回环地址。需要审批或取消时分别加 `--allow-decisions`、`--allow-cancel`。Codex 还需明确指定受信可执行文件。配置、审批和恢复的例子见[本机原生 CLI](docs/design/native-workflow-migration.md#local-owner-cli)；AGY 不在首版范围内。
 
-Web Inspector 使用原生 HTML/CSS/ESM。选择运行后即可查看时间线、逐轮指标、检查点、派生关系和脱敏诊断，预览已记录或待提交的信封，并比较已有实验的基线和提案。浏览器支持人工门禁、提交、重试、中断轮次、取消和重查恢复。工作流启动和派生通过 CLI 或 stdio RPC 完成。
+原先的通用 IR CLI 不再是默认入口。不部署旧 Driver；仓库里的历史比较和兼容测试通过单独的 `packages/cli/dist/legacy-bin.js` 运行。
 
 ### 3. 离线跑通编译器寻优与演化对照基准（无需 API Key）
 
@@ -228,12 +221,13 @@ node benchmarks/workflow-ticket-import/run.mjs --state-dir /tmp/adf-ticket-state
 
 ### 4. 从 Python 宿主嵌入调用
 
-Python 薄客户端仅依赖标准库，通过 `adf serve-stdio` 与常驻 Driver 通信（API 细节与 conformance 矩阵 `C1-C4` 见 [clients/README.md](clients/README.md)）：
+Python 薄客户端仅依赖标准库。默认 `adf serve-stdio` 使用宿主预先登记的本机流程：
 
 ```bash
-# Python 3（仅标准库）
-python3 clients/python/example.py node packages/cli/dist/bin.js serve-stdio --data-dir /tmp/adf-py
+node packages/cli/dist/bin.js serve-stdio --registry profiles.json --data-dir /tmp/adf-python
 ```
+
+客户端用法及登记格式见 [clients/README.md](clients/README.md)。旧客户端矩阵保留用于归档兼容验证，不代表首版要求部署旧 Driver。
 
 ---
 

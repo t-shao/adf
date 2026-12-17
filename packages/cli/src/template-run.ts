@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { BlobPutResult, InitializeResult } from '@adf/protocol';
-import type { RpcClient } from './index.js';
+import type { RpcClient } from './legacy-entry.js';
 import { expandTemplateConfig, type TemplateBlob } from './templates/index.js';
 
 export function loadTemplate(path: string) {

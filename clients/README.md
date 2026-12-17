@@ -32,7 +32,7 @@ From the repository root:
 
 ```sh
 pnpm build
-python3 clients/python/example.py node packages/cli/dist/bin.js serve-stdio --data-dir /tmp/adf-python-example
+python3 clients/python/example.py node packages/cli/dist/legacy-bin.js serve-stdio --data-dir /tmp/adf-python-example
 ```
 
 ## Conformance suite
@@ -54,17 +54,16 @@ ADF_TEST_PROFILE=portable python3 clients/python/test_conformance.py
 ```
 
 [`conformance/matrix.py`](conformance/matrix.py) drives the Python client against
-a real `adf serve-stdio` process. It uses temporary data directories and
+the archived Driver entry. It uses temporary data directories and
 deterministic workflows without model providers. The test-only
 [`conformance/stdio_fault.py`](conformance/stdio_fault.py) relay drops committed
 run and fork replies, mutates selected responses, and delivers a real events
 page as a CAS spill to exercise client recovery.
 
-### Local native owner (opt in)
+### Local native owner (default)
 
 The same Python standard-library client can use a private native stdio
-owner. Start `adf native serve-stdio --registry profiles.json --data-dir DIR`
-instead of the legacy service. The owner supplies the profile map, with
+owner. Start `adf serve-stdio --registry profiles.json --data-dir DIR`. The owner supplies the profile map, with
 `{"triage":{"config":"triage.yaml","policy":"owner-policy.json"}}` for
 example. Clients send only profile names and operation data, never config
 paths, shell commands, uploaded graph modules or policy. Verify

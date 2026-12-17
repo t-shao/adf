@@ -19,7 +19,6 @@ async function approveInInspector(state: string, executable: string, policy: str
     process.execPath,
     [
       cli,
-      'native',
       'web',
       '--data-dir',
       state,
@@ -125,11 +124,10 @@ if test -f diagnosis; then printf fixed > candidate; else printf diagnosis > dia
     );
 
     const run = (state: string, action: string, ...args: string[]) =>
-      spawnSync(
-        process.execPath,
-        [cli, 'native', action, '--policy', policy, '--data-dir', state, ...args],
-        { encoding: 'utf8', timeout: 15000 },
-      );
+      spawnSync(process.execPath, [cli, action, '--policy', policy, '--data-dir', state, ...args], {
+        encoding: 'utf8',
+        timeout: 15000,
+      });
     const checked = (state: string, action: string, ...args: string[]) => {
       const result = run(state, action, '--codex-executable', executable, ...args);
       expect(result.status, result.stderr).toBe(0);
