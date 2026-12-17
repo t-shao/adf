@@ -6,6 +6,7 @@ import { computeCanonicalDigest, type ExecStepNode, type WorkflowBundle } from '
 import { RpcFault } from '@adf/protocol';
 import type { PolicyProvider } from './compiler.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
+import type { BlobStore } from './storage/blob-store.js';
 
 type Credentials = Readonly<Record<string, string>>;
 
@@ -290,6 +291,7 @@ export function assertTrustedOnlyBundle(policy: TrustedOnlyPolicy, bundle: Workf
 
 export interface HostPolicy {
   readonly policy: PolicyProvider;
+  readonly allowsExecutionNode?: (node: ExecStepNode, blobs: BlobStore | undefined) => boolean;
   readonly debugCredentials: AdapterDebugCredentials;
   readonly trustedOnly?: TrustedOnlyPolicy;
   readonly unisolated?: UnisolatedDeployment;
@@ -344,40 +346,29 @@ export function loadHostPolicy(path: string): HostPolicy {
     raw.deployment === 'unisolated'
       ? readUnisolatedConsent(join(dirname(path), 'consent.json'))
       : undefined;
+  const allowsExecutionNode = (node: ExecStepNode, blobs: BlobStore | undefined): boolean => {
+    if (node.runner.id === 'builtin:router' && node.runner.version === 1) return true;
+    if (!trustedNode(node, rules)) return false;
+    if (node.runner.id !== 'shell-evaluator' || evaluators === undefined) return true;
+    if (!blobs) return false;
+    try {
+      const manifest = verifyEvalManifest(blobs, String(node.config.evalSpecDigest));
+      return evaluators.includes(manifest.verifierDigest);
+    } catch {
+      return false;
+    }
+  };
   const policy: PolicyProvider = (facts, nodeId, blobs) => {
     const nodes = Object.values(facts.bundle.graphs)
       .map(graph => graph.nodes[nodeId])
       .filter((node): node is ExecStepNode => node?.kind === 'exec');
-    // PolicyProvider addresses nodes by ID, not graph path. A duplicate ID must never
-    // let an authorized node grant authority to a different executable in another graph.
-    const trusted =
-      nodes.length > 0 &&
-      nodes.every(node => {
-        // The in-process router cannot launch external commands; use the same stable
-        // permission policy for it so controlled comparisons include the full trajectory.
-        if (node.runner.id === 'builtin:router' && node.runner.version === 1) {
-          return true;
-        }
-        if (!trustedNode(node, rules)) {
-          return false;
-        }
-        if (node.runner.id !== 'shell-evaluator' || evaluators === undefined) {
-          return true;
-        }
-        if (!blobs) {
-          return false;
-        }
-        try {
-          const manifest = verifyEvalManifest(blobs, String(node.config.evalSpecDigest));
-          return evaluators.includes(manifest.verifierDigest);
-        } catch {
-          return false;
-        }
-      });
+    // A same-named node in another graph must never borrow a different node's authority.
+    const trusted = nodes.length > 0 && nodes.every(node => allowsExecutionNode(node, blobs));
     return trusted ? { permissionPolicy: { trustedExecution: true } } : {};
   };
   return {
     policy,
+    allowsExecutionNode,
     debugCredentials,
     ...(unisolated === undefined ? {} : { unisolated }),
     ...(raw.deployment === 'trusted-only'

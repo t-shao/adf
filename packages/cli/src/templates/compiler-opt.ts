@@ -31,15 +31,40 @@ function evaluation(raw: unknown, assets: TemplateAssets) {
   return { manifest, digest: assets.text(canonicalJson(manifest)) };
 }
 
-function compilerBody(
-  config: Config,
-  assets: TemplateAssets,
-  evalSpec: ReturnType<typeof evaluation>,
-): GraphDef {
+/** Exact worker contracts and pinned EvalSpec, without any workflow control flow. */
+export function compilerOptExecution(config: Config, assets: TemplateAssets) {
+  const evalSpec = evaluation(config.evalSpec, assets);
   const threshold =
     config.routerThreshold === undefined
       ? undefined
       : finiteNumber(config.routerThreshold, 'routerThreshold');
+  return {
+    evalSpec,
+    threshold,
+    prepareBaseline: copyNode('source', 'baseline'),
+    consumeWinner: copyNode('best', 'consumed'),
+    generate: generatorNode(config.generator, 'generate', 'baseline', 'candidate', assets, {
+      incumbent: { ...file, required: false },
+    }),
+    evaluate: {
+      kind: 'exec' as const,
+      runner: { id: 'shell-evaluator', version: 1 },
+      inputs: { candidate: requiredFile },
+      outputs: { report },
+      outcomes: ['pass', 'reject'],
+      config: {
+        candidatePort: 'candidate',
+        reportOutputPort: 'report',
+        evalSpecDigest: evalSpec.digest,
+        passOutcome: 'pass',
+        failOutcome: 'reject',
+      },
+    },
+  };
+}
+
+function compilerBody(execution: ReturnType<typeof compilerOptExecution>): GraphDef {
+  const { threshold, evalSpec } = execution;
   const outputs = { candidate: file, report };
   return {
     id: 'optimization',
@@ -47,23 +72,8 @@ function compilerBody(
     entryNodeId: 'generate',
     inputs: { baseline: requiredFile, incumbent: { ...file, required: false } },
     nodes: {
-      generate: generatorNode(config.generator, 'generate', 'baseline', 'candidate', assets, {
-        incumbent: { ...file, required: false },
-      }),
-      evaluate: {
-        kind: 'exec',
-        runner: { id: 'shell-evaluator', version: 1 },
-        inputs: { candidate: requiredFile },
-        outputs: { report },
-        outcomes: ['pass', 'reject'],
-        config: {
-          candidatePort: 'candidate',
-          reportOutputPort: 'report',
-          evalSpecDigest: evalSpec.digest,
-          passOutcome: 'pass',
-          failOutcome: 'reject',
-        },
-      },
+      generate: execution.generate,
+      evaluate: execution.evaluate,
       ...(threshold === undefined
         ? {}
         : {
@@ -104,8 +114,9 @@ function compilerBody(
 }
 
 export function compilerOpt(config: Config, assets: TemplateAssets, maxIterations: number) {
-  const evalSpec = evaluation(config.evalSpec, assets);
-  const body = compilerBody(config, assets, evalSpec);
+  const execution = compilerOptExecution(config, assets);
+  const { evalSpec } = execution;
+  const body = compilerBody(execution);
   const loop: LoopNode = {
     kind: 'loop',
     bodyGraphDigest: computeGraphDigest(body),
@@ -132,9 +143,9 @@ export function compilerOpt(config: Config, assets: TemplateAssets, maxIteration
     entryNodeId: 'prepare_baseline',
     inputs: { source: requiredFile },
     nodes: {
-      prepare_baseline: copyNode('source', 'baseline'),
+      prepare_baseline: execution.prepareBaseline,
       search: loop,
-      consume_winner: copyNode('best', 'consumed'),
+      consume_winner: execution.consumeWinner,
     },
     edges: [
       edge('prepare_baseline', 'ok', 'search'),

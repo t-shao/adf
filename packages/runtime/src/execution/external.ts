@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import type { ActionIntent, CompiledEnvelope, RunFactsProjection } from '@adf/kernel';
+import type { ActionIntent, CompiledEnvelope } from '@adf/kernel';
 import {
   MAX_MANAGED_STDIN_BYTES,
   type ManagedProcessResult,
@@ -29,7 +29,7 @@ import {
   isolatedAgyCommand,
   stageAgyHome,
 } from './agy-toolchain.js';
-import { createCapabilities, workspaceFile } from './capabilities.js';
+import { createCapabilities, type ExecutionContext, workspaceFile } from './capabilities.js';
 import { isolatedCodexCommand, requireCodexDebugCredentials } from './codex-toolchain.js';
 import {
   candidateIsolationBackend,
@@ -153,12 +153,17 @@ const unknownResult: ExternalOutcome = {
   unknown: true,
 };
 
+export type ExternalExecutionStore = Pick<
+  SqliteStore,
+  'execution' | 'launch' | 'markExternalUnknown' | 'workspace' | 'isolate' | 'resetUnreleased'
+>;
+
 export class ExternalExecution {
   private readonly active = new Map<string, AbortController>();
   private readonly supervisors = new Map<string, Supervisor>();
   private readonly runningCommands = new Set<string>();
   constructor(
-    private readonly store: SqliteStore,
+    private readonly store: ExternalExecutionStore,
     private readonly compiler: Compiler,
     private readonly blobs: BlobStore,
     private readonly assets: RuntimeAssets,
@@ -166,11 +171,11 @@ export class ExternalExecution {
     private readonly debugCredentials: AdapterDebugCredentials = {},
   ) {}
 
-  private key(facts: RunFactsProjection, intent: StartIntent): string {
+  private key(facts: ExecutionContext, intent: StartIntent): string {
     return JSON.stringify([facts.runId, intent.attemptId]);
   }
 
-  private row(facts: RunFactsProjection, intent: StartIntent): ExecutionRow {
+  private row(facts: ExecutionContext, intent: StartIntent): ExecutionRow {
     return this.store.execution(facts.runId, intent.attemptId)!;
   }
 
@@ -206,7 +211,7 @@ export class ExternalExecution {
   }
 
   private commandFor(
-    facts: RunFactsProjection,
+    facts: ExecutionContext,
     workspace: Workspace,
     spec: ManagedProcessSpec,
     envelope: CompiledEnvelope,
@@ -325,7 +330,7 @@ export class ExternalExecution {
   }
 
   private async openSession(
-    facts: RunFactsProjection,
+    facts: ExecutionContext,
     intent: StartIntent,
     workspace: Workspace,
     signal: AbortSignal,
@@ -350,7 +355,7 @@ export class ExternalExecution {
   }
 
   private async runProcess(
-    facts: RunFactsProjection,
+    facts: ExecutionContext,
     intent: StartIntent,
     workspace: Workspace,
     spec: ManagedProcessSpec,
@@ -388,7 +393,7 @@ export class ExternalExecution {
     }
   }
 
-  private async finishSession(facts: RunFactsProjection, intent: StartIntent): Promise<void> {
+  private async finishSession(facts: ExecutionContext, intent: StartIntent): Promise<void> {
     const key = this.key(facts, intent);
     const supervisor = this.supervisors.get(key);
     if (supervisor) {
@@ -413,7 +418,7 @@ export class ExternalExecution {
   }
 
   async execute(
-    facts: RunFactsProjection,
+    facts: ExecutionContext,
     intent: StartIntent,
   ): Promise<ExternalOutcome | undefined> {
     const controller = new AbortController();
@@ -477,7 +482,7 @@ export class ExternalExecution {
     }
   }
 
-  async stop(facts: RunFactsProjection, intent: StartIntent): Promise<boolean> {
+  async stop(facts: ExecutionContext, intent: StartIntent): Promise<boolean> {
     const controller = this.active.get(this.key(facts, intent));
     controller?.abort();
     let row = this.row(facts, intent);
@@ -511,7 +516,7 @@ export class ExternalExecution {
   }
 
   private resetBeforeLaunch(
-    facts: RunFactsProjection,
+    facts: ExecutionContext,
     intent: StartIntent,
     row: ExecutionRow,
   ): 'restart' | undefined {
@@ -549,7 +554,7 @@ export class ExternalExecution {
   }
 
   private async collectRecovered(
-    facts: RunFactsProjection,
+    facts: ExecutionContext,
     intent: StartIntent,
     row: ExecutionRow,
   ): Promise<ExternalOutcome> {
@@ -584,7 +589,7 @@ export class ExternalExecution {
   }
 
   private async recoverStopped(
-    facts: RunFactsProjection,
+    facts: ExecutionContext,
     intent: StartIntent,
     row: ExecutionRow,
   ): Promise<ExternalOutcome | undefined> {
@@ -615,7 +620,7 @@ export class ExternalExecution {
   }
 
   async recover(
-    facts: RunFactsProjection,
+    facts: ExecutionContext,
     intent: StartIntent,
     wait: boolean,
   ): Promise<ExternalOutcome | 'restart' | undefined> {

@@ -3,7 +3,22 @@ import type { TemplateAssets } from './assets.js';
 import type { Config } from './validation.js';
 import { bundle, commandNode, edge, file, generatorNode, requiredFile } from './workflow.js';
 
+/** Exact worker contracts shared by legacy and native orchestration. */
+export function bugTriageExecutionNodes(config: Config, assets: TemplateAssets) {
+  const fix = generatorNode(config.fix, 'fix', 'diagnosis', 'candidate', assets, {
+    reproduction: requiredFile,
+    previous: { ...file, required: false },
+  });
+  return {
+    reproduce: commandNode(config.reproduce, 'reproduce', 'source', 'reproduction'),
+    diagnose: generatorNode(config.diagnose, 'diagnose', 'reproduction', 'diagnosis', assets),
+    fix,
+    verify: commandNode(config.verify, 'verify', 'candidate'),
+  };
+}
+
 export function bugTriage(config: Config, assets: TemplateAssets, maxIterations: number) {
+  const execution = bugTriageExecutionNodes(config, assets);
   const body: GraphDef = {
     id: 'fix-verify',
     version: 1,
@@ -14,11 +29,8 @@ export function bugTriage(config: Config, assets: TemplateAssets, maxIterations:
       previous: { ...file, required: false },
     },
     nodes: {
-      fix: generatorNode(config.fix, 'fix', 'diagnosis', 'candidate', assets, {
-        reproduction: requiredFile,
-        previous: { ...file, required: false },
-      }),
-      verify: commandNode(config.verify, 'verify', 'candidate'),
+      fix: execution.fix,
+      verify: execution.verify,
     },
     edges: [
       edge('fix', 'ok', 'verify'),
@@ -52,8 +64,8 @@ export function bugTriage(config: Config, assets: TemplateAssets, maxIterations:
     entryNodeId: 'reproduce',
     inputs: { source: requiredFile },
     nodes: {
-      reproduce: commandNode(config.reproduce, 'reproduce', 'source', 'reproduction'),
-      diagnose: generatorNode(config.diagnose, 'diagnose', 'reproduction', 'diagnosis', assets),
+      reproduce: execution.reproduce,
+      diagnose: execution.diagnose,
       review: { kind: 'gate', inputs: { diagnosis: requiredFile }, outcomes: ['pass', 'reject'] },
       repair: loop,
     },

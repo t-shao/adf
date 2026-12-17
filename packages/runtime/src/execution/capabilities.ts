@@ -64,8 +64,25 @@ export function readWorkspaceFile(workspace: string, name: string): Buffer {
   }
 }
 
+/** Execution evidence is independent of a graph's runtime state or topology. */
+export type ExecutionContext = Pick<
+  RunFactsProjection,
+  'runId' | 'inheritedAttemptAttributions'
+> & {
+  readonly baseline: Pick<RunFactsProjection['baseline'], 'runMode' | 'repositories'>;
+  readonly attempts: Readonly<
+    Record<
+      string,
+      Pick<
+        RunFactsProjection['attempts'][string],
+        'createdSeq' | 'status' | 'runner' | 'bindings'
+      > & { readonly compiledContext?: { readonly envelopeDigest: string } }
+    >
+  >;
+};
+
 export function createCapabilities(
-  facts: RunFactsProjection,
+  facts: ExecutionContext,
   attemptId: string,
   workspace: Workspace,
   blobs: BlobStore,

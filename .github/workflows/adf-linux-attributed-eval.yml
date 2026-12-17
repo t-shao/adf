@@ -49,6 +49,11 @@ jobs:
           node benchmarks/workflow-ticket-import/langgraph/test-cli.mjs
           node benchmarks/workflow-ticket-import/langgraph/test-recovery.mjs
           node benchmarks/workflow-ticket-import/langgraph/test-parallel.mjs
+          node benchmarks/workflow-ticket-import/langgraph/test-template-durability.mjs
+      - name: Check native template semantics and stock execution admission
+        env:
+          ADF_TEST_PROFILE: portable
+        run: pnpm --filter @adf/runtime exec vitest run tests/native-bug-triage.test.ts tests/native-compiler-opt.test.ts tests/native-compile-step.test.ts
       - name: Check existing CLI and YAML compatibility
         env:
           ADF_TEST_PROFILE: portable

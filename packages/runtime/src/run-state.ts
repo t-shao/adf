@@ -3,6 +3,7 @@ import {
   type AdvanceResult,
   type AttemptReportedSignal,
   applyEvents,
+  type ExecStepNode,
   type RunFactsProjection,
 } from '@adf/kernel';
 import type { ExecutionCapabilities, PluginExecuteResult } from '@adf/plugin-sdk';
@@ -67,7 +68,20 @@ export function validateOutputs(
   const attempt = facts.attempts[attemptId]!;
   const frame = facts.frames[attempt.frameInstanceId]!;
   const node = facts.bundle.graphs[frame.graphDigest]!.nodes[attempt.nodeId];
-  if (node?.kind !== 'exec' || !node.outcomes.includes(result.outcome)) {
+  if (node?.kind !== 'exec') {
+    throw new Error('Plugin returned an undeclared outcome');
+  }
+  validateStepOutputs(compiler, node, attempt.id, result);
+}
+
+/** Validate a single execution result without asking an orchestrator to advance. */
+export function validateStepOutputs(
+  compiler: Compiler,
+  node: Pick<ExecStepNode, 'outcomes' | 'outputs'>,
+  attemptId: string,
+  result: Extract<PluginExecuteResult, { status: 'succeeded' }>,
+): void {
+  if (!node.outcomes.includes(result.outcome)) {
     throw new Error('Plugin returned an undeclared outcome');
   }
   if (Object.keys(node.outputs).length !== Object.keys(result.outputs).length) {
@@ -79,7 +93,7 @@ export function validateOutputs(
       !ref ||
       ref.kind !== spec.kind ||
       ref.schemaRef !== spec.schemaRef ||
-      ref.producerAttemptId !== attempt.id
+      ref.producerAttemptId !== attemptId
     ) {
       throw new Error(`Plugin output does not match port ${port}`);
     }
