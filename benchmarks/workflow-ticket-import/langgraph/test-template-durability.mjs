@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from '@langchain/langgraph';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { createBugTriageGraph } from '../../../packages/runtime/dist/native/bug-triage.js';
 import { createCompilerOptGraph } from '../../../packages/runtime/dist/native/compiler-opt.js';
-import { taskAdapter } from './task-adapter.mjs';
+import { NativeReceipts } from '../../../packages/runtime/dist/native/receipts.js';
 
 const [mode, root] = process.argv.slice(2);
 const reviewThread = 'bug-triage-fixture';
@@ -43,18 +45,41 @@ if (!mode) {
     rmSync(dir, { recursive: true, force: true });
   }
 } else {
-  const ledger = taskAdapter(join(root, 'tasks.sqlite'));
+  const sqlite = join(root, 'receipts.sqlite');
+  const ledger = new NativeReceipts(sqlite);
   const saver = SqliteSaver.fromConnString(join(root, 'graph.sqlite'));
-  const approvalFile = join(root, 'review.json');
+  const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const binding = (key, input, workflow) => ({
+    key: JSON.stringify([workflow, key]),
+    inputDigest: digest(input),
+    manifestDigest: digest(workflow),
+  });
+  const rows = (workflow) => {
+    const connection = new DatabaseSync(sqlite, { readOnly: true });
+    try {
+      return connection
+        .prepare('SELECT id, state, result FROM native_task_receipts ORDER BY id')
+        .all()
+        .filter((row) => JSON.parse(row.id)[0] === workflow);
+    } finally {
+      connection.close();
+    }
+  };
   const execute = async (workflow, step, request, result, crash = false) => {
-    const serialized = await ledger.submit(
-      { workflow, step, request },
-      async () => JSON.stringify(result),
-      () => {
-        if (crash) process.kill(process.pid, 'SIGKILL');
-      },
-    );
-    return JSON.parse(serialized);
+    const id = binding(request.key ?? request.operationKey, request, workflow);
+    const old = ledger.claimTask(id);
+    if (old.state === 'completed') return old.result;
+    assert.equal(old.state, 'new');
+    ledger.finishTask(id, result);
+    if (crash) process.kill(process.pid, 'SIGKILL');
+    return result;
+  };
+  const pendingReview = async (graph, config) => {
+    const state = await graph.getState(config);
+    assert.deepEqual(state.next, ['review']);
+    const pending = state.tasks.flatMap((item) => item.interrupts);
+    assert.equal(pending.length, 1);
+    return pending[0];
   };
   if (mode.startsWith('triage')) {
     const step = (name, input, result, crash) => execute('bug-triage', name, input, result, crash);
@@ -83,38 +108,32 @@ if (!mode) {
       );
       assert.deepEqual((await graph.getState(config)).next, ['review']);
     } else if (mode === 'triage-bind-decision') {
-      const state = await graph.getState(config);
-      assert.deepEqual(state.next, ['review']);
-      const pending = state.tasks.flatMap((item) => item.interrupts);
-      assert.equal(pending.length, 1);
-      const { id, value } = pending[0];
-      writeFileSync(approvalFile, JSON.stringify({ [id]: { ...value, decision: 'approve' } }), {
-        flag: 'wx',
-        mode: 0o600,
-        flush: true,
-      });
+      const { id, value } = await pendingReview(graph, config);
+      ledger.recordDecision(binding(value.id, value, 'approval'), id, 'approve');
       process.kill(process.pid, 'SIGKILL');
     } else if (mode === 'triage-crash-in-fix') {
-      const decision = JSON.parse(readFileSync(approvalFile, 'utf8'));
+      const { id, value } = await pendingReview(graph, config);
+      const outcome = ledger.readDecision(binding(value.id, value, 'approval'), id);
+      assert.equal(outcome, 'approve');
+      const decision = { [id]: { ...value, decision: outcome } };
       await graph.invoke(new Command({ resume: decision }), config);
       assert.fail('expected crash in the first fix');
     } else {
       const snapshot = await graph.getState(config);
       assert.deepEqual(snapshot.next, ['fix']);
-      const existing = ledger.rows();
-      assert.equal(existing.filter((row) => JSON.parse(row.binding).step === 'fix').length, 1);
+      const existing = rows('bug-triage');
+      assert.equal(existing.length, 3);
+      assert(existing.every((row) => row.state === 'completed'));
       const result = await graph.invoke(null, config);
       assert.equal(result.outcome, 'verified');
       assert.equal(result.candidate, 'candidate-2');
-      const complete = ledger
-        .rows()
-        .filter((row) => JSON.parse(row.binding).workflow === 'bug-triage');
+      const complete = rows('bug-triage');
       assert.equal(complete.length, 6);
-      assert(
-        complete.some(
-          (row) => row.id === existing.find((row) => JSON.parse(row.binding).step === 'fix').id,
-        ),
-      );
+      for (const row of existing)
+        assert.deepEqual(
+          complete.find((item) => item.id === row.id),
+          row,
+        );
       console.log(
         JSON.stringify({
           outcome: result.outcome,
@@ -174,16 +193,12 @@ if (!mode) {
       assert.fail('expected crash in generation');
     } else {
       assert.deepEqual((await graph.getState(config)).next, ['generate']);
-      const before = ledger
-        .rows()
-        .filter((row) => JSON.parse(row.binding).workflow === 'compiler-opt');
+      const before = rows('compiler-opt');
       assert.equal(before.length, 2);
       const result = await graph.invoke(null, config);
       assert.equal(result.endReason, 'budget_exhausted');
       assert.equal(result.incumbent.candidate.ref.id, 'candidate-1');
-      const complete = ledger
-        .rows()
-        .filter((row) => JSON.parse(row.binding).workflow === 'compiler-opt');
+      const complete = rows('compiler-opt');
       assert.equal(complete.length, 6);
       for (const row of before)
         assert.deepEqual(

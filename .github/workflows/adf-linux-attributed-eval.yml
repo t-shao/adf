@@ -53,7 +53,7 @@ jobs:
       - name: Check native template semantics and stock execution admission
         env:
           ADF_TEST_PROFILE: portable
-        run: pnpm --filter @adf/runtime exec vitest run tests/native-bug-triage.test.ts tests/native-compiler-opt.test.ts tests/native-compile-step.test.ts
+        run: pnpm --filter @adf/runtime exec vitest run tests/native-bug-triage.test.ts tests/native-compiler-opt.test.ts tests/native-compile-step.test.ts tests/native-worker-operations.test.ts tests/native-receipts.test.ts
       - name: Check existing CLI and YAML compatibility
         env:
           ADF_TEST_PROFILE: portable
