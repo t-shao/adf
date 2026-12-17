@@ -17,6 +17,7 @@ const state: NativeOwnerStatus = {
   workflow: 'bug-triage',
   runId: 'internal-run-id',
   status: 'verified',
+  executions: { truncated: false, entries: ['completed'] },
   candidate: artifact,
 };
 
@@ -70,6 +71,7 @@ it('serves only a local read-only projection and hides internal run IDs', async 
     workflow: 'bug-triage',
     status: 'verified',
     pendingApproval: false,
+    executions: { truncated: false, entries: ['completed'] },
     outputs: [{ label: 'Candidate', digest: published }],
   });
   expect((await route('POST', '/api/native/decide', headers)).status).toBe(405);

@@ -30,6 +30,26 @@ describe('native durable receipts', () => {
       expect(result.status, result.stderr).toBe(0);
     };
     try {
+      run(`
+        const claim = (runId, seq) => {
+          const key = runId + seq;
+          db.claimProcess({...b,key}, {
+            runId, attemptId: key, intentId: key, envelopeDigest: 'envelope',
+            runner: {id:'shell-exec',version:1},
+          });
+          return key;
+        };
+        for (let seq = 0; seq < 21; seq += 1) claim('target', seq);
+        db.markExternalUnknown('target', 'target20');
+        claim('other', 0);
+        const history = db.recentProcesses('target');
+        assert.deepEqual(history, {
+          truncated:true, entries:['needs_recovery',...Array(19).fill('not_confirmed')],
+        });
+        assert.deepEqual(db.recentProcesses('other'), {
+          truncated:false, entries:['not_confirmed'],
+        });
+      `);
       run("assert.equal(db.claimTask(b).state, 'new');");
       run(`
         assert.equal(db.claimTask(b).state, 'pending');

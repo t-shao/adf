@@ -73,6 +73,10 @@ async function decideInBrowser(state: string, policy: string, approval: string, 
         body: JSON.stringify(body),
       });
     const stateBefore = await (await fetch(statusUrl, { headers })).json();
+    expect(stateBefore.executions).toEqual({
+      truncated: false,
+      entries: ['completed', 'completed'],
+    });
     expect(stateBefore.review.approval).toBe(approval);
     const diagnosis = await fetch(
       `${address.origin}/api/native/artifact/${stateBefore.review.diagnosis}`,
@@ -91,6 +95,10 @@ async function decideInBrowser(state: string, policy: string, approval: string, 
     expect((await decide({ ...body, decision: opposite }, address.origin)).status).toBe(409);
     const stateAfter = await (await fetch(statusUrl, { headers })).json();
     expect(stateAfter.status).toBe(outcome === 'approve' ? 'verified' : 'rejected');
+    expect(stateAfter.executions).toEqual({
+      truncated: false,
+      entries: Array(outcome === 'approve' ? 4 : 2).fill('completed'),
+    });
     expect(stateAfter).not.toHaveProperty('review');
     expect(
       (

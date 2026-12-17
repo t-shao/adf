@@ -18,6 +18,7 @@ export function nativeSnapshot(status: NativeOwnerStatus) {
   return {
     workflow: status.workflow,
     status: status.status,
+    executions: status.executions,
     pendingApproval: 'approval' in status && Boolean(status.approval),
     ...('winner' in status && status.winner ? { score: status.winner.score } : {}),
     outputs: nativeOutputs(status).map(({ label, ref }) => ({ label, digest: ref.digest })),

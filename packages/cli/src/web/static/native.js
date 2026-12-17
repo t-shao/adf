@@ -38,13 +38,37 @@ async function load() {
         item.label === 'Evaluation report' ? 'evaluation.json' : 'candidate'));
       list.append(entry);
     }
+    renderExecutions(run.executions);
     renderReview(run.review);
   } catch {
     status.textContent = session ? 'Run unavailable. Refresh to try again.' : 'Open the local viewer link from the CLI.';
     outputs.hidden = true;
     score.hidden = true;
+    renderExecutions();
     renderReview();
   } finally { refresh.disabled = false; }
+}
+const executionLabels = {
+  completed: 'Task result recorded',
+  failed: 'Task failed',
+  stopped: 'Task stopped',
+  needs_recovery: 'Needs recovery',
+  not_confirmed: 'Task result not yet confirmed',
+};
+function renderExecutions(history) {
+  const section = document.querySelector('#executions');
+  const details = document.querySelector('#execution-list');
+  details.replaceChildren();
+  section.hidden = !history?.entries.length;
+  if (section.hidden) return;
+  document.querySelector('#execution-note').textContent = history.truncated
+    ? 'Last 20 task executions, newest first.'
+    : 'Task results, newest first. Run outcome is shown above.';
+  for (const phase of history.entries) {
+    const entry = document.createElement('li');
+    entry.textContent = executionLabels[phase] ?? 'Task result unavailable';
+    details.append(entry);
+  }
 }
 function downloadButton(digest, label, filename) {
   const download = document.createElement('button');

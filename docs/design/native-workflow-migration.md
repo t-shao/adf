@@ -127,4 +127,26 @@ owner download the current diagnosis and approve or reject that exact pending
 review. Decisions require the owner token and the exact loopback origin. An
 expired or already-used approval cannot change the run; refresh status after
 a missing reply. This option cannot start, cancel, or resume a run outside
-the pending decision. The existing legacy Inspector is unchanged.
+the pending decision. CLI status and the Inspector show up to 20 recent
+task execution receipts. They report committed process outcomes, not
+evaluation results, and do not replace the legacy event cursor. The
+existing legacy Inspector is unchanged.
+
+### Default cutover checklist
+
+Do not route legacy checkpoints into a native graph. A new run has one
+scheduler; any legacy run still in use must finish on its original scheduler
+or be explicitly archived. Verify these surfaces before changing defaults:
+
+| Surface | Native path now | Required before retiring the legacy path |
+| --- | --- | --- |
+| CLI and template entry | `adf native` for owner-admitted, credential-free `bug-triage` and `compiler-opt`; separate ticket-import pilot | Inventory in-use profiles and callers. Validate their inputs, outputs, approval behavior and recovery on the native path, or explicitly retire unused commands and profiles. |
+| RPC and Inspector | Owner-local native stdio; loopback Inspector with opt-in pending diagnosis review | Account for clients that use the legacy RPC, multi-run inspection, event cursors, preview/compare, manual submit/retry, cancel, and recheck-recovery. Do not claim parity from a similarly named operation. |
+| Agent and repository effects | Offline stock Codex adapter passed Linux isolation; native owner is still credential-free | For each in-use credentialed adapter, exercise real activation approval, credential cleanup and effect recovery in an approved environment. Leave unsupported adapters on their original entry until migrated or explicitly retired. |
+| Recovery | Local stock supervisor recovery and committed receipt replay validated | For each in-use external executor, prove that a dropped receipt does not dispatch again and that an unresolved outcome stays blocked. Verify cancel behavior if the executor is expected to support it. |
+| Experiments | Scored native template and constrained fork pilots | Check which callers use generic preview, fork, compare or RSI publication; migrate their evidence contracts before removing those entry points. |
+
+Before cutover, record which production clients, profiles and in-flight
+checkpoints actually exist. Source inspection and isolated CI cannot establish
+that inventory. Smoke-test the candidate installation on the target host, with
+rollback to the former entry for new runs and no history conversion or deletion.

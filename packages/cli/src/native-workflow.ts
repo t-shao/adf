@@ -399,7 +399,7 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
                 runId,
                 action,
               );
-        return result;
+        return { ...result, executions: receipts.recentProcesses(runId) };
       } finally {
         saver.db.close();
       }

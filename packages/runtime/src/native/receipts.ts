@@ -204,6 +204,24 @@ export class NativeReceipts implements ExternalExecutionStore {
       .get(runId, attemptId) as unknown as NativeProcessRow | undefined;
   }
 
+  /** Read durable process evidence only; a completed process is not an evaluation verdict. */
+  recentProcesses(runId: string) {
+    const rows = this.#db
+      .prepare(`SELECT phase, external_unknown FROM native_process_receipts
+        WHERE run_id=? ORDER BY execution_seq DESC LIMIT 21`)
+      .all(runId);
+    return {
+      truncated: rows.length > 20,
+      entries: rows.slice(0, 20).map(row => {
+        if (row.external_unknown || row.phase === 'needs_recovery') return 'needs_recovery';
+        if (row.phase === 'succeeded') return 'completed';
+        if (row.phase === 'failed' || row.phase === 'stopped') return row.phase;
+        // A durable launch receipt does not prove the process is still running.
+        return 'not_confirmed';
+      }),
+    };
+  }
+
   workspace(runId: string, attemptId: string, path: string): boolean {
     return (
       this.#db
