@@ -87,7 +87,9 @@ it('keeps Codex disabled for ordinary native worker construction and refuses an 
     await expect(worker.executeStep(f.request)).rejects.toThrow(/Unsupported/);
     if (!inspectIsolationCapabilities().agent.available) {
       const embedded = new NativeSupervisedShell(f.comp, f.policy, f.blobs, store, true);
-      await expect(embedded.executeStep(f.request)).rejects.toThrow(/isolation/);
+      await expect(embedded.executeStep(f.request)).rejects.toMatchObject({
+        rpcError: { data: { code: 'debug_isolation_refused' } },
+      });
       expect(existsSync(join(f.dir, 'workspaces'))).toBe(false);
     }
   } finally {
