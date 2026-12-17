@@ -34,6 +34,7 @@ interface Evaluation {
   readonly candidate: CompilerArtifact;
   readonly candidateAttemptId: string;
   readonly generatorEnvelopeDigest: string;
+  readonly evaluatorEnvelopeDigest?: string;
   readonly evalSpecDigest: string;
   readonly hardPassed: boolean;
   readonly metrics: Readonly<Record<string, number>>;
@@ -70,6 +71,7 @@ const State = Annotation.Root({
   evaluation: Annotation<Evaluation>(),
   incumbent: Annotation<Winner | null>(),
   consumed: Annotation<CompilerArtifact>(),
+  experimentSourceCheckpoint: Annotation<string>(),
   endReason: Annotation<
     'target_met' | 'budget_exhausted' | 'no_valid_candidate' | 'rejected' | null
   >(),
@@ -90,7 +92,10 @@ function atLeast(spec: CompilerOptSpec, score: number, threshold: number): boole
 export function createCompilerOptGraph(
   executor: CompilerOptExecutor,
   checkpointer: BaseCheckpointSaver,
-  options: { readonly interruptBeforeEvaluate?: boolean } = {},
+  options: {
+    readonly interruptBeforeEvaluate?: boolean;
+    readonly interruptAfterPrepare?: boolean;
+  } = {},
 ) {
   return new StateGraph(State)
     .addNode('prepare', async ({ spec }) => {
@@ -201,5 +206,6 @@ export function createCompilerOptGraph(
     .compile({
       checkpointer,
       ...(options.interruptBeforeEvaluate ? { interruptBefore: ['evaluate'] } : {}),
+      ...(options.interruptAfterPrepare ? { interruptAfter: ['prepare'] } : {}),
     });
 }

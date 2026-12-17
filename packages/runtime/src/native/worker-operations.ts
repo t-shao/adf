@@ -175,6 +175,7 @@ export function compilerOptWorkerOperations(
         candidate: report.candidatePointer,
         candidateAttemptId: candidateArtifact.producerAttemptId,
         generatorEnvelopeDigest: report.generatorEnvelopeDigest,
+        evaluatorEnvelopeDigest: receipt.envelopeDigest,
         evalSpecDigest: report.evalSpecDigest,
         hardPassed: report.hardGatePassed,
         metrics: report.metrics,

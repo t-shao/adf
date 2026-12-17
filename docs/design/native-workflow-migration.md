@@ -166,6 +166,21 @@ Current stdio transport dispatches requests serially; do not use the
 blocked request stream for an in-flight stop. The same run can be cancelled
 with the owner CLI or local Inspector. AGY is out of scope for v1.
 
+### Native compiler Prompt pair
+
+The internal native pair uses one durable post-prepare checkpoint. Both
+arms inherit that baseline, each in its own thread. Read-back verifies the
+exact source checkpoint, both committed candidates and their evaluator
+envelopes before applying the existing EvalGate verdict. Failed hard gates
+are not scored as comparable. Restarting reads the result without running
+the candidate again. This is not a public fork API: the pair expects an
+owner-built plan and a trusted execution adapter.
+
+The SQLite fixture covers accept, reject, hard failure and mismatched
+evaluators. The checked-in GEPA optimizer still uses the legacy transport
+until it has been bridged to this pair with the same frozen holdout and
+approval rules.
+
 ### Default cutover checklist
 
 Do not route legacy checkpoints into a native graph. A new run has one
