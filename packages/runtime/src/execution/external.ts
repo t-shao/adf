@@ -147,6 +147,14 @@ function persistedGroupAbsent(row: ExecutionRow): boolean {
   );
 }
 
+/** Inspect the supervisor identity from an already-fenced persisted attempt. */
+export async function stopFencedProcess(row: ExecutionRow): Promise<boolean> {
+  if (!row.stop_fence) throw new Error('Stop requires a durable execution fence');
+  const marker = markerOf(row);
+  if (marker) return stopSupervisor(marker, 1000);
+  return persistedGroupAbsent(row) || unreleased(row);
+}
+
 export interface ExternalOutcome {
   readonly result: PluginExecuteResult;
   readonly unknown?: boolean;

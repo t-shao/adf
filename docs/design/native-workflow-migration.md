@@ -152,6 +152,20 @@ existing legacy Inspector is unchanged. Native status reads the latest committed
 checkpoint and receipts without taking the execution writer lock. An unconfirmed
 receipt does not prove that its process is still running.
 
+### Native cancellation
+
+The owner can run `adf native cancel` or start the local Inspector with
+`--allow-cancel`. The owner first fences the run and its pending processes
+in the durable receipt store. The supervisor stops only a verified process
+group. The run becomes cancelled only after proof that no process can still
+write; otherwise the owner can repeat cancel to recheck the existing stop.
+Resume and approval are blocked after the fence. Neither stopping a process
+nor cancelling a run reverses an effect already committed elsewhere.
+
+Current stdio transport dispatches requests serially; do not use the
+blocked request stream for an in-flight stop. The same run can be cancelled
+with the owner CLI or local Inspector. AGY is out of scope for v1.
+
 ### Default cutover checklist
 
 Do not route legacy checkpoints into a native graph. A new run has one
@@ -162,7 +176,7 @@ or be explicitly archived. Verify these surfaces before changing defaults:
 | --- | --- | --- |
 | CLI and template entry | `adf native` for owner-admitted, credential-free `bug-triage` and `compiler-opt`; separate ticket-import pilot | Inventory in-use profiles and callers. Validate their inputs, outputs, approval behavior and recovery on the native path, or explicitly retire unused commands and profiles. |
 | RPC and Inspector | Owner-local native stdio; loopback Inspector with opt-in pending diagnosis review | Account for clients that use the legacy RPC, multi-run inspection, event cursors, preview/compare, manual submit/retry, cancel, and recheck-recovery. Do not claim parity from a similarly named operation. |
-| Agent and repository effects | Offline stock Codex adapter passed Linux isolation; native owner CLI, local Inspector and stdio profile support explicit Codex opt-in | For each in-use credentialed adapter, exercise real activation approval, credential cleanup and effect recovery in an approved environment. Leave unsupported adapters on their original entry until migrated or explicitly retired. |
+| Agent and repository effects | Offline stock Codex adapter passed Linux isolation; native owner CLI, local Inspector and stdio profile support explicit Codex opt-in | Codex is required in v1; AGY is explicitly deferred and does not block retirement. |
 | Recovery | Local stock supervisor recovery and committed receipt replay validated | For each in-use external executor, prove that a dropped receipt does not dispatch again and that an unresolved outcome stays blocked. Verify cancel behavior if the executor is expected to support it. |
 | Experiments | Scored native template and constrained fork pilots | Check which callers use generic preview, fork, compare or RSI publication; migrate their evidence contracts before removing those entry points. |
 

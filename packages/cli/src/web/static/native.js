@@ -10,6 +10,7 @@ const score = document.querySelector('#score');
 const list = document.querySelector('#outputs');
 const outputs = document.querySelector('#artifacts');
 const refresh = document.querySelector('#refresh');
+const cancelRun = document.querySelector('#cancel-run');
 const titles = { 'bug-triage': 'Bug triage', 'compiler-opt': 'Compiler optimization' };
 const labels = {
   waiting_approval: 'Awaiting approval in the CLI.',
@@ -19,6 +20,10 @@ const labels = {
   target_met: 'Optimization target met.',
   budget_exhausted: 'Iteration budget reached.',
   no_valid_candidate: 'No candidate passed verification.',
+  cancel_requested: 'Stopping this run…',
+  cancel_needs_recovery: 'Stop not confirmed. Recheck before using any results.',
+  cancelled: 'Run cancelled.',
+
 };
 const stageLabels = {
   reproduce: 'Reproduce the problem',
@@ -52,12 +57,15 @@ async function load() {
         item.label === 'Evaluation report' ? 'evaluation.json' : 'candidate'));
       list.append(entry);
     }
+    cancelRun.hidden = !run.canCancel;
+    cancelRun.textContent = run.status.startsWith('cancel_') ? 'Recheck stop' : 'Cancel run';
     renderExecutions(run.executions);
     renderReview(run.review);
   } catch {
     status.textContent = session ? 'Run unavailable. Refresh to try again.' : 'Open the local viewer link from the CLI.';
     outputs.hidden = true;
     score.hidden = true;
+    cancelRun.hidden = true;
     renderExecutions();
     renderReview();
   } finally { refresh.disabled = false; }
@@ -169,5 +177,20 @@ function renderReview(pending) {
     actions.append(button);
   }
 }
+cancelRun.addEventListener('click', async () => {
+  if (cancelRun.textContent === 'Cancel run' && !window.confirm('Stop this run? This cannot undo work already done.'))
+    return;
+  cancelRun.disabled = true;
+  let confirmed = false;
+  try {
+    confirmed = (await fetch('/api/native/cancel', { method: 'POST', headers })).ok;
+  } catch {
+    // A dropped reply is not proof that cancellation failed.
+  } finally {
+    await load();
+    if (!confirmed) status.textContent += ' Cancellation not confirmed.';
+    cancelRun.disabled = false;
+  }
+});
 refresh.addEventListener('click', load);
 void load();

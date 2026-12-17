@@ -92,6 +92,7 @@ export async function nativeWebRequest(
     token: string;
     status(): Promise<NativeOwnerStatus>;
     artifact(digest: string): Buffer;
+    cancel?(): Promise<NativeOwnerStatus>;
     decide?(approval: string, decision: ReviewDecision): Promise<NativeOwnerStatus>;
   },
 ) {
@@ -121,6 +122,21 @@ export async function nativeWebRequest(
       return send(response, 409, 'Decision not confirmed. Refresh status before retrying.');
     }
   }
+  if (request.method === 'POST' && path === '/api/native/cancel' && options.cancel) {
+    if (!hasOwnerSession(request, options.hosts, options.token) || !exactOrigin(request))
+      return send(response, 403, 'Forbidden');
+    if (
+      request.headers['transfer-encoding'] ||
+      Number(request.headers['content-length'] ?? 0) !== 0
+    )
+      return send(response, 400, 'Unexpected cancellation input');
+    try {
+      const status = await options.cancel();
+      return send(response, 200, JSON.stringify(nativeSnapshot(status)), 'application/json');
+    } catch {
+      return send(response, 409, 'Cancellation not confirmed. Refresh status.');
+    }
+  }
   if (request.method !== 'GET') return send(response, 405, 'Method not allowed');
   if (path === '/') return send(response, 200, page, 'text/html; charset=utf-8');
   if (path === '/native.js') return send(response, 200, script, 'text/javascript; charset=utf-8');
@@ -136,6 +152,16 @@ export async function nativeWebRequest(
       const snapshot = {
         ...nativeSnapshot(status),
         ...(approval ? { review: approval } : {}),
+        ...(options.cancel
+          ? {
+              canCancel: [
+                'pending',
+                'waiting_approval',
+                'cancel_requested',
+                'cancel_needs_recovery',
+              ].includes(status.status),
+            }
+          : {}),
       };
       return send(response, 200, JSON.stringify(snapshot), 'application/json');
     }
@@ -160,13 +186,14 @@ export async function executeNativeWeb(args: readonly string[]) {
       port: { type: 'string' },
       open: { type: 'boolean' },
       'allow-decisions': { type: 'boolean' },
+      'allow-cancel': { type: 'boolean' },
       'codex-executable': { type: 'string' },
       help: { type: 'boolean' },
     },
   });
   if (values.help) {
     process.stdout.write(
-      'adf native web --data-dir DIR --policy FILE [--port N] [--open] [--allow-decisions] [--codex-executable ABSOLUTE_PATH]\n',
+      'adf native web --data-dir DIR --policy FILE [--port N] [--open] [--allow-decisions] [--allow-cancel] [--codex-executable ABSOLUTE_PATH]\n',
     );
     return 0;
   }
@@ -193,6 +220,9 @@ export async function executeNativeWeb(args: readonly string[]) {
       hosts: [`127.0.0.1:${listening}`, `localhost:${listening}`],
       token,
       status: readStatus,
+      ...(values['allow-cancel']
+        ? { cancel: () => executeNativeOwner({ action: 'cancel', ...owner }) }
+        : {}),
       ...(values['allow-decisions']
         ? {
             decide: (approval: string, decision: ReviewDecision) =>

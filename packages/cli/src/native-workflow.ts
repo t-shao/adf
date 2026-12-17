@@ -19,6 +19,7 @@ import { RpcFault } from '@adf/protocol';
 import { BlobStore, Compiler, deploymentOf, loadHostPolicy, PluginRegistry } from '@adf/runtime';
 import {
   bugTriageWorkerOperations,
+  cancelNativeProcessGroup,
   compilerOptWorkerOperations,
   createBugTriageGraph,
   createCompilerOptGraph,
@@ -39,7 +40,7 @@ import { parseTemplateYaml } from './templates/yaml.js';
 const version = 'adf-native-owner/v1';
 const usage =
   'adf native run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
-  'adf native status|resume --data-dir DIR --policy FILE\n' +
+  'adf native status|resume|cancel --data-dir DIR --policy FILE\n' +
   'adf native decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
   'adf native web --data-dir DIR --policy FILE [--open]\n' +
   'Native Codex CLI operations also require --codex-executable ABSOLUTE_PATH.\n';
@@ -189,7 +190,7 @@ function localWorker(
   };
 }
 
-type Action = 'run' | 'status' | 'resume' | 'decide';
+type Action = 'run' | 'status' | 'resume' | 'decide' | 'cancel';
 type ReviewArgs = { action: Action; approval?: string; decision?: 'approve' | 'reject' };
 
 async function advanceNativeReview(
@@ -388,6 +389,7 @@ export async function executeNativeCli(args: readonly string[]): Promise<number>
     'status',
     'resume',
     'decide',
+    'cancel',
   ] as const);
   const { config, policy: policyPath, approval, outcome } = parsed.values;
   if (!parsed.values['data-dir'] || !policyPath)
@@ -459,7 +461,7 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
   const marker = join(dir, 'native-owner.json');
   if (!initial && (!existsSync(marker) || !lstatSync(marker).isFile()))
     throw new Error('Not a native workflow directory');
-  const readOnly = action === 'status';
+  const readOnly = action === 'status' || action === 'cancel';
   const lock = readOnly ? undefined : FileLock.tryAcquire(join(dir, 'native-owner.lock'));
   if (!readOnly && !lock) throw new Error('Native workflow directory has an active owner');
   try {
@@ -500,8 +502,35 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
     const manifestDigest = digest(manifest);
     const graphPath = join(dir, 'graph.sqlite');
     if (readOnly && !existsSync(graphPath)) throw new Error('Native graph has not initialized');
-    const receipts = new NativeReceipts(join(dir, 'receipts.sqlite'), readOnly);
+    const receiptPath = join(dir, 'receipts.sqlite');
+    if (readOnly && !existsSync(receiptPath))
+      throw new Error('Native receipts have not initialized');
+    const receipts = new NativeReceipts(receiptPath, action === 'status');
     try {
+      if (action === 'cancel') {
+        if (!receipts.cancellation(runId)) {
+          const current: { status: string } = await executeNativeOwner({
+            ...request,
+            action: 'status',
+          });
+          if (current.status !== 'pending' && current.status !== 'waiting_approval')
+            throw new RpcFault('stale_conflict', 'Native run is already terminal');
+        }
+        await cancelNativeProcessGroup(dir, runId, receipts);
+      }
+      const cancelled = receipts.cancellation(runId);
+      if (cancelled) {
+        if (action !== 'cancel' && action !== 'status')
+          throw new RpcFault('stale_conflict', 'Native run is fenced by cancellation');
+        return {
+          runId,
+          workflow: workflow.steps.kind,
+          status: cancelled,
+          nextStage: undefined,
+          approval: undefined,
+          executions: receipts.recentProcesses(runId),
+        };
+      }
       const saver = SqliteSaver.fromConnString(graphPath);
       try {
         if (readOnly) saver.db.pragma('query_only=ON');

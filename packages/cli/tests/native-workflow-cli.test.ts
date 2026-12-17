@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDigest } from '@adf/kernel';
 import { BlobStore, hostPython } from '@adf/runtime';
+import { FileLock } from '@adf/runtime/native-owner';
 import { expect, it } from 'vitest';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
@@ -137,6 +138,41 @@ async function decideInBrowser(state: string, policy: string, approval: string, 
   }
 }
 
+async function cancelInBrowser(state: string, policy: string) {
+  const viewer = spawn(
+    process.execPath,
+    [cli, 'native', 'web', '--data-dir', state, '--policy', policy, '--allow-cancel'],
+    { stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  const exited = once(viewer, 'exit');
+  const lines = createInterface({ input: viewer.stderr });
+  try {
+    const first = await lines[Symbol.asyncIterator]().next();
+    if (first.done || !first.value.startsWith('http://127.0.0.1:'))
+      throw new Error('Inspector did not start');
+    const address = new URL(first.value);
+    const token = new URLSearchParams(address.hash.slice(1)).get('token')!;
+    const headers = { 'x-adf-session-token': token };
+    const response = await fetch(`${address.origin}/api/native/status`, { headers });
+    expect((await response.json()).canCancel).toBe(true);
+    const submit = (origin: string, body?: string) =>
+      fetch(`${address.origin}/api/native/cancel`, {
+        method: 'POST',
+        headers: { ...headers, origin },
+        ...(body === undefined ? {} : { body }),
+      });
+    expect((await submit('http://elsewhere.invalid')).status).toBe(403);
+    expect((await submit(address.origin, '{"pid":1}')).status).toBe(400);
+    const cancellation = await submit(address.origin);
+    expect(cancellation.status).toBe(200);
+    expect((await cancellation.json()).status).toBe('cancelled');
+  } finally {
+    lines.close();
+    viewer.kill('SIGTERM');
+    await exited;
+  }
+}
+
 it('runs the native owner CLI without IR, approves or rejects the exact pending diagnosis', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-native-owner-cli-'));
   try {
@@ -178,11 +214,17 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
       },
     };
     writeFileSync(path, JSON.stringify(yaml));
-    const nodes = bugTriageExecutionNodes(yaml, new TemplateAssets({}));
+    const slowPath = join(root, 'slow.yaml');
+    const slow = structuredClone(yaml);
+    slow.fix.command.args[1] = `from pathlib import Path; import subprocess,sys; child=subprocess.Popen([sys.executable,"-c",'from pathlib import Path; import time; Path("started").touch(); time.sleep(12)']); child.wait()`;
+    writeFileSync(slowPath, JSON.stringify(slow));
+    const nodes = [yaml, slow].flatMap(config =>
+      Object.values(bugTriageExecutionNodes(config, new TemplateAssets({}))),
+    );
     writeFileSync(
       policy,
       JSON.stringify({
-        trustedExecution: Object.values(nodes).map(node => ({
+        trustedExecution: nodes.map(node => ({
           runner: node.runner,
           nodeDigest: computeCanonicalDigest(node),
         })),
@@ -266,7 +308,84 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
         records.close();
       }
     }
+    const fenced = join(root, 'held-owner');
+    json(run(fenced, 'run', '--config', path));
+    const lock = FileLock.tryAcquire(join(fenced, 'native-owner.lock'));
+    expect(lock).toBeTruthy();
+    try {
+      expect(json(run(fenced, 'cancel')).status).toBe('cancel_needs_recovery');
+    } finally {
+      lock?.release();
+    }
+    expect(json(run(fenced, 'cancel')).status).toBe('cancelled');
+    expect(run(fenced, 'resume').status).not.toBe(0);
+
+    const stopState = join(root, 'stop-running');
+    const toStop = json(run(stopState, 'run', '--config', slowPath));
+    const child = spawn(
+      process.execPath,
+      [
+        cli,
+        'native',
+        'decide',
+        '--data-dir',
+        stopState,
+        '--policy',
+        policy,
+        '--approval',
+        toStop.approval.id,
+        '--outcome',
+        'approve',
+      ],
+      { stdio: 'ignore' },
+    );
+    const stoppedOwner = once(child, 'exit');
+    const db = new DatabaseSync(join(stopState, 'receipts.sqlite'), { readOnly: true });
+    try {
+      const launched = db.prepare(
+        "SELECT workspace_path, pgid FROM native_process_receipts WHERE phase='launched'",
+      );
+      let active = launched.get();
+      for (let tries = 0; tries < 150; tries++) {
+        active = launched.get();
+        if (
+          typeof active?.workspace_path === 'string' &&
+          existsSync(join(active.workspace_path, 'started'))
+        )
+          break;
+        await delay(20);
+      }
+      expect(
+        typeof active?.workspace_path === 'string' &&
+          existsSync(join(active.workspace_path, 'started')),
+      ).toBe(true);
+      // Simulate a cancellation caller crashing after the fence but before sending stop.
+      const ownerApi = new URL('../../runtime/dist/native/owner-api.js', import.meta.url);
+      const fence = spawnSync(process.execPath, [
+        '--input-type=module',
+        '-e',
+        `import { NativeReceipts } from ${JSON.stringify(ownerApi.href)};
+         const rx = new NativeReceipts(process.argv[1]);
+         rx.requestCancellation('native-run');
+         process.kill(process.pid, 'SIGKILL');`,
+        join(stopState, 'receipts.sqlite'),
+      ]);
+      expect(fence.signal).toBe('SIGKILL');
+      expect(json(run(stopState, 'status')).status).toBe('cancel_requested');
+      await cancelInBrowser(stopState, policy);
+      const cancelled = json(run(stopState, 'status'));
+      expect(cancelled.status).toBe('cancelled');
+      expect(cancelled.executions.entries).toEqual(['stopped', 'completed', 'completed']);
+      await stoppedOwner;
+      expect(json(run(stopState, 'status'))).toEqual(cancelled);
+      expect(json(run(stopState, 'cancel'))).toEqual(cancelled);
+      expect(run(stopState, 'resume').stderr).toContain('fenced by cancellation');
+      expect(db.prepare('SELECT count(*) AS n FROM native_process_receipts').get()?.n).toBe(3);
+    } finally {
+      db.close();
+      await stoppedOwner;
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 45000);
+}, 60000);

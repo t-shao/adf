@@ -61,6 +61,8 @@ export class NativeReceipts implements ExternalExecutionStore {
         pgid INTEGER, supervisor_pid INTEGER, staged_result_json TEXT,
         external_unknown INTEGER NOT NULL DEFAULT 0,
         UNIQUE(run_id,attempt_id));
+      CREATE TABLE IF NOT EXISTS native_cancellations (
+        run_id TEXT PRIMARY KEY, phase TEXT NOT NULL CHECK(phase IN ('cancel_requested','cancel_needs_recovery','cancelled')));
       CREATE TABLE IF NOT EXISTS native_artifact_index (
         pointer TEXT PRIMARY KEY, descriptor TEXT NOT NULL);`);
     this.#atomic(() => {
@@ -163,6 +165,7 @@ export class NativeReceipts implements ExternalExecutionStore {
     },
   ): NativeTaskReceipt {
     return this.#atomic(() => {
+      if (this.cancellation(process.runId)) throw new Error('Native run is fenced by cancellation');
       const existing = this.#task(binding);
       if (existing) {
         const row = this.execution(process.runId, process.attemptId);
@@ -203,6 +206,52 @@ export class NativeReceipts implements ExternalExecutionStore {
     return this.#db
       .prepare('SELECT * FROM native_process_receipts WHERE run_id=? AND attempt_id=?')
       .get(runId, attemptId) as unknown as NativeProcessRow | undefined;
+  }
+
+  cancellation(
+    runId: string,
+  ): 'cancel_requested' | 'cancel_needs_recovery' | 'cancelled' | undefined {
+    // Read-only status may inspect a state directory created before cancellation existed.
+    const table = this.#db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_cancellations'")
+      .get();
+    if (!table) return undefined;
+    return this.#db.prepare('SELECT phase FROM native_cancellations WHERE run_id=?').get(runId)
+      ?.phase as ReturnType<NativeReceipts['cancellation']>;
+  }
+
+  requestCancellation(runId: string): void {
+    this.#atomic(() => {
+      this.#db
+        .prepare("INSERT OR IGNORE INTO native_cancellations VALUES (?,'cancel_requested')")
+        .run(runId);
+      this.#db
+        .prepare(`UPDATE native_process_receipts SET stop_fence=1 WHERE run_id=?
+        AND phase NOT IN ('succeeded','failed','stopped')`)
+        .run(runId);
+    });
+  }
+
+  cancellationAttempts(runId: string): NativeProcessRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM native_process_receipts WHERE run_id=? AND stop_fence=1
+      AND phase NOT IN ('succeeded','failed','stopped')`)
+      .all(runId) as unknown as NativeProcessRow[];
+  }
+
+  finishCancellation(runId: string, stopped: boolean): void {
+    this.#atomic(() => {
+      if (!this.cancellation(runId)) throw new Error('Native cancellation has no fence');
+      if (stopped) {
+        this.#db
+          .prepare(`UPDATE native_process_receipts SET phase='stopped' WHERE run_id=? AND stop_fence=1
+          AND phase NOT IN ('succeeded','failed','stopped')`)
+          .run(runId);
+      }
+      this.#db
+        .prepare("UPDATE native_cancellations SET phase=? WHERE run_id=? AND phase<>'cancelled'")
+        .run(stopped ? 'cancelled' : 'cancel_needs_recovery', runId);
+    });
   }
 
   /** Read durable process evidence only; a completed process is not an evaluation verdict. */
