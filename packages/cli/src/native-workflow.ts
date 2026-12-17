@@ -14,6 +14,7 @@ import {
   canonicalJson,
   computeCanonicalDigest as digest,
 } from '@adf/kernel';
+import { RpcFault } from '@adf/protocol';
 import { BlobStore, Compiler, deploymentOf, loadHostPolicy, PluginRegistry } from '@adf/runtime';
 import {
   bugTriageWorkerOperations,
@@ -159,7 +160,7 @@ async function triage(
     if (waiting.length > 1) throw new Error('Native owner supports one approval per checkpoint');
     const gate = waiting[0];
     if (action === 'decide' && (!gate || gate.id !== approval))
-      throw new Error('Stale native approval');
+      throw new RpcFault('stale_conflict', 'Stale native approval');
     if (gate) {
       if (!gate.id) throw new Error('Native approval has no interrupt identity');
       const binding = { key: runId, inputDigest: digest(gate.value), manifestDigest };
@@ -280,14 +281,39 @@ export async function executeNativeCli(args: readonly string[]): Promise<number>
     throw new Error('Only native decide requires --approval and --outcome');
   const decision =
     outcome === undefined ? undefined : choice(outcome, 'outcome', ['approve', 'reject'] as const);
+  const result = await executeNativeOwner({
+    action,
+    policyPath,
+    dataDir: parsed.values['data-dir'],
+    ...(config === undefined ? {} : { config }),
+    ...(parsed.values['run-id'] === undefined ? {} : { runId: parsed.values['run-id'] }),
+    ...(approval === undefined ? {} : { approval }),
+    ...(decision === undefined ? {} : { decision }),
+  });
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return 0;
+}
+
+export interface NativeOwnerRequest extends ReviewArgs {
+  readonly policyPath: string;
+  readonly dataDir: string;
+  readonly config?: string;
+  readonly runId?: string;
+}
+
+/** Shared by the trusted local CLI and owner-configured stdio transport. */
+export async function executeNativeOwner(request: NativeOwnerRequest) {
+  const { action, policyPath, dataDir, config, approval, decision } = request;
+  if ((action === 'run') !== Boolean(config))
+    throw new Error('Native run requires its admitted profile');
   const policy = loadHostPolicy(policyPath);
   if (deploymentOf(policy) !== 'standard' || Object.keys(policy.debugCredentials).length > 0)
     throw new Error('Native owner requires a standard credential-free host policy');
   const policyDigest = digest(readFileSync(policyPath, 'utf8'));
-  const requestedId = parsed.values['run-id'] ?? 'native-run';
+  const requestedId = request.runId ?? 'native-run';
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(requestedId)) throw new Error('Invalid run identity');
   const initial = config ? readWorkflow(config) : undefined;
-  const requestedPath = resolve(parsed.values['data-dir']);
+  const requestedPath = resolve(dataDir);
   if (action === 'run') mkdirSync(requestedPath, { mode: 0o700 });
   const info = lstatSync(requestedPath);
   if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
@@ -364,14 +390,13 @@ export async function executeNativeCli(args: readonly string[]): Promise<number>
                 runId,
                 action,
               );
-        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return result;
       } finally {
         saver.db.close();
       }
     } finally {
       receipts.close();
     }
-    return 0;
   } finally {
     lock.release();
   }

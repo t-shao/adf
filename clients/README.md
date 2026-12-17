@@ -59,3 +59,25 @@ deterministic workflows without model providers. The test-only
 [`conformance/stdio_fault.py`](conformance/stdio_fault.py) relay drops committed
 run and fork replies, mutates selected responses, and delivers a real events
 page as a CAS spill to exercise client recovery.
+
+### Local native owner (opt in)
+
+The same Python standard-library client can use a private native stdio
+owner. Start `adf native serve-stdio --registry profiles.json --data-dir DIR`
+instead of the legacy service. The owner supplies the profile map, with
+`{"triage":{"config":"triage.yaml","policy":"owner-policy.json"}}` for
+example. Clients send only profile names and operation data, never config
+paths, shell commands, uploaded graph modules or policy. Verify
+`initialize.capabilities.nativeWorkflow == "adf.native/v1"` before calling
+these methods:
+
+- `native.submit`: `profile`, `idempotencyKey`.
+- `native.status` / `native.resume`: `runId`.
+- `native.decide`: `runId`, `approval`, `outcome`, `idempotencyKey`.
+- `native.artifact`: `runId`, `digest`; bounded inline data for a published output.
+
+This is a single-owner local subprocess, not a remote or multi-user service.
+The existing legacy matrix and client are unchanged. The native conformance
+case drops a committed submit and approval reply, reconnects with the old
+keys, and verifies one run, four supervised attempts and the artifact digest.
+Native event cursors and the legacy Inspector are not supported here.

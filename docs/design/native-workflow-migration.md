@@ -94,3 +94,14 @@ policy and stale interrupt IDs are rejected. Approval records are durable before
 graph resume. Existing run, Python and Web paths have not changed. This is a
 local owner CLI, not a multi-user approvals service, and does not expose native
 runs through the legacy Inspector or remote RPC.
+
+### Owner-scoped stdio
+
+The optional `adf native serve-stdio` entry and the local CLI call the same
+typed owner implementation. The daemon owner registers profile names with
+local config and policy; RPC receives no path or solver/module arguments.
+The existing stdlib-only Python transport can reuse the pinned receipt after
+a lost reply. This entry is not registered on the legacy Driver or Web service.
+A task whose response was not durably recorded may require reconciliation;
+the request is not repeated automatically. See the clients README for the
+capability check and supported named methods.

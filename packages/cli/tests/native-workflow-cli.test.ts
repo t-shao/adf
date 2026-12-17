@@ -63,6 +63,33 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
         })),
       }),
     );
+    const registry = join(root, 'registry.json');
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        triage: { config: path, policy },
+        alternate: { config: path, policy },
+      }),
+    );
+    const testScript = fileURLToPath(
+      new URL('../../../clients/conformance/native_owner.py', import.meta.url),
+    );
+    const python = spawnSync(
+      executable,
+      [testScript, process.execPath, cli, registry, join(root, 'service')],
+      {
+        encoding: 'utf8',
+        timeout: 30000,
+      },
+    );
+    expect(python.status, python.stderr).toBe(0);
+    expect(JSON.parse(python.stdout)).toEqual({
+      engine: 'langgraph',
+      replayed: ['submit', 'decide'],
+      runs: 1,
+      attempts: 4,
+      artifactVerified: true,
+    });
     const run = (state: string, action: string, ...rest: string[]) =>
       spawnSync(
         process.execPath,
@@ -103,4 +130,4 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 30000);
+}, 45000);

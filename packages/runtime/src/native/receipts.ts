@@ -121,6 +121,16 @@ export class NativeReceipts implements ExternalExecutionStore {
     return row;
   }
 
+  readTask(
+    binding: NativeReceiptBinding,
+  ): Exclude<NativeTaskReceipt, { state: 'new' }> | undefined {
+    const row = this.#task(binding);
+    if (!row) return undefined;
+    return row.state === 'completed'
+      ? { state: 'completed', id: binding.key, result: JSON.parse(row.result) }
+      : { state: row.state, id: binding.key };
+  }
+
   claimTask(b: NativeReceiptBinding): NativeTaskReceipt {
     return this.#atomic(() => {
       const id = b.key;

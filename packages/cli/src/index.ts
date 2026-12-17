@@ -404,6 +404,10 @@ export async function executeCli(args: readonly string[]): Promise<number> {
   if (args[0] === 'native') {
     process.env.LANGSMITH_TRACING = 'false';
     process.env.LANGCHAIN_TRACING_V2 = 'false';
+    if (args[1] === 'serve-stdio') {
+      const { executeNativeStdio } = await import('./native-stdio.js');
+      return executeNativeStdio(args.slice(2));
+    }
     const { executeNativeCli } = await import('./native-workflow.js');
     return executeNativeCli(args.slice(1));
   }
