@@ -14,6 +14,7 @@ import {
 } from './adf.mjs';
 import { runOptimizer } from './bridge.mjs';
 import { Ledger, limits, lockDirectory } from './ledger.mjs';
+import { nativeAcceptance } from './native-acceptance.mjs';
 import {
   baselinePrompt,
   buildWorkflow,
@@ -317,6 +318,7 @@ function devEvidence(row) {
 async function execute(host, ledger) {
   const frozen = ledger.freeze('controls', {
     revision: 2,
+    ...(host.nativeAcceptance ? { acceptanceBackend: 'native-prompt-pair/v1' } : {}),
     mode: host.mode,
     settings: host.settings,
     manifests: {
@@ -352,7 +354,9 @@ async function execute(host, ledger) {
       baseline && !sawAlternative && gepa.stop === 'finished' ? 'no_change' : 'search_incomplete';
     return { ...common, status, budgetSpent: ledger.spent() };
   }
-  const result = await acceptance(host, ledger, chosen);
+  const result = host.nativeAcceptance
+    ? await nativeAcceptance(host, ledger, chosen)
+    : await acceptance(host, ledger, chosen);
   const before = sideEvidence(result.before, host.mode);
   const after = sideEvidence(result.after, host.mode);
   if (before.timingMs && after.timingMs) {

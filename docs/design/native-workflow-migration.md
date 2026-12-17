@@ -177,9 +177,11 @@ the candidate again. This is not a public fork API: the pair expects an
 owner-built plan and a trusted execution adapter.
 
 The SQLite fixture covers accept, reject, hard failure and mismatched
-evaluators. The checked-in GEPA optimizer still uses the legacy transport
-until it has been bridged to this pair with the same frozen holdout and
-approval rules.
+evaluators. The GEPA benchmark can hand its final holdout off to this pair with the
+same budget ledger and frozen workload. The four offline scenarios exercise
+that hand-off using the real GEPA optimizer and an explicit synthetic
+adapter. Development trials and the real benchmark still use the legacy
+Driver; the synthetic adapter is not a production execution path.
 
 ### Default cutover checklist
 

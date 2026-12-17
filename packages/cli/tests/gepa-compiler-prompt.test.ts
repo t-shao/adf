@@ -1,7 +1,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ArtifactRef } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
+import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { expect, it, vi } from 'vitest';
 import { readGepaVersion, runOptimizer } from '../../../benchmarks/gepa-compiler-prompt/bridge.mjs';
 import {
@@ -166,6 +168,161 @@ const scenarios = [
   { name: 'hard-fail', prompts: [invalid, invalid], chosen: invalid, score: 0, decision: null },
   { name: 'no-change', prompts: [baselinePrompt, baselinePrompt], chosen: null, score: null },
 ] as const;
+
+type NativeAcceptanceFixture = NonNullable<Parameters<typeof runExperiment>[0]['nativeAcceptance']>;
+
+function nativeAcceptanceFixture(directory: string, launches: string[]): NativeAcceptanceFixture {
+  const ref = (id: string) => ({ id, version: 1, digest: digest(id) });
+  return {
+    identity: 'synthetic-native-gepa-test',
+    source: async checksum => ({ ...ref('source'), digest: checksum }),
+    open: async (path, { readOnly, prompts, workload }) => {
+      const saver = SqliteSaver.fromConnString(path);
+      if (readOnly) saver.db.pragma('query_only=ON');
+      const assertWritable = () => {
+        if (readOnly) throw new Error('Read-only fixture cannot launch');
+      };
+      return {
+        saver,
+        controls: {
+          prepare: async () => {
+            assertWritable();
+            launches.push('prepare');
+            return ref('shared-draft');
+          },
+          arm: (label, promptDigest) => {
+            const prompt = prompts?.[label];
+            expect(prompt && digest(prompt)).toBe(promptDigest);
+            return {
+              generate: async ({ baseline, spec }) => {
+                assertWritable();
+                expect(baseline.id).toBe('shared-draft');
+                launches.push(`${label}:generate`);
+                return {
+                  ref: ref(`${spec.runId}-candidate`),
+                  attemptId: `${spec.runId}-generate`,
+                  envelopeDigest: promptDigest,
+                };
+              },
+              evaluate: async ({ candidate, spec }) => {
+                assertWritable();
+                expect(spec.evalSpecDigest).toBe(workload.digest);
+                launches.push(`${label}:evaluate`);
+                const values = new Map([
+                  [baselinePrompt, 2],
+                  [improve, 3],
+                  [regress, 1],
+                  [regressLater, 1],
+                  [invalid, 0],
+                ]);
+                const score = values.get(prompt!);
+                expect(score).toBeDefined();
+                const hardPassed = score !== 0;
+                const report = ref(`${spec.runId}-report`);
+                const evaluatorEnvelopeDigest = digest('synthetic-frozen-evaluator');
+                const attemptId = `${spec.runId}-evaluate`;
+                const payload: ArtifactRef = {
+                  ...report,
+                  kind: 'eval-report',
+                  producerAttemptId: attemptId,
+                  parents: [candidate.ref],
+                  evalReport: {
+                    candidatePointer: candidate.ref,
+                    generatorEnvelopeDigest: candidate.envelopeDigest,
+                    evaluator: {
+                      id: 'shell-evaluator',
+                      version: 1,
+                      envelopeDigest: evaluatorEnvelopeDigest,
+                    },
+                    evalSpecDigest: workload.digest,
+                    metrics: { speedup: score! },
+                    hardGatePassed: hardPassed,
+                    ...(hardPassed ? {} : { failureCategory: 'correctness_failed' }),
+                  },
+                };
+                writeFileSync(join(directory, `${report.digest}.json`), JSON.stringify(payload), {
+                  flag: 'wx',
+                });
+                return {
+                  ref: report,
+                  attemptId,
+                  candidate: candidate.ref,
+                  candidateAttemptId: candidate.attemptId,
+                  generatorEnvelopeDigest: candidate.envelopeDigest,
+                  evaluatorEnvelopeDigest,
+                  evalSpecDigest: workload.digest,
+                  hardPassed,
+                  metrics: { speedup: score! },
+                };
+              },
+              consume: async ({ winner }) => {
+                assertWritable();
+                return { ...ref(`${label}:consumed`), digest: winner.candidate.ref.digest };
+              },
+            };
+          },
+        },
+        loadReport: async pointer =>
+          JSON.parse(readFileSync(join(directory, `${pointer.digest}.json`), 'utf8')),
+        close: () => saver.db.close(),
+      };
+    },
+  };
+}
+
+it.skipIf(!python).each(scenarios)(
+  'GEPA search can hand off to native holdout acceptance: $name',
+  async scenario => {
+    const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-native-holdout-'));
+    try {
+      const { host, agentCalls } = defineHost(
+        directory,
+        python!,
+        slot => scenario.prompts[slot - 1]!,
+      );
+      const launches: string[] = [];
+      const configured = {
+        ...host,
+        nativeAcceptance: nativeAcceptanceFixture(directory, launches),
+      };
+      const result = await runExperiment(configured);
+      const beforeRestart = { launches: [...launches], agentCalls: [...agentCalls] };
+      expect(await runExperiment(configured)).toEqual(result);
+      expect({ launches, agentCalls }).toEqual(beforeRestart);
+      if (scenario.chosen === null) {
+        expect(result).toMatchObject({
+          status: 'no_change',
+          budgetSpent: { baseline: 0, proposed: 0 },
+        });
+        expect(launches).toEqual([]);
+        return;
+      }
+      expect(result).toMatchObject({
+        acceptanceBackend: 'native-prompt-pair/v1',
+        budgetSpent: { baseline: 1, proposed: 1 },
+        acceptance: {
+          restartVerified: true,
+          sourceCheckpoint: expect.any(String),
+          before: { hardGatePassed: true },
+          after: { hardGatePassed: scenario.name !== 'hard-fail' },
+          comparison: scenario.decision
+            ? { comparable: true, verdict: { decision: scenario.decision } }
+            : { comparable: false, reason: 'hard_gate_failed' },
+        },
+      });
+      expect(launches).toEqual([
+        'prepare',
+        'baseline:generate',
+        'baseline:evaluate',
+        'proposed:generate',
+        'proposed:evaluate',
+      ]);
+      expect(agentCalls.length).toBe(new Set([baselinePrompt, ...scenario.prompts]).size);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 it.skipIf(!python).each(scenarios)(
   'GEPA 0.1.4 uses the development-only callback and ADF evidence: $name',
