@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDigest } from '@adf/kernel';
 import { BlobStore, hostPython } from '@adf/runtime';
@@ -89,7 +90,29 @@ async function decideInBrowser(state: string, policy: string, approval: string, 
     expect((await decide({ ...body, policy }, address.origin)).status).toBe(400);
     expect((await decide({ ...body, approval: 'old' }, address.origin)).status).toBe(409);
     expect(await (await fetch(statusUrl, { headers })).json()).toEqual(stateBefore);
-    expect((await decide(body, address.origin)).status).toBe(200);
+    const submitted = decide(body, address.origin);
+    if (outcome === 'approve') {
+      try {
+        const receipts = new DatabaseSync(join(state, 'receipts.sqlite'), { readOnly: true });
+        try {
+          const count = receipts.prepare(
+            "SELECT count(*) AS n FROM native_process_receipts WHERE phase='launched'",
+          );
+          for (let tries = 0; tries < 100 && count.get()?.n !== 1; tries++) await delay(20);
+          expect(count.get()?.n).toBe(1);
+          const midRun = await fetch(statusUrl, { headers });
+          expect(midRun.status).toBe(200);
+          const update = await midRun.json();
+          expect(update.nextStage).toBe('fix');
+          expect(update.executions.entries[0]).toBe('not_confirmed');
+        } finally {
+          receipts.close();
+        }
+      } finally {
+        await submitted;
+      }
+    }
+    expect((await submitted).status).toBe(200);
     expect((await decide(body, address.origin)).status).toBe(409);
     const opposite = outcome === 'approve' ? 'reject' : 'approve';
     expect((await decide({ ...body, decision: opposite }, address.origin)).status).toBe(409);
@@ -140,7 +163,7 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
           executable,
           args: [
             '-c',
-            'from pathlib import Path; import sys; Path(sys.argv[1]).write_text("fixed")',
+            'from pathlib import Path; import sys,time; time.sleep(1.5); Path(sys.argv[1]).write_text("fixed")',
             '{{output.candidate}}',
           ],
         },

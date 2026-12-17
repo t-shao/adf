@@ -19,6 +19,7 @@ export function nativeSnapshot(status: NativeOwnerStatus) {
     workflow: status.workflow,
     status: status.status,
     executions: status.executions,
+    ...(status.nextStage ? { nextStage: status.nextStage } : {}),
     pendingApproval: 'approval' in status && Boolean(status.approval),
     ...('winner' in status && status.winner ? { score: status.winner.score } : {}),
     outputs: nativeOutputs(status).map(({ label, ref }) => ({ label, digest: ref.digest })),
@@ -173,7 +174,7 @@ export async function executeNativeWeb(args: readonly string[]) {
               }),
           }
         : {}),
-      artifact: sha => new BlobStore(directory).read(sha, maxDownloadBytes + 1),
+      artifact: sha => new BlobStore(directory, [], true).read(sha, maxDownloadBytes + 1),
     });
   });
   await new Promise<void>((resolve, reject) => {

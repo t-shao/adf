@@ -97,7 +97,7 @@ function pointerKey(ref: ArtifactPointer): string {
 }
 
 function localWorker(
-  runner: NativeSupervisedShell,
+  runner: NativeSupervisedShell | undefined,
   receipts: NativeReceipts,
   blobs: BlobStore,
   runId: string,
@@ -116,6 +116,7 @@ function localWorker(
   };
   return {
     async executeStep(request) {
+      if (!runner) throw new Error('Native status cannot execute steps');
       const result = await runner.executeStep({ ...request, runId, manifestDigest });
       for (const artifact of Object.values(result.outputs)) await record(artifact);
       return result;
@@ -195,6 +196,7 @@ async function triage(
     runId,
     workflow: descriptor.steps.kind,
     status: gate ? 'waiting_approval' : (snapshot.values.outcome ?? 'pending'),
+    ...(!gate && snapshot.next.length === 1 ? { nextStage: snapshot.next[0] } : {}),
     ...(gate && snapshot.values.diagnosis
       ? {
           approval: {
@@ -251,6 +253,7 @@ async function optimize(
     runId,
     workflow: steps.kind,
     status: snapshot.values.endReason ?? 'pending',
+    ...(snapshot.next.length === 1 ? { nextStage: snapshot.next[0] } : {}),
     ...(snapshot.values.incumbent ? { winner: snapshot.values.incumbent } : {}),
     ...(snapshot.values.consumed ? { consumed: snapshot.values.consumed } : {}),
   };
@@ -331,10 +334,11 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
   const marker = join(dir, 'native-owner.json');
   if (!initial && (!existsSync(marker) || !lstatSync(marker).isFile()))
     throw new Error('Not a native workflow directory');
-  const lock = FileLock.tryAcquire(join(dir, 'native-owner.lock'));
-  if (!lock) throw new Error('Native workflow directory has an active owner');
+  const readOnly = action === 'status';
+  const lock = readOnly ? undefined : FileLock.tryAcquire(join(dir, 'native-owner.lock'));
+  if (!readOnly && !lock) throw new Error('Native workflow directory has an active owner');
   try {
-    const blobs = new BlobStore(dir);
+    const blobs = new BlobStore(dir, [], readOnly);
     if (initial) {
       for (const value of initial.assets.blobs.values())
         await blobs.putBytes(value.bytes, value.digest);
@@ -358,19 +362,26 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
       throw new Error('Native owner version or policy changed; refusing to resume');
     const { workflow, runId } = manifest;
     const manifestDigest = digest(manifest);
-    const receipts = new NativeReceipts(join(dir, 'receipts.sqlite'));
+    const graphPath = join(dir, 'graph.sqlite');
+    if (readOnly && !existsSync(graphPath)) throw new Error('Native graph has not initialized');
+    const receipts = new NativeReceipts(join(dir, 'receipts.sqlite'), readOnly);
     try {
-      const saver = SqliteSaver.fromConnString(join(dir, 'graph.sqlite'));
+      const saver = SqliteSaver.fromConnString(graphPath);
       try {
-        saver.db.pragma('journal_mode=WAL');
-        saver.db.pragma('synchronous=FULL');
+        if (readOnly) saver.db.pragma('query_only=ON');
+        else {
+          saver.db.pragma('journal_mode=WAL');
+          saver.db.pragma('synchronous=FULL');
+        }
         const port = localWorker(
-          new NativeSupervisedShell(
-            new Compiler(new PluginRegistry(), blobs),
-            policy,
-            blobs,
-            receipts,
-          ),
+          readOnly
+            ? undefined
+            : new NativeSupervisedShell(
+                new Compiler(new PluginRegistry(), blobs),
+                policy,
+                blobs,
+                receipts,
+              ),
           receipts,
           blobs,
           runId,
@@ -407,7 +418,7 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
       receipts.close();
     }
   } finally {
-    lock.release();
+    lock?.release();
   }
 }
 

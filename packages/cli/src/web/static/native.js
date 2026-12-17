@@ -20,6 +20,18 @@ const labels = {
   budget_exhausted: 'Iteration budget reached.',
   no_valid_candidate: 'No candidate passed verification.',
 };
+const stageLabels = {
+  reproduce: 'Reproduce the problem',
+  diagnose: 'Diagnose the problem',
+  review: 'Review diagnosis',
+  fix: 'Prepare a fix',
+  verify: 'Verify the fix',
+  prepare: 'Prepare the baseline',
+  generate: 'Generate a candidate',
+  evaluate: 'Evaluate the candidate',
+  select: 'Select the best candidate',
+  consume: 'Publish the result',
+};
 async function load() {
   refresh.disabled = true;
   try {
@@ -28,6 +40,8 @@ async function load() {
     const run = await response.json();
     document.querySelector('#workflow').textContent = titles[run.workflow] ?? 'Workflow';
     status.textContent = labels[run.status] ?? 'Run status unavailable.';
+    if (run.status === 'pending' && stageLabels[run.nextStage])
+      status.textContent = `Current step: ${stageLabels[run.nextStage]}.`;
     score.hidden = typeof run.score !== 'number';
     score.textContent = score.hidden ? '' : `Best score: ${run.score}`;
     outputs.hidden = run.outputs.length === 0;

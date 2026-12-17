@@ -130,7 +130,9 @@ a missing reply. This option cannot start, cancel, or resume a run outside
 the pending decision. CLI status and the Inspector show up to 20 recent
 task execution receipts. They report committed process outcomes, not
 evaluation results, and do not replace the legacy event cursor. The
-existing legacy Inspector is unchanged.
+existing legacy Inspector is unchanged. Native status reads the latest committed
+checkpoint and receipts without taking the execution writer lock. An unconfirmed
+receipt does not prove that its process is still running.
 
 ### Default cutover checklist
 

@@ -38,8 +38,9 @@ function digest(b: NativeReceiptBinding) {
 export class NativeReceipts implements ExternalExecutionStore {
   #db: DatabaseSync;
 
-  constructor(path: string) {
-    this.#db = new DatabaseSync(path);
+  constructor(path: string, readOnly = false) {
+    this.#db = new DatabaseSync(path, { readOnly });
+    if (readOnly) return;
     this.#db.exec(`
       PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
