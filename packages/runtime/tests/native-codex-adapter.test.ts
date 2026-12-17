@@ -36,6 +36,7 @@ printf isolated-native > candidate.cpp
   const node: ExecStepNode = {
     kind: 'exec',
     runner: { id: 'codex', version: 1 },
+    activationMode: 'explicit',
     inputs: {},
     outputs: { candidate: { kind: 'file' } },
     outcomes: ['ok'],
@@ -77,6 +78,9 @@ printf isolated-native > candidate.cpp
 
 it('keeps Codex disabled for ordinary native worker construction and refuses an unqualified host', async () => {
   const f = fixture();
+  expect(
+    f.comp.registry.get(f.node.runner).validateConfig(f.node.config, { node: f.node }),
+  ).toEqual([]);
   const store = new NativeReceipts(join(f.dir, 'receipts.sqlite'));
   try {
     const worker = new NativeSupervisedShell(f.comp, f.policy, f.blobs, store);
@@ -94,6 +98,9 @@ it('keeps Codex disabled for ordinary native worker construction and refuses an 
 
 it('[os-agent] supervises the stock Codex adapter using offline output and real isolation', async () => {
   const f = fixture();
+  expect(
+    f.comp.registry.get(f.node.runner).validateConfig(f.node.config, { node: f.node }),
+  ).toEqual([]);
   const store = new NativeReceipts(join(f.dir, 'receipts.sqlite'));
   try {
     const host = inspectIsolationCapabilities();
