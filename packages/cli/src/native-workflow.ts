@@ -412,10 +412,13 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
     throw new Error('Native run requires its admitted profile');
   const policy = loadHostPolicy(policyPath);
   const executable = request.codexExecutable;
+  const configuredCredentials = Object.entries(policy.debugCredentials)
+    .filter(([, credentials]) => Object.keys(credentials).length > 0)
+    .map(([adapter]) => adapter);
   if (
     deploymentOf(policy) !== 'standard' ||
-    Object.keys(policy.debugCredentials).some(key => !executable || key !== 'codex') ||
-    (executable && !policy.debugCredentials.codex)
+    configuredCredentials.some(adapter => !executable || adapter !== 'codex') ||
+    (executable && !configuredCredentials.includes('codex'))
   )
     throw new Error('Native Codex requires an explicit standard owner policy');
   if (executable && (resolve(executable) !== executable || !lstatSync(executable).isFile()))
