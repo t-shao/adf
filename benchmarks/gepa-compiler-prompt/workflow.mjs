@@ -85,6 +85,25 @@ function generator(executable, model, prompt) {
   };
 }
 
+export function nativeCompilerNodes(manifest, settings, prompt) {
+  return {
+    prepareBaseline: copy('source', 'baseline'),
+    generate: generator(settings.executable, settings.model, prompt),
+    evaluate: {
+      kind: 'exec',
+      runner: { id: 'shell-evaluator', version: 1 },
+      inputs: { candidate: requiredFile },
+      outputs: { report },
+      outcomes: ['ok'],
+      config: {
+        candidatePort: 'candidate', reportOutputPort: 'report', evalSpecDigest: manifest,
+        passOutcome: 'ok', failOutcome: 'ok',
+      },
+    },
+    consumeWinner: copy('best', 'consumed'),
+  };
+}
+
 // The Benchmark B topology and B quiescence point; only C's asset changes within a cohort.
 export function buildWorkflow(manifest, settings, prompt) {
   const body = graph(

@@ -31,6 +31,174 @@ function checkpointId(snapshot: { config: { configurable?: Record<string, unknow
   return typeof id === 'string' ? id : undefined;
 }
 
+/** Bounded owner benchmark: it can only seed one-candidate arms after prepare. */
+export function createCompilerPromptCohort(
+  identity: string,
+  immutableSpec: CompilerPromptPairPlan['spec'],
+  saver: BaseCheckpointSaver,
+  prepare: CompilerOptExecutor['prepare'],
+) {
+  if (!hexDigest.test(identity)) throw new Error('Invalid compiler prompt cohort identity');
+  const sourceSpec = structuredClone(immutableSpec);
+  const path = (arm: string) => ({
+    configurable: { thread_id: digest([identity, arm]) },
+    durability: 'sync' as const,
+    recursionLimit: 16,
+  });
+  const spec = (arm: string): CompilerOptSpec => ({
+    ...sourceSpec,
+    runId: path(arm).configurable.thread_id,
+    maxIterations: 1,
+  });
+  const refuse = async () => {
+    throw new Error('This experiment stage cannot execute');
+  };
+  const source = createCompilerOptGraph(
+    { prepare, generate: refuse, evaluate: refuse, consume: refuse },
+    saver,
+    { interruptAfterPrepare: true },
+  );
+  const armGraph = (executor?: Omit<CompilerOptExecutor, 'prepare'>) =>
+    createCompilerOptGraph(
+      { ...(executor ?? { generate: refuse, evaluate: refuse, consume: refuse }), prepare: refuse },
+      saver,
+    );
+
+  async function anchor(expected?: string) {
+    const snapshot = await source.getState(path('source'));
+    const id = checkpointId(snapshot);
+    if (
+      !id ||
+      (expected && expected !== id) ||
+      canonicalJson(snapshot.next) !== canonicalJson(['generate']) ||
+      snapshot.values.iteration !== 0 ||
+      !snapshot.values.baseline ||
+      canonicalJson(snapshot.values.spec) !== canonicalJson(spec('source'))
+    )
+      throw new Error(
+        'Compiler prompt pair checkpoint changed or lacks frozen post-prepare checkpoint',
+      );
+    return { id, baseline: snapshot.values.baseline };
+  }
+
+  async function prepareSource() {
+    if (!checkpointId(await source.getState(path('source'))))
+      await source.invoke({ spec: spec('source') }, path('source'));
+    return (await anchor()).id;
+  }
+
+  function checkArm(arm: string) {
+    if (!arm || arm === 'source') throw new Error('Invalid compiler prompt arm');
+  }
+
+  async function readArm(arm: string, sourceCheckpoint: string) {
+    checkArm(arm);
+    const original = await anchor(sourceCheckpoint);
+    const snapshot = await armGraph().getState(path(arm));
+    const {
+      baseline,
+      spec: actualSpec,
+      iteration,
+      candidate,
+      evaluation,
+      endReason,
+    } = snapshot.values;
+    if (
+      snapshot.next.length ||
+      iteration !== 1 ||
+      snapshot.values.experimentSourceCheckpoint !== original.id ||
+      !candidate ||
+      !evaluation ||
+      !endReason ||
+      canonicalJson(baseline) !== canonicalJson(original.baseline) ||
+      canonicalJson(actualSpec) !== canonicalJson(spec(arm)) ||
+      evaluation.evalSpecDigest !== sourceSpec.evalSpecDigest
+    )
+      throw new Error('Compiler prompt arm has no comparable terminal evidence');
+    return { arm, candidate, evaluation, checkpoint: checkpointId(snapshot) };
+  }
+
+  async function runArm(
+    arm: string,
+    sourceCheckpoint: string,
+    executor: () => Omit<CompilerOptExecutor, 'prepare'>,
+  ) {
+    checkArm(arm);
+    const original = await anchor(sourceCheckpoint);
+    const existing = await armGraph().getState(path(arm));
+    let config = existing.config;
+    if (
+      checkpointId(existing) &&
+      (existing.values.experimentSourceCheckpoint !== original.id ||
+        canonicalJson(existing.values.spec) !== canonicalJson(spec(arm)) ||
+        canonicalJson(existing.values.baseline) !== canonicalJson(original.baseline))
+    )
+      throw new Error('Compiler prompt branch has changed');
+    if (!checkpointId(existing) || existing.next.length) {
+      const graph = armGraph(executor());
+      if (!checkpointId(existing)) {
+        config = await graph.updateState(
+          path(arm),
+          {
+            spec: spec(arm),
+            baseline: original.baseline,
+            iteration: 0,
+            incumbent: null,
+            endReason: null,
+            experimentSourceCheckpoint: original.id,
+          },
+          'prepare',
+        );
+      }
+      if (!config.configurable || !checkpointId({ config }))
+        throw new Error('Missing compiler arm checkpoint');
+      await graph.invoke(null, { ...path(arm), configurable: config.configurable });
+    }
+    return readArm(arm, sourceCheckpoint);
+  }
+
+  return {
+    prepareSource,
+    sourceCheckpoint: async (expected?: string) => (await anchor(expected)).id,
+    runArm,
+    readArm,
+  };
+}
+
+type CompilerPromptArm = Awaited<
+  ReturnType<ReturnType<typeof createCompilerPromptCohort>['readArm']>
+>;
+export async function readCompilerPromptReport(
+  arm: CompilerPromptArm,
+  evalSpecDigest: string,
+  loadReport: (ref: CompilerArtifact) => Promise<ArtifactRef>,
+) {
+  const { candidate, evaluation } = arm;
+  const ref = await loadReport(evaluation.ref);
+  if (
+    !isEvaluationReportArtifact(ref) ||
+    ref.id !== evaluation.ref.id ||
+    ref.version !== evaluation.ref.version ||
+    ref.digest !== evaluation.ref.digest ||
+    ref.producerAttemptId !== evaluation.attemptId ||
+    canonicalJson(ref.evalReport.candidatePointer) !==
+      canonicalJson({
+        id: candidate.ref.id,
+        version: candidate.ref.version,
+        digest: candidate.ref.digest,
+      }) ||
+    ref.evalReport.generatorEnvelopeDigest !== candidate.envelopeDigest ||
+    ref.evalReport.evalSpecDigest !== evalSpecDigest ||
+    ref.evalReport.evaluator.id !== 'shell-evaluator' ||
+    ref.evalReport.evaluator.version !== 1 ||
+    ref.evalReport.evaluator.envelopeDigest !== evaluation.evaluatorEnvelopeDigest ||
+    ref.evalReport.hardGatePassed !== evaluation.hardPassed ||
+    canonicalJson(ref.evalReport.metrics) !== canonicalJson(evaluation.metrics)
+  )
+    throw new Error('Compiler prompt report does not match its committed evaluation');
+  return ref;
+}
+
 export function createCompilerPromptPair(
   input: CompilerPromptPairPlan,
   saver: BaseCheckpointSaver,
@@ -52,118 +220,21 @@ export function createCompilerPromptPair(
     plan.prompts.baseline === plan.prompts.proposed
   )
     throw new Error('Invalid or unchanged compiler prompt pair');
-  const path = (arm: Arm | 'source') => ({
-    configurable: { thread_id: digest([identity, arm]) },
-    durability: 'sync' as const,
-    recursionLimit: 16,
-  });
-  const spec = (arm: Arm | 'source'): CompilerOptSpec => ({
-    ...plan.spec,
-    runId: path(arm).configurable.thread_id,
-    maxIterations: 1,
-  });
-  const refuse = async () => {
-    throw new Error('This experiment stage cannot execute');
-  };
-  const source = createCompilerOptGraph(
-    { prepare: controls.prepare, generate: refuse, evaluate: refuse, consume: refuse },
-    saver,
-    { interruptAfterPrepare: true },
-  );
-  const armGraph = (arm: Arm, readOnly = false) =>
-    createCompilerOptGraph(
-      readOnly
-        ? { prepare: refuse, generate: refuse, evaluate: refuse, consume: refuse }
-        : { ...controls.arm(arm, plan.prompts[arm]), prepare: refuse },
-      saver,
-    );
-
-  async function sourceCheckpoint() {
-    const snapshot = await source.getState(path('source'));
-    const id = checkpointId(snapshot);
-    if (
-      !id ||
-      canonicalJson(snapshot.next) !== canonicalJson(['generate']) ||
-      snapshot.values.iteration !== 0 ||
-      !snapshot.values.baseline ||
-      canonicalJson(snapshot.values.spec) !== canonicalJson(spec('source'))
-    )
-      throw new Error('Compiler prompt pair requires the frozen post-prepare checkpoint');
-    return { id, baseline: snapshot.values.baseline };
-  }
+  const cohort = createCompilerPromptCohort(identity, plan.spec, saver, controls.prepare);
 
   async function read(expectedCheckpoint?: string) {
-    const anchor = await sourceCheckpoint();
-    if (expectedCheckpoint && expectedCheckpoint !== anchor.id)
-      throw new Error('Compiler prompt pair checkpoint changed');
-    const result = await Promise.all(
-      arms.map(async arm => {
-        const graph = armGraph(arm, true);
-        const snapshot = await graph.getState(path(arm));
-        const {
-          baseline,
-          spec: actualSpec,
-          iteration,
-          candidate,
-          evaluation,
-          endReason,
-        } = snapshot.values;
-        if (
-          snapshot.next.length ||
-          iteration !== 1 ||
-          snapshot.values.experimentSourceCheckpoint !== anchor.id ||
-          !candidate ||
-          !evaluation ||
-          !endReason ||
-          canonicalJson(baseline) !== canonicalJson(anchor.baseline) ||
-          canonicalJson(actualSpec) !== canonicalJson(spec(arm)) ||
-          evaluation.evalSpecDigest !== plan.spec.evalSpecDigest
-        )
-          throw new Error('Compiler prompt pair has no comparable terminal evidence');
-        return { arm, candidate, evaluation, checkpoint: checkpointId(snapshot) };
-      }),
+    const sourceCheckpoint = await cohort.sourceCheckpoint(expectedCheckpoint);
+    const [baseline, proposed] = await Promise.all(
+      arms.map(arm => cohort.readArm(arm, sourceCheckpoint)),
     );
-    return { identity, sourceCheckpoint: anchor.id, baseline: result[0]!, proposed: result[1]! };
+    return { identity, sourceCheckpoint, baseline: baseline!, proposed: proposed! };
   }
 
   async function run() {
-    if (!checkpointId(await source.getState(path('source'))))
-      await source.invoke({ spec: spec('source') }, path('source'));
-    const anchor = await sourceCheckpoint();
-    for (const arm of arms) {
-      const graph = armGraph(arm);
-      const existing = await graph.getState(path(arm));
-      let config = existing.config;
-      if (!checkpointId(existing)) {
-        // Seed the branch only from the owner-read, immutable source checkpoint.
-        config = await graph.updateState(
-          path(arm),
-          {
-            spec: spec(arm),
-            baseline: anchor.baseline,
-            iteration: 0,
-            incumbent: null,
-            endReason: null,
-            experimentSourceCheckpoint: anchor.id,
-          },
-          'prepare',
-        );
-      } else if (
-        existing.values.experimentSourceCheckpoint !== anchor.id ||
-        canonicalJson(existing.values.spec) !== canonicalJson(spec(arm)) ||
-        canonicalJson(existing.values.baseline) !== canonicalJson(anchor.baseline)
-      ) {
-        throw new Error('Compiler prompt branch has changed');
-      }
-      if (!config.configurable || !checkpointId({ config }))
-        throw new Error('Missing compiler arm checkpoint');
-      if (!checkpointId(existing) || existing.next.length)
-        await graph.invoke(null, {
-          ...path(arm),
-          configurable: config.configurable,
-        });
-    }
-    return read(anchor.id);
+    const checkpoint = await cohort.prepareSource();
+    for (const arm of arms)
+      await cohort.runArm(arm, checkpoint, () => controls.arm(arm, plan.prompts[arm]));
+    return read(checkpoint);
   }
 
   async function compare(
@@ -171,30 +242,12 @@ export function createCompilerPromptPair(
     loadReport: (ref: CompilerArtifact) => Promise<ArtifactRef>,
   ) {
     const pair = await read(expectedCheckpoint);
-    async function report(arm: typeof pair.baseline) {
-      const { candidate, evaluation } = arm;
-      const ref = await loadReport(evaluation.ref);
-      if (
-        !isEvaluationReportArtifact(ref) ||
-        ref.id !== evaluation.ref.id ||
-        ref.version !== evaluation.ref.version ||
-        ref.digest !== evaluation.ref.digest ||
-        ref.producerAttemptId !== evaluation.attemptId ||
-        ref.evalReport.candidatePointer.id !== candidate.ref.id ||
-        ref.evalReport.candidatePointer.version !== candidate.ref.version ||
-        ref.evalReport.candidatePointer.digest !== candidate.ref.digest ||
-        ref.evalReport.generatorEnvelopeDigest !== candidate.envelopeDigest ||
-        ref.evalReport.evalSpecDigest !== plan.spec.evalSpecDigest ||
-        ref.evalReport.evaluator.id !== 'shell-evaluator' ||
-        ref.evalReport.evaluator.version !== 1 ||
-        ref.evalReport.evaluator.envelopeDigest !== evaluation.evaluatorEnvelopeDigest ||
-        ref.evalReport.hardGatePassed !== evaluation.hardPassed ||
-        canonicalJson(ref.evalReport.metrics) !== canonicalJson(evaluation.metrics)
-      )
-        throw new Error('Compiler prompt report does not match its committed evaluation');
-      return ref;
-    }
-    const [before, after] = await Promise.all([report(pair.baseline), report(pair.proposed)]);
+    const [before, after] = await Promise.all(
+      [pair.baseline, pair.proposed].map(arm =>
+        readCompilerPromptReport(arm, plan.spec.evalSpecDigest, loadReport),
+      ),
+    );
+    if (!before || !after) throw new Error('Missing compiler prompt report');
     if (!before.evalReport.hardGatePassed || !after.evalReport.hardGatePassed)
       return {
         comparable: false as const,

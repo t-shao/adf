@@ -177,11 +177,13 @@ the candidate again. This is not a public fork API: the pair expects an
 owner-built plan and a trusted execution adapter.
 
 The SQLite fixture covers accept, reject, hard failure and mismatched
-evaluators. The GEPA benchmark can hand its final holdout off to this pair with the
-same budget ledger and frozen workload. The four offline scenarios exercise
-that hand-off using the real GEPA optimizer and an explicit synthetic
-adapter. Development trials and the real benchmark still use the legacy
-Driver; the synthetic adapter is not a production execution path.
+evaluators. The named GEPA benchmark uses a separate native development cohort and
+this native holdout pair. The real entry requires an interactive owner to
+approve each Codex envelope, uses the stock OS-isolated worker and retains
+the same budget ledger and frozen workloads. The offline matrix forbids
+connecting to the old Driver. A separate stock smoke test runs real
+isolated C++ compilation and evaluation with a local Codex fixture.
+Neither test exercises a live GEPA model account.
 
 ### Default cutover checklist
 

@@ -179,6 +179,9 @@ function nativeAcceptanceFixture(directory: string, launches: string[]): NativeA
     open: async (path, { readOnly, prompts, workload }) => {
       const saver = SqliteSaver.fromConnString(path);
       if (readOnly) saver.db.pragma('query_only=ON');
+      const stage = path.endsWith('native-development.sqlite') ? 'dev' : 'holdout';
+      expect(workload.testSet.includes(marker)).toBe(stage === 'holdout');
+      const record = (value: string) => launches.push(`${stage}:${value}`);
       const assertWritable = () => {
         if (readOnly) throw new Error('Read-only fixture cannot launch');
       };
@@ -187,7 +190,7 @@ function nativeAcceptanceFixture(directory: string, launches: string[]): NativeA
         controls: {
           prepare: async () => {
             assertWritable();
-            launches.push('prepare');
+            record('prepare');
             return ref('shared-draft');
           },
           arm: (label, promptDigest) => {
@@ -197,7 +200,7 @@ function nativeAcceptanceFixture(directory: string, launches: string[]): NativeA
               generate: async ({ baseline, spec }) => {
                 assertWritable();
                 expect(baseline.id).toBe('shared-draft');
-                launches.push(`${label}:generate`);
+                record(`${label}:generate`);
                 return {
                   ref: ref(`${spec.runId}-candidate`),
                   attemptId: `${spec.runId}-generate`,
@@ -207,7 +210,7 @@ function nativeAcceptanceFixture(directory: string, launches: string[]): NativeA
               evaluate: async ({ candidate, spec }) => {
                 assertWritable();
                 expect(spec.evalSpecDigest).toBe(workload.digest);
-                launches.push(`${label}:evaluate`);
+                record(`${label}:evaluate`);
                 const values = new Map([
                   [baselinePrompt, 2],
                   [improve, 3],
@@ -271,7 +274,7 @@ function nativeAcceptanceFixture(directory: string, launches: string[]): NativeA
 }
 
 it.skipIf(!python).each(scenarios)(
-  'GEPA search can hand off to native holdout acceptance: $name',
+  'GEPA runs development and holdout without the legacy Driver: $name',
   async scenario => {
     const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-native-holdout-'));
     try {
@@ -284,6 +287,9 @@ it.skipIf(!python).each(scenarios)(
       const configured = {
         ...host,
         nativeAcceptance: nativeAcceptanceFixture(directory, launches),
+        connect: async () => {
+          throw new Error('GEPA touched the legacy Driver');
+        },
       };
       const result = await runExperiment(configured);
       const beforeRestart = { launches: [...launches], agentCalls: [...agentCalls] };
@@ -294,11 +300,12 @@ it.skipIf(!python).each(scenarios)(
           status: 'no_change',
           budgetSpent: { baseline: 0, proposed: 0 },
         });
-        expect(launches).toEqual([]);
+        expect(launches).toEqual(['dev:prepare', 'dev:proposed:generate', 'dev:proposed:evaluate']);
         return;
       }
       expect(result).toMatchObject({
         acceptanceBackend: 'native-prompt-pair/v1',
+        developmentBackend: 'native-prompt-cohort/v1',
         budgetSpent: { baseline: 1, proposed: 1 },
         acceptance: {
           restartVerified: true,
@@ -310,14 +317,18 @@ it.skipIf(!python).each(scenarios)(
             : { comparable: false, reason: 'hard_gate_failed' },
         },
       });
-      expect(launches).toEqual([
-        'prepare',
-        'baseline:generate',
-        'baseline:evaluate',
-        'proposed:generate',
-        'proposed:evaluate',
+      expect(launches.filter(call => call.startsWith('holdout:'))).toEqual([
+        'holdout:prepare',
+        'holdout:baseline:generate',
+        'holdout:baseline:evaluate',
+        'holdout:proposed:generate',
+        'holdout:proposed:evaluate',
       ]);
-      expect(agentCalls.length).toBe(new Set([baselinePrompt, ...scenario.prompts]).size);
+      expect(launches.filter(call => call === 'dev:prepare')).toHaveLength(1);
+      expect(launches.filter(call => call === 'dev:proposed:generate')).toHaveLength(
+        new Set([baselinePrompt, ...scenario.prompts]).size,
+      );
+      expect(agentCalls).toEqual([]);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

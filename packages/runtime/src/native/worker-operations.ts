@@ -109,7 +109,9 @@ export function compilerOptWorkerOperations(
     readonly evaluate: ExecStepNode;
     readonly consumeWinner: ExecStepNode;
   },
+  options: { readonly baselinePort?: 'baseline' | 'draft' } = {},
 ): CompilerOptExecutor {
+  const baselinePort = options.baselinePort ?? 'baseline';
   async function resolve(pointer: ArtifactPointer): Promise<ArtifactRef> {
     const artifact = await worker.resolveArtifact(pointer);
     if (!matches(artifact, pointer)) {
@@ -135,7 +137,7 @@ export function compilerOptWorkerOperations(
         role: 'generate',
         node: nodes.generate,
         inputs: {
-          baseline: await resolve(baseline),
+          [baselinePort]: await resolve(baseline),
           ...(incumbent ? { incumbent: await resolve(incumbent) } : {}),
         },
       });

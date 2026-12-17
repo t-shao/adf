@@ -85,3 +85,10 @@ pnpm isolation --require all &&
   `speedupDelta` 是提案减基线；验收只声明本内核、本工作负载与本宿主结果。
 
 本次记录见 `OFFLINE.md` 与 `REAL.md`。
+
+The real benchmark now uses native LangGraph for development and holdout.
+Run it in an interactive terminal: each Codex task requires approval of
+the shown prompt, model, permissions and exact compiled envelope. Reopening
+a completed run reads the saved checkpoints and evaluation evidence without
+rerunning either arm. Use a fresh private state directory for the native
+benchmark; old Driver checkpoints are not converted.

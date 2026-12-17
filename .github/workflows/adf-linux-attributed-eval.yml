@@ -63,10 +63,13 @@ jobs:
         env:
           ADF_TEST_PROFILE: portable
         run: pnpm --filter @adf/cli exec vitest run tests/cli.test.ts tests/templates.test.ts tests/web.test.ts tests/native-workflow-cli.test.ts tests/native-web.test.ts
-      - name: Verify GEPA native holdout with offline fixtures
+      - name: Verify GEPA native development and holdout with offline fixtures
         env:
           ADF_TEST_PROFILE: portable
         run: |
           python3 -m venv "$RUNNER_TEMP/adf-gepa"
           "$RUNNER_TEMP/adf-gepa/bin/python" -m pip install --no-deps -r benchmarks/gepa-compiler-prompt/requirements.txt
-          ADF_GEPA_PYTHON="$RUNNER_TEMP/adf-gepa/bin/python" pnpm --filter @adf/cli exec vitest run tests/gepa-compiler-prompt.test.ts --testNamePattern 'GEPA search can hand off'
+          export ADF_GEPA_PYTHON="$RUNNER_TEMP/adf-gepa/bin/python"
+          pnpm --filter @adf/cli exec vitest run tests/gepa-compiler-prompt.test.ts --testNamePattern 'GEPA runs development and holdout'
+      - name: Verify native GEPA with stock OS-isolated workers
+        run: ADF_GEPA_PYTHON="$RUNNER_TEMP/adf-gepa/bin/python" node benchmarks/gepa-compiler-prompt/test-native-stock.mjs

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, release } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import {
   hostCompiler,
@@ -15,6 +16,7 @@ import { digest } from '../stage3a-benchmark-a-real/host.mjs';
 import { readGepaVersion } from './bridge.mjs';
 import { checkCodexLogin, codexLoginHome, reflectWithCodex } from './codex-login.mjs';
 import { runExperiment } from './experiment.mjs';
+import { createNativeStockAdapter } from './native-stock.mjs';
 import {
   baselinePrompt,
   experimentPath,
@@ -189,6 +191,18 @@ async function main(values) {
     },
   };
   const workloads = freezeWorkloads(settings.toolchain);
+  const credentials = reuseLogin ? { CODEX_HOME: authHome } : { OPENAI_API_KEY: process.env.ADF_CODEX_API_KEY };
+  if (!process.stdin.isTTY) throw new Error('Native GEPA requires an interactive owner to approve Codex steps');
+  const nativeAcceptance = createNativeStockAdapter({
+    directory, settings, credentials,
+    approve: async ({ step, model, prompt, permissions, envelopeDigest }) => {
+      const terminal = createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        console.error(JSON.stringify({ step, model, prompt, permissions, envelopeDigest }, null, 2));
+        return (await terminal.question('Type approve to run this exact Codex step: ')).trim() === 'approve';
+      } finally { terminal.close(); }
+    },
+  });
   return runExperiment({
     mode: 'real',
     python,
@@ -196,9 +210,8 @@ async function main(values) {
     dataDir: join(directory, 'adf'),
     settings,
     workloads,
-    credentials: reuseLogin
-      ? { CODEX_HOME: authHome }
-      : { OPENAI_API_KEY: process.env.ADF_CODEX_API_KEY },
+    credentials,
+    nativeAcceptance,
     verifierDigest: digest(workloads.dev.verifier),
     reflect: reuseLogin
       ? input => reflectWithCodex(executable, authHome, controls.reflectionModel, input)

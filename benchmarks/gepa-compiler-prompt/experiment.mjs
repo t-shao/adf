@@ -14,7 +14,7 @@ import {
 } from './adf.mjs';
 import { runOptimizer } from './bridge.mjs';
 import { Ledger, limits, lockDirectory } from './ledger.mjs';
-import { nativeAcceptance } from './native-acceptance.mjs';
+import { nativeAcceptance, nativeDevelopment } from './native-acceptance.mjs';
 import {
   baselinePrompt,
   buildWorkflow,
@@ -53,6 +53,12 @@ async function development(host, ledger, prompt) {
   if (cached) return ok(feedback(cached.result));
   const slot = ledger.reserve('dev', { prompt, promptDigest });
   if (slot === undefined) return budget;
+
+  if (host.nativeAcceptance) {
+    const result = await nativeDevelopment(host, ledger, { prompt, promptDigest, slot });
+    ledger.finish('dev', slot, result);
+    return ok(feedback(result));
+  }
 
   const { dev } = host.workloads;
   const original = buildWorkflow(dev.digest, host.settings, baselinePrompt);
@@ -318,7 +324,7 @@ function devEvidence(row) {
 async function execute(host, ledger) {
   const frozen = ledger.freeze('controls', {
     revision: 2,
-    ...(host.nativeAcceptance ? { acceptanceBackend: 'native-prompt-pair/v1' } : {}),
+    ...(host.nativeAcceptance ? { acceptanceBackend: 'native-prompt-pair/v1', developmentBackend: 'native-prompt-cohort/v1' } : {}),
     mode: host.mode,
     settings: host.settings,
     manifests: {
