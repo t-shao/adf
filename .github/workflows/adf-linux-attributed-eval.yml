@@ -40,3 +40,16 @@ jobs:
         run: pnpm qualify:evaluator --isolated
       - name: Run existing Linux OS isolation acceptance
         run: pnpm test:isolation
+      - name: Verify native LangGraph CLI and recovery
+        env:
+          LANGSMITH_TRACING: "false"
+          LANGCHAIN_TRACING_V2: "false"
+        run: |
+          npm ci --prefix benchmarks/workflow-ticket-import/langgraph
+          node benchmarks/workflow-ticket-import/langgraph/test-cli.mjs
+          node benchmarks/workflow-ticket-import/langgraph/test-recovery.mjs
+          node benchmarks/workflow-ticket-import/langgraph/test-parallel.mjs
+      - name: Check existing CLI and YAML compatibility
+        env:
+          ADF_TEST_PROFILE: portable
+        run: pnpm --filter @adf/cli exec vitest run tests/cli.test.ts tests/templates.test.ts

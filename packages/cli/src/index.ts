@@ -1,8 +1,8 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -360,11 +360,54 @@ export class RpcClient {
   }
 }
 
+/** Named, repository-owned native entry. No dynamic import of user-supplied code. */
+async function runNativeTicketImport(args: readonly string[]): Promise<number> {
+  const { values } = parseArgs({
+    args: [...args],
+    options: {
+      'data-dir': { type: 'string' },
+      resume: { type: 'boolean' },
+      'parallel-validation': { type: 'boolean' },
+      help: { type: 'boolean' },
+    },
+  });
+  if (values.help) {
+    process.stdout.write(
+      'adf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\n',
+    );
+    return 0;
+  }
+  if (!values['data-dir'])
+    throw new Error('Use --data-dir to select a dedicated native run directory');
+  const directory = fileURLToPath(
+    new URL('../../../benchmarks/workflow-ticket-import/langgraph/', import.meta.url),
+  );
+  if (!existsSync(join(directory, 'node_modules', '@langchain', 'langgraph'))) {
+    throw new Error(
+      'Native ticket example dependencies are not installed; run npm ci in benchmarks/workflow-ticket-import/langgraph',
+    );
+  }
+  const scriptArgs = [
+    join(directory, 'run.mjs'),
+    values.resume ? 'resume' : 'run',
+    resolve(values['data-dir']),
+    ...(values['parallel-validation'] ? ['--parallel-validation'] : []),
+  ];
+  const child = spawn(process.execPath, scriptArgs, {
+    stdio: 'inherit',
+    env: { ...process.env, LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' },
+  });
+  return exitOf(child);
+}
+
 export async function executeCli(args: readonly string[]): Promise<number> {
+  if (args[0] === 'run' && args[1] === 'ticket-import') {
+    return runNativeTicketImport(args.slice(2));
+  }
   const options = parseCli(args);
   if (options.help || !options.command) {
     process.stdout.write(
-      'adf <init|run|inspect|events|preview|compare|fork|submit|retry|gate|abort-iteration|cancel|recheck-recovery|web|serve-stdio> [--data-dir DIR] [--codex-executable PATH] [--agy-executable PATH] [--policy PATH] [--params JSON_FILE] [--json]\n',
+      'adf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\nadf <init|run|inspect|events|preview|compare|fork|submit|retry|gate|abort-iteration|cancel|recheck-recovery|web|serve-stdio> [--data-dir DIR] [--codex-executable PATH] [--agy-executable PATH] [--policy PATH] [--params JSON_FILE] [--json]\n',
     );
     return options.help ? 0 : 1;
   }

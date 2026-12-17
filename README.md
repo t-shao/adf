@@ -8,7 +8,7 @@ ADF 是一个本地优先、可编程、可调试的 **Agent 引擎**。它不�
 
 **新建 JavaScript 工作流，优先用原生 `StateGraph` 定义、编译和执行。** ADF 不再要求新流程另写一份 YAML 或 `wf.ir/v1`。流程节点、条件路由、并行汇合和图检查点由 LangGraph 管理；任务回执、产物和独立验收沿用 ADF 的契约。
 
-现有 YAML、CLI、Web Inspector 和旧运行的恢复路径保持不变。本分支先交付一个离线可运行的原生入口，不自动迁移旧流程，也不开放任意图代码或生产执行器。
+现有 YAML、CLI、Web Inspector 和旧运行的恢复路径保持不变。本分支的工单导入从 CLI 直接进入原生图。其他未迁移的流程继续显式使用原 YAML 或 RPC；不自动迁移旧流程，也不开放任意图代码或生产执行器。
 
 ## 为什么要写 ADF
 
@@ -177,9 +177,11 @@ pnpm typecheck   # 严格 TypeScript 类型检查
 完成上面的构建后，进入示例目录。在本机用仓库自带的工单导入和 Python 验证器跑一次；不需要 API Key，也不需要配置 A/B 实验。
 
 ```bash
-cd benchmarks/workflow-ticket-import/langgraph
-npm ci
-LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false node run.mjs run "$(mktemp -d)/state"
+npm ci --prefix benchmarks/workflow-ticket-import/langgraph
+state="$(mktemp -d)/state"
+node packages/cli/dist/bin.js run ticket-import --data-dir "$state"
+# 如果中断，用同一个状态目录继续：
+node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 ```
 
 写新流程时从 [这个 StateGraph 定义](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) 开始。要跑并行或对照实验，见[示例说明](benchmarks/workflow-ticket-import/langgraph/README.md)。当前版本的动态派发不支持 `maxConcurrency: 1`；单槽设备的并发上限由执行器队列保证。

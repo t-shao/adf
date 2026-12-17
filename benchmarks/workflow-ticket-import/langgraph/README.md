@@ -45,6 +45,24 @@ Expected actual score outcomes: with legacy support 2→3 (accept), absent
 legacy 2→2 (reject), forbidden import (hard reject). No graph topology
 changes are allowed through this pilot's downstream policy fork boundary.
 
+## ADF CLI entry
+
+From the repository root after the setup above:
+
+```sh
+state="$(mktemp -d)/state"
+node packages/cli/dist/bin.js run ticket-import --data-dir "$state"
+node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
+node benchmarks/workflow-ticket-import/langgraph/test-cli.mjs
+```
+
+The only named native CLI workflow here is `ticket-import`. It does not load
+arbitrary JavaScript or convert YAML. A resume uses the same private state
+directory and the same parallel setting; it reuses the persisted LangGraph
+checkpoint and import receipt. `--resume` rejects non-native state without
+opening it as a native graph. Existing YAML and JSON/RPC runs keep their normal
+entry points. Native state is not shown in the legacy Web Inspector.
+
 ## Boundaries
 
 This pilot runs only trusted repository fixture Python by exact script bytes

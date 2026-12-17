@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { workflow } from './workflow.mjs';
+import { FileLock } from '../../../packages/runtime/dist/storage/owner-lock.js';
 
 const [phase, stateDir, flag] = process.argv.slice(2);
 const parallel = flag === '--parallel-validation';
@@ -43,26 +44,60 @@ const cases = [
   },
 ];
 const phases = ['seed', 'branch', 'verify'];
-if (phase === 'run') {
-  mkdirSync(dir, { mode: 0o700 });
-  const app = await workflow(dir, { parallel });
-  const records = [...standard, legacy, broken];
-  const expected = {
-    required: Object.fromEntries(standard.map((ticket) => [ticket.id, ticket.title])),
-    recoverable: { C: legacy.summary },
-  };
-  const checkpoint = await app.seed('ticket-import', records, expected);
-  const values = await app.graph.invoke(null, { ...checkpoint, durability: 'sync' });
-  const result = app.evidence(values);
-  assert.equal(result.artifact.evalReport.hardGatePassed, true, 'ticket validation failed');
-  const report = {
-    delivered: result.delivered,
-    hardGatePassed: result.artifact.evalReport.hardGatePassed,
-    metrics: result.artifact.evalReport.metrics,
-    reportReceipt: values.reportReceipt,
-  };
-  save('report', report);
-  console.log(JSON.stringify(report, null, 2));
+function requirePrivateDirectory() {
+  const stat = lstatSync(dir);
+  assert(
+    stat.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o077) === 0,
+    'state directory must be private',
+  );
+}
+
+if (phase === 'run' || phase === 'resume') {
+  if (phase === 'run') mkdirSync(dir, { mode: 0o700 });
+  requirePrivateDirectory();
+  if (phase === 'resume') {
+    assert(existsSync(join(dir, 'native.json')), 'not a native ticket-import run directory');
+  }
+  const lock = FileLock.tryAcquire(join(dir, 'native.lock'));
+  assert(lock, 'native state directory already has an active owner');
+  try {
+    if (phase === 'run') save('native', { workflow: 'ticket-import', parallel });
+    else {
+      assert.deepEqual(
+        load('native'),
+        { workflow: 'ticket-import', parallel },
+        'resume requires the same workflow and parallel-validation setting',
+      );
+    }
+    const app = await workflow(dir, { parallel });
+    const config = { configurable: { thread_id: 'ticket-import' }, durability: 'sync' };
+    if (phase === 'run') {
+      const expected = {
+        required: Object.fromEntries(standard.map((ticket) => [ticket.id, ticket.title])),
+        recoverable: { C: legacy.summary },
+      };
+      await app.seed('ticket-import', [...standard, legacy, broken], expected);
+    }
+    const snapshot = await app.graph.getState(config);
+    assert(
+      snapshot.values.manifestId && snapshot.values.prepareReceipt,
+      'no committed preparation checkpoint; start a new run in a fresh directory',
+    );
+    const values = snapshot.next.length ? await app.graph.invoke(null, config) : snapshot.values;
+    const result = app.evidence(values);
+    assert.equal(result.artifact.evalReport.hardGatePassed, true, 'ticket validation failed');
+    const report = {
+      delivered: result.delivered,
+      hardGatePassed: result.artifact.evalReport.hardGatePassed,
+      metrics: result.artifact.evalReport.metrics,
+      reportReceipt: values.reportReceipt,
+    };
+    if (existsSync(join(dir, 'report.json'))) assert.deepEqual(report, load('report'));
+    else save('report', report);
+    console.log(JSON.stringify(report, null, 2));
+  } finally {
+    lock.release();
+  }
 } else if (phase === 'all') {
   mkdirSync(dir, { mode: 0o700 });
   const processes = phases.map((child) => {
@@ -81,11 +116,7 @@ if (phase === 'run') {
   console.log(JSON.stringify(result, null, 2));
 } else {
   assert(phases.includes(phase));
-  const st = lstatSync(dir);
-  assert(
-    st.isDirectory() && st.uid === process.getuid() && (st.mode & 0o077) === 0,
-    'state directory must be private',
-  );
+  requirePrivateDirectory();
   const app = await workflow(dir, { parallel });
   if (phase === 'seed') {
     const sources = [];
