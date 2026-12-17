@@ -8,7 +8,7 @@ ADF 是一个本地优先、可编程、可调试的 **Agent 引擎**。它不�
 
 **新建 JavaScript 工作流，优先用原生 `StateGraph` 定义、编译和执行。** ADF 不再要求新流程另写一份 YAML 或 `wf.ir/v1`。流程节点、条件路由、并行汇合和图检查点由 LangGraph 管理；任务回执、产物和独立验收沿用 ADF 的契约。
 
-现有 YAML、CLI、Web Inspector 和旧运行的恢复路径保持不变。本分支的工单导入从 CLI 直接进入原生图。其他未迁移的流程继续显式使用原 YAML 或 RPC；不自动迁移旧流程，也不开放任意图代码或生产执行器。
+现有模板仍用 YAML 提供参数，流程由原生 LangGraph 定义。CLI、本机 Web Inspector 和 Python stdio 均走原生入口。旧 IR、旧 RPC 和旧检查点不接入首版；需要复现时使用[固定归档](docs/engineering/legacy-archive.md)。本机入口不接受任意图代码或调用方指定的生产执行器。
 
 ## 为什么要写 ADF
 
@@ -230,7 +230,7 @@ adf/
 │   └── cli/             # adf CLI、YAML 模板展开器与零构建本地 Web Inspector
 ├── clients/             # Python 薄客户端与 conformance 测试矩阵
 ├── fixtures/            # Stage 1 黄金夹具、摘要向量与静态校验负向用例
-├── benchmarks/          # 编译器寻优、GEPA Prompt 演化、工单导入工作流对照与真实 Codex/AGY 验收
+├── benchmarks/          # 原生编译器寻优、GEPA Prompt 演化和工单导入对照
 └── docs/                # 产品蓝图、架构概设、Stage 1~3 详设与编码规范
 ```
 

@@ -60,8 +60,8 @@ The only named native CLI workflow here is `ticket-import`. It does not load
 arbitrary JavaScript or convert YAML. A resume uses the same private state
 directory and the same parallel setting; it reuses the persisted LangGraph
 checkpoint and import receipt. `--resume` rejects non-native state without
-opening it as a native graph. Existing YAML and JSON/RPC runs keep their normal
-entry points. Native state is not shown in the legacy Web Inspector.
+opening it as a native graph. Native YAML and stdio use the native owner.
+Legacy runs and their Inspector are available only in the [pinned archive](../../../docs/engineering/legacy-archive.md).
 
 ## Boundaries
 
