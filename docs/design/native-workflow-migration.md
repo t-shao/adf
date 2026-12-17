@@ -117,11 +117,14 @@ model or prove a live account. Opt-in is not wired to the public native CLI,
 stdio registry or Web. The managed evaluator still requires a same-run
 committed generator output with exact provenance.
 
-### Read-only native Inspector
+### Native Inspector
 
 `adf native web --data-dir DIR --policy FILE` serves the current run on loopback
 with an owner session token. It shows the workflow, current status and published
 outputs without exposing internal run IDs or raw graph state. The download
-endpoint serves only a digest already published by this run. The browser cannot
-start, approve, cancel, or resume any run. Use the native CLI or local stdio for
-those operations; the existing legacy Inspector is unchanged.
+endpoint serves only a digest already published by this run. It is read-only by default. Run with `--allow-decisions` to let the local
+owner download the current diagnosis and approve or reject that exact pending
+review. Decisions require the owner token and the exact loopback origin. An
+expired or already-used approval cannot change the run; refresh status after
+a missing reply. This option cannot start, cancel, or resume a run outside
+the pending decision. The existing legacy Inspector is unchanged.

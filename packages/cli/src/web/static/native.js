@@ -34,32 +34,77 @@ async function load() {
     list.replaceChildren();
     for (const item of run.outputs) {
       const entry = document.createElement('li');
-      const download = document.createElement('button');
-      download.className = 'secondary';
-      download.textContent = `Download ${item.label.toLowerCase()}`;
-      download.addEventListener('click', async () => {
-        download.disabled = true;
-        try {
-          const file = await fetch(`/api/native/artifact/${encodeURIComponent(item.digest)}`, { headers });
-          if (!file.ok) throw new Error('Output unavailable');
-          const href = URL.createObjectURL(await file.blob());
-          const link = document.createElement('a');
-          link.href = href;
-          link.download = item.label === 'Evaluation report' ? 'evaluation.json' : 'candidate';
-          link.click();
-          setTimeout(() => URL.revokeObjectURL(href), 1000);
-        } catch {
-          status.textContent = 'Could not download this output. Try again or use the CLI.';
-        } finally { download.disabled = false; }
-      });
-      entry.append(download);
+      entry.append(downloadButton(item.digest, `Download ${item.label.toLowerCase()}`,
+        item.label === 'Evaluation report' ? 'evaluation.json' : 'candidate'));
       list.append(entry);
     }
+    renderReview(run.review);
   } catch {
     status.textContent = session ? 'Run unavailable. Refresh to try again.' : 'Open the local viewer link from the CLI.';
     outputs.hidden = true;
     score.hidden = true;
+    renderReview();
   } finally { refresh.disabled = false; }
+}
+function downloadButton(digest, label, filename) {
+  const download = document.createElement('button');
+  download.className = 'secondary';
+  download.textContent = label;
+  download.addEventListener('click', async () => {
+    download.disabled = true;
+    try {
+      const file = await fetch(`/api/native/artifact/${encodeURIComponent(digest)}`, { headers });
+      if (!file.ok) throw new Error('Output unavailable');
+      const href = URL.createObjectURL(await file.blob());
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch {
+      status.textContent = 'Could not download this output. Try again or use the CLI.';
+    } finally {
+      download.disabled = false;
+    }
+  });
+  return download;
+}
+const review = document.querySelector('#review');
+const actions = document.querySelector('#review-actions');
+const result = document.querySelector('#decision-result');
+function renderReview(pending) {
+  review.hidden = !pending;
+  actions.replaceChildren();
+  if (!pending) return;
+  status.textContent = 'Diagnosis ready for review.';
+  actions.append(downloadButton(pending.diagnosis, 'Download diagnosis', 'diagnosis.txt'));
+  for (const [decision, label] of [['approve', 'Approve and continue'], ['reject', 'Reject diagnosis']]) {
+    const button = document.createElement('button');
+    button.textContent = label;
+    if (decision === 'reject') button.className = 'secondary';
+    button.addEventListener('click', async () => {
+      for (const control of actions.children) control.disabled = true;
+      refresh.disabled = true;
+      result.textContent = 'Recording decision…';
+      let confirmed = false;
+      try {
+        const reply = await fetch('/api/native/decide', {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          body: JSON.stringify({ approval: pending.approval, decision }),
+        });
+        confirmed = reply.ok;
+      } catch {
+        // A lost reply does not imply the decision failed.
+      }
+      await load();
+      if (!confirmed) {
+        status.textContent += ' Decision not confirmed. Check the current status before retrying.';
+      }
+      result.textContent = '';
+    });
+    actions.append(button);
+  }
 }
 refresh.addEventListener('click', load);
 void load();

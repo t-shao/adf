@@ -50,6 +50,62 @@ async function checkBrowserEndpoint(state: string, policy: string, digest: strin
   }
 }
 
+async function decideInBrowser(state: string, policy: string, approval: string, outcome: string) {
+  const child = spawn(
+    process.execPath,
+    [cli, 'native', 'web', '--data-dir', state, '--policy', policy, '--allow-decisions'],
+    { stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  const pending = once(child, 'exit');
+  const lines = createInterface({ input: child.stderr });
+  try {
+    const first = await lines[Symbol.asyncIterator]().next();
+    if (first.done || !first.value.startsWith('http://127.0.0.1:'))
+      throw new Error('Native review did not bind to loopback');
+    const address = new URL(first.value);
+    const token = new URLSearchParams(address.hash.slice(1)).get('token')!;
+    const headers = { 'x-adf-session-token': token, 'content-type': 'application/json' };
+    const statusUrl = `${address.origin}/api/native/status`;
+    const decide = (body: object, origin?: string) =>
+      fetch(`${address.origin}/api/native/decide`, {
+        method: 'POST',
+        headers: origin ? { ...headers, origin } : headers,
+        body: JSON.stringify(body),
+      });
+    const stateBefore = await (await fetch(statusUrl, { headers })).json();
+    expect(stateBefore.review.approval).toBe(approval);
+    const diagnosis = await fetch(
+      `${address.origin}/api/native/artifact/${stateBefore.review.diagnosis}`,
+      { headers },
+    );
+    expect(await diagnosis.text()).toBe('bad');
+    const body = { approval, decision: outcome };
+    expect((await decide(body)).status).toBe(403);
+    expect((await decide(body, 'http://elsewhere.invalid')).status).toBe(403);
+    expect((await decide({ ...body, policy }, address.origin)).status).toBe(400);
+    expect((await decide({ ...body, approval: 'old' }, address.origin)).status).toBe(409);
+    expect(await (await fetch(statusUrl, { headers })).json()).toEqual(stateBefore);
+    expect((await decide(body, address.origin)).status).toBe(200);
+    expect((await decide(body, address.origin)).status).toBe(409);
+    const opposite = outcome === 'approve' ? 'reject' : 'approve';
+    expect((await decide({ ...body, decision: opposite }, address.origin)).status).toBe(409);
+    const stateAfter = await (await fetch(statusUrl, { headers })).json();
+    expect(stateAfter.status).toBe(outcome === 'approve' ? 'verified' : 'rejected');
+    expect(stateAfter).not.toHaveProperty('review');
+    expect(
+      (
+        await fetch(`${address.origin}/api/native/artifact/${stateBefore.review.diagnosis}`, {
+          headers,
+        })
+      ).status,
+    ).toBe(404);
+  } finally {
+    lines.close();
+    child.kill('SIGTERM');
+    await pending;
+  }
+}
+
 it('runs the native owner CLI without IR, approves or rejects the exact pending diagnosis', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-native-owner-cli-'));
   try {
@@ -164,6 +220,19 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
           records.close();
         }
         expect(result.candidate).toBeUndefined();
+      }
+    }
+    for (const outcome of ['approve', 'reject']) {
+      const state = join(root, `web-${outcome}`);
+      const seed = json(run(state, 'run', '--config', path));
+      await decideInBrowser(state, policy, seed.approval.id, outcome);
+      const records = new DatabaseSync(join(state, 'receipts.sqlite'), { readOnly: true });
+      try {
+        expect(records.prepare('SELECT count(*) AS n FROM native_process_receipts').get()?.n).toBe(
+          outcome === 'approve' ? 4 : 2,
+        );
+      } finally {
+        records.close();
       }
     }
   } finally {

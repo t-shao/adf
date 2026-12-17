@@ -195,7 +195,15 @@ async function triage(
     runId,
     workflow: descriptor.steps.kind,
     status: gate ? 'waiting_approval' : (snapshot.values.outcome ?? 'pending'),
-    ...(gate ? { approval: { id: gate.id, value: gate.value } } : {}),
+    ...(gate && snapshot.values.diagnosis
+      ? {
+          approval: {
+            id: gate.id,
+            value: gate.value,
+            diagnosis: await port.resolveIdentity(snapshot.values.diagnosis),
+          },
+        }
+      : {}),
     ...(snapshot.values.candidate &&
     ['verified', 'budget_exhausted'].includes(snapshot.values.outcome)
       ? { candidate: await port.resolveIdentity(snapshot.values.candidate) }

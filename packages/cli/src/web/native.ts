@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { BlobStore } from '@adf/runtime';
 import { openBrowser, webSessionUrl } from '../browser.js';
 import { executeNativeOwner, type NativeOwnerStatus, nativeOutputs } from '../native-workflow.js';
-import { hasOwnerSession, send } from './session.js';
+import { exactOrigin, hasOwnerSession, send } from './session.js';
 
 const page = readFileSync(new URL('./static/native.html', import.meta.url));
 const script = readFileSync(new URL('./static/native.js', import.meta.url));
@@ -24,6 +24,37 @@ export function nativeSnapshot(status: NativeOwnerStatus) {
   };
 }
 
+type ReviewDecision = 'approve' | 'reject';
+
+function availableApproval(status: NativeOwnerStatus) {
+  return 'approval' in status && status.approval?.id ? status.approval : undefined;
+}
+
+async function readDecision(request: IncomingMessage) {
+  if (request.headers['content-type'] !== 'application/json') return undefined;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 1024) return undefined;
+    chunks.push(chunk);
+  }
+  const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Object.keys(value).length !== 2 ||
+    !('approval' in value) ||
+    typeof value.approval !== 'string' ||
+    value.approval.length === 0 ||
+    value.approval.length > 200 ||
+    !('decision' in value) ||
+    (value.decision !== 'approve' && value.decision !== 'reject')
+  )
+    return undefined;
+  return { approval: value.approval, decision: value.decision as ReviewDecision };
+}
+
 export async function nativeWebRequest(
   request: IncomingMessage,
   response: ServerResponse,
@@ -32,6 +63,7 @@ export async function nativeWebRequest(
     token: string;
     status(): Promise<NativeOwnerStatus>;
     artifact(digest: string): Buffer;
+    decide?(approval: string, decision: ReviewDecision): Promise<NativeOwnerStatus>;
   },
 ) {
   if (
@@ -39,8 +71,25 @@ export async function nativeWebRequest(
     !options.hosts.includes(request.headers.host ?? '')
   )
     return send(response, 403, 'Forbidden');
-  if (request.method !== 'GET') return send(response, 405, 'Read-only viewer');
   const path = request.url;
+  if (request.method === 'POST' && path === '/api/native/decide' && options.decide) {
+    if (!hasOwnerSession(request, options.hosts, options.token) || !exactOrigin(request))
+      return send(response, 403, 'Forbidden');
+    let input: Awaited<ReturnType<typeof readDecision>>;
+    try {
+      input = await readDecision(request);
+    } catch {
+      return send(response, 400, 'Invalid decision');
+    }
+    if (!input) return send(response, 400, 'Invalid decision');
+    try {
+      const status = await options.decide(input.approval, input.decision);
+      return send(response, 200, JSON.stringify(nativeSnapshot(status)), 'application/json');
+    } catch {
+      return send(response, 409, 'Decision not confirmed. Refresh status before retrying.');
+    }
+  }
+  if (request.method !== 'GET') return send(response, 405, 'Method not allowed');
   if (path === '/') return send(response, 200, page, 'text/html; charset=utf-8');
   if (path === '/native.js') return send(response, 200, script, 'text/javascript; charset=utf-8');
   if (path === '/style.css') return send(response, 200, stylesheet, 'text/css; charset=utf-8');
@@ -50,9 +99,20 @@ export async function nativeWebRequest(
   if (path !== '/api/native/status' && !sha) return send(response, 404, 'Not found');
   try {
     const status = await options.status();
-    if (!sha)
-      return send(response, 200, JSON.stringify(nativeSnapshot(status)), 'application/json');
-    if (!nativeOutputs(status).some(({ ref }) => ref.digest === sha))
+    const approval = options.decide ? availableApproval(status) : undefined;
+    if (!sha) {
+      const snapshot = {
+        ...nativeSnapshot(status),
+        ...(approval
+          ? { review: { approval: approval.id, diagnosis: approval.diagnosis.digest } }
+          : {}),
+      };
+      return send(response, 200, JSON.stringify(snapshot), 'application/json');
+    }
+    if (
+      approval?.diagnosis.digest !== sha &&
+      !nativeOutputs(status).some(({ ref }) => ref.digest === sha)
+    )
       return send(response, 404, 'Not found');
     const output = options.artifact(sha);
     if (output.byteLength > maxDownloadBytes)
@@ -72,11 +132,14 @@ export async function executeNativeWeb(args: readonly string[]) {
       policy: { type: 'string' },
       port: { type: 'string' },
       open: { type: 'boolean' },
+      'allow-decisions': { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
   if (values.help) {
-    process.stdout.write('adf native web --data-dir DIR --policy FILE [--port N] [--open]\n');
+    process.stdout.write(
+      'adf native web --data-dir DIR --policy FILE [--port N] [--open] [--allow-decisions]\n',
+    );
     return 0;
   }
   if (!values['data-dir'] || !values.policy)
@@ -97,6 +160,18 @@ export async function executeNativeWeb(args: readonly string[]) {
       hosts: [`127.0.0.1:${listening}`, `localhost:${listening}`],
       token,
       status: readStatus,
+      ...(values['allow-decisions']
+        ? {
+            decide: (approval: string, decision: ReviewDecision) =>
+              executeNativeOwner({
+                action: 'decide',
+                policyPath,
+                dataDir: directory,
+                approval,
+                decision,
+              }),
+          }
+        : {}),
       artifact: sha => new BlobStore(directory).read(sha, maxDownloadBytes + 1),
     });
   });
