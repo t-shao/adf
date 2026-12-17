@@ -33,6 +33,9 @@ export function traceNative<Result>(
   });
 }
 
-export function traceNode<State, Result>(stage: string, node: (state: State) => Result) {
-  return (state: State) => traceNative('node', stage, () => node(state));
+export function traceNode<State, Result>(
+  stage: string,
+  node: (state: State, span: Span) => Result,
+) {
+  return (state: State) => traceNative('node', stage, span => node(state, span));
 }

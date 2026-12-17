@@ -125,7 +125,7 @@ export function createCompilerOptGraph(
       'generate',
       traceNode(
         'generate',
-        async ({ spec, iteration, baseline, incumbent }: typeof State.State) => {
+        async ({ spec, iteration, baseline, incumbent }: typeof State.State, span) => {
           const nextIteration = iteration + 1;
           try {
             const candidate = await executor.generate({
@@ -136,7 +136,10 @@ export function createCompilerOptGraph(
             });
             return { candidate, iteration: nextIteration };
           } catch (error) {
-            if (error instanceof NativeExecutionDeclined) return { endReason: 'rejected' as const };
+            if (error instanceof NativeExecutionDeclined) {
+              span.setAttribute('adf.outcome', 'approval_rejected');
+              return { endReason: 'rejected' as const };
+            }
             throw error;
           }
         },
@@ -144,7 +147,7 @@ export function createCompilerOptGraph(
     )
     .addNode(
       'evaluate',
-      traceNode('evaluate', async ({ spec, iteration, candidate }: typeof State.State) => {
+      traceNode('evaluate', async ({ spec, iteration, candidate }: typeof State.State, span) => {
         const evaluation = await executor.evaluate({
           ...operation(spec, 'evaluate', iteration),
           iteration,
@@ -161,6 +164,7 @@ export function createCompilerOptGraph(
         ) {
           throw new Error('Compiler evaluation attribution mismatch');
         }
+        span.setAttribute('adf.outcome', evaluation.hardPassed ? 'passed' : 'hard_gate_failed');
         return { evaluation };
       }),
     )

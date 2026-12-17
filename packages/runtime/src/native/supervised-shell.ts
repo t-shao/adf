@@ -6,6 +6,7 @@ import {
   type ExecStepNode,
   normalizeJsonValue,
 } from '@adf/kernel';
+import type { Span } from '@opentelemetry/api';
 import type { Compiler } from '../compiler.js';
 import type { ExecutionContext } from '../execution/capabilities.js';
 import { requireCodexDebugCredentials } from '../execution/codex-toolchain.js';
@@ -87,7 +88,7 @@ export class NativeSupervisedShell {
       const lock = FileLock.tryAcquire(join(this.blobs.dataDir, 'native-worker.lock'));
       if (!lock) throw new Error('Native shell worker is already active');
       try {
-        return await this.executeLocked(request, state => span.setAttribute('adf.receipt', state));
+        return await this.executeLocked(request, span);
       } finally {
         lock.release();
       }
@@ -111,7 +112,7 @@ export class NativeSupervisedShell {
     };
   }
 
-  private async executeLocked(request: ShellRequest, observeReceipt: (state: string) => void) {
+  private async executeLocked(request: ShellRequest, span: Span) {
     const { baseline, envelope, bindings } = this.compile(request);
     if (
       request.expectedEnvelopeDigest !== undefined &&
@@ -139,7 +140,7 @@ export class NativeSupervisedShell {
       envelopeDigest: envelope.envelopeDigest,
       runner: envelope.plugin,
     });
-    observeReceipt(claim.state);
+    span.setAttribute('adf.receipt', claim.state);
     if (claim.state === 'completed') {
       const saved = claim.result as {
         status: 'succeeded';
@@ -181,12 +182,14 @@ export class NativeSupervisedShell {
       result.unknown ||
       this.store.execution(request.runId, attemptId)?.external_unknown
     ) {
+      span.setAttribute('adf.failure.kind', 'reconciliation_required');
       this.store.markTaskUnknown(binding);
       throw new Error(
         'Native supervision needs reconciliation; the command will not be resubmitted',
       );
     }
     if (result.result.status === 'failed') {
+      span.setAttribute('adf.failure.kind', 'execution_failed');
       this.store.markTaskUnknown(binding);
       throw new Error(`Native shell attempt failed: ${result.result.error}`);
     }

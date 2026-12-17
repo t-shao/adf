@@ -26,6 +26,7 @@ import {
   createCompilerOptGraph,
   deploymentOf,
   FileLock,
+  linkNativeRun,
   loadHostPolicy,
   NativeExecutionDeclined,
   NativeReceipts,
@@ -505,6 +506,7 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
     )
       throw new Error('Native owner version or policy changed; refusing to resume');
     const { workflow, runId } = manifest;
+    if (!readOnly) linkNativeRun(dir, workflow.steps.kind);
     const manifestDigest = digest(manifest);
     const graphPath = join(dir, 'graph.sqlite');
     if (readOnly && !existsSync(graphPath)) throw new Error('Native graph has not initialized');

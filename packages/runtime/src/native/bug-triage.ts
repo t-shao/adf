@@ -74,7 +74,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
     )
     .addNode(
       'diagnose',
-      traceNode('diagnose', async (state: State) => {
+      traceNode('diagnose', async (state: State, span) => {
         try {
           const diagnosis = ref(
             await ops.diagnose({
@@ -84,14 +84,17 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
           );
           return { diagnosis };
         } catch (error) {
-          if (error instanceof NativeExecutionDeclined) return { outcome: 'rejected' as const };
+          if (error instanceof NativeExecutionDeclined) {
+            span.setAttribute('adf.outcome', 'approval_rejected');
+            return { outcome: 'rejected' as const };
+          }
           throw error;
         }
       }),
     )
     .addNode(
       'review',
-      traceNode('review', (state: State) => {
+      traceNode('review', (state: State, span) => {
         const request = { id: key(state, 'review'), diagnosis: ref(state.diagnosis) };
         const value: unknown = interrupt(request);
         if (
@@ -104,7 +107,10 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
           value.diagnosis !== request.diagnosis
         )
           return compactError();
-        if (value.decision === 'reject') return { outcome: 'rejected' as const };
+        if (value.decision === 'reject') {
+          span.setAttribute('adf.outcome', 'approval_rejected');
+          return { outcome: 'rejected' as const };
+        }
         if (value.decision === 'abort') return { outcome: 'aborted' as const };
         if (value.decision !== 'approve') return compactError();
         return {};
@@ -112,7 +118,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
     )
     .addNode(
       'fix',
-      traceNode('fix', async (state: State) => {
+      traceNode('fix', async (state: State, span) => {
         const iteration = state.iteration + 1;
         if (iteration > state.maxIterations) throw new Error('Bug-triage fix exceeds budget');
         try {
@@ -127,14 +133,17 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
           );
           return { candidate, iteration };
         } catch (error) {
-          if (error instanceof NativeExecutionDeclined) return { outcome: 'rejected' as const };
+          if (error instanceof NativeExecutionDeclined) {
+            span.setAttribute('adf.outcome', 'approval_rejected');
+            return { outcome: 'rejected' as const };
+          }
           throw error;
         }
       }),
     )
     .addNode(
       'verify',
-      traceNode('verify', async (state: State) => {
+      traceNode('verify', async (state: State, span) => {
         const decision = await ops.verify({
           key: key(state, 'verify', state.iteration),
           candidate: ref(state.candidate),
@@ -143,6 +152,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
         if (decision === 'pass') return { outcome: 'verified' as const };
         if (decision === 'abort') return { outcome: 'aborted' as const };
         if (decision !== 'reject') throw new Error('Invalid bug-triage verification decision');
+        span.setAttribute('adf.outcome', 'validation_rejected');
         return state.iteration >= state.maxIterations
           ? { outcome: 'budget_exhausted' as const }
           : {};

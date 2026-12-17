@@ -12,10 +12,21 @@ ADF_OTEL_ENDPOINT=http://127.0.0.1:4318/v1/traces \
 
 Find the `adf` service in the Jaeger UI. The compiler-optimization and bug-triage
 graphs contribute node spans. The managed shell/Codex supervisor contributes
-executor spans and identifies new work versus existing receipts. The compiler
-Prompt A/B helper can emit an EvalGate span when run under an OTel provider.
-A template approval pause is not a task error. A separate CLI invocation starts
-a separate trace, not a continuation of the prior trace.
+executor spans and identifies new work versus existing receipts. The real compiler
+Prompt GEPA entry also accepts the same endpoint after its normal isolation
+preflight; the experiment, native nodes, and EvalGate appear in one trace.
+A separate CLI invocation starts a separate trace. The root spans for
+`run`, `decide`, and `resume` share the `adf.run.correlation_id` attribute.
+Read the random ID from `native-trace-id` in the private run directory to
+find its traces. It is not the user-provided run ID and is never used as
+an execution, approval, or recovery input. If a trace is not sampled,
+ADF does not create the file. Status reads do not create it either.
+
+A pause (`waiting_approval`), user rejection (`approval_rejected`), and candidate
+rejection (`validation_rejected` or `hard_gate_failed`) are not infrastructure
+errors. The executor marks known launch/result failures as `execution_failed`
+and ambiguous receipts as `reconciliation_required` in `adf.failure.kind`.
+Use the ADF verifier report for the actual failed assertion, not the trace.
 
 Without `ADF_OTEL_ENDPOINT`, the CLI does not initialize or contact a backend,
 even if a standard OTLP endpoint is already set in the environment. An unavailable

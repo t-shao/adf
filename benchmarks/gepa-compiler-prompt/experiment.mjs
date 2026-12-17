@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
+import { linkNativeRun, traceNative } from '../../packages/runtime/dist/native/owner-api.js';
 import { digest } from '../digest.mjs';
 import { runOptimizer } from './bridge.mjs';
 import { Ledger, limits, lockDirectory } from './ledger.mjs';
@@ -238,12 +239,15 @@ export async function runExperiment(host) {
   mkdirSync(host.directory, { mode: 0o700, recursive: true });
   const unlock = lockDirectory(host.directory);
   try {
-    const ledger = new Ledger(join(host.directory, 'budget.sqlite'));
-    try {
-      return await execute(host, ledger);
-    } finally {
-      ledger.close();
-    }
+    return await traceNative('workflow', 'gepa-compiler-prompt', async () => {
+      linkNativeRun(host.directory, 'gepa-compiler-prompt');
+      const ledger = new Ledger(join(host.directory, 'budget.sqlite'));
+      try {
+        return await execute(host, ledger);
+      } finally {
+        ledger.close();
+      }
+    });
   } finally {
     unlock();
   }

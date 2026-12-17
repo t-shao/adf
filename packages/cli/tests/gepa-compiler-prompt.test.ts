@@ -1,8 +1,11 @@
+import { once } from 'node:events';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ArtifactRef } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
+import { withNativeOtel } from '@adf/runtime/native-owner';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { expect, it, vi } from 'vitest';
 import { digest } from '../../../benchmarks/digest.mjs';
@@ -300,6 +303,54 @@ it.skipIf(!python).each(scenarios)(
       rmSync(directory, { recursive: true, force: true });
     }
   },
+);
+
+it.skipIf(!python)(
+  'traces a GEPA run and its holdout without rerunning either arm',
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-otel-'));
+    const payloads: string[] = [];
+    const receiver = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      payloads.push(Buffer.concat(chunks).toString('utf8'));
+      response.end('{}');
+    });
+    receiver.listen(0, '127.0.0.1');
+    try {
+      await once(receiver, 'listening');
+      const address = receiver.address();
+      if (!address || typeof address === 'string') throw new Error('No local trace receiver');
+      vi.stubEnv('ADF_OTEL_ENDPOINT', `http://127.0.0.1:${address.port}/v1/traces`);
+      vi.stubEnv('OTEL_TRACES_SAMPLER', 'always_on');
+      const host = defineHost(directory, python!, slot => (slot === 1 ? improve : regress));
+      const launches: string[] = [];
+      const configured = {
+        ...host,
+        nativeAcceptance: nativeAcceptanceFixture(directory, launches),
+      };
+      await withNativeOtel(async () => {
+        const result = await runExperiment(configured);
+        expect(result).toMatchObject({
+          acceptance: { comparison: { verdict: { decision: 'accept' } } },
+        });
+        const beforeRestart = [...launches];
+        expect(await runExperiment(configured)).toEqual(result);
+        expect(launches).toEqual(beforeRestart);
+      });
+      const encoded = payloads.join('');
+      const id = readFileSync(join(directory, 'native-trace-id'), 'utf8');
+      expect(encoded.split(id)).toHaveLength(3);
+      expect(encoded).toContain('adf.eval_gate');
+      expect(encoded).not.toContain(marker);
+      expect(encoded).not.toContain(improve);
+    } finally {
+      vi.unstubAllEnvs();
+      receiver.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  30_000,
 );
 
 it('charges before launch and never replenishes interrupted slots after reopening', () => {
