@@ -4,10 +4,10 @@ import { join } from 'node:path';
 import { computeCanonicalDigest, type ExecStepNode } from '@adf/kernel';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { Compiler } from '../src/compiler.js';
+import { validateStepOutputs } from '../src/execution/validate-step-outputs.js';
 import { compileNativeStep } from '../src/native/compile-step.js';
 import { PluginRegistry } from '../src/plugins/registry.js';
 import { loadHostPolicy } from '../src/policy.js';
-import { validateStepOutputs } from '../src/run-state.js';
 import { BlobStore } from '../src/storage/blob-store.js';
 
 const shell: ExecStepNode = {

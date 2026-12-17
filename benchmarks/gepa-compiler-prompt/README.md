@@ -29,7 +29,7 @@ node benchmarks/gepa-compiler-prompt/run.mjs --run-offline \
 
 默认离线命令不需要构建归档版。它覆盖改善、退化、硬验证失败、
 `no_change`，并检查重新打开后能读取同一结论而不重跑任务。
-旧 Driver 的对照回归需单独运行 `pnpm build:archive`，不属于默认离线命令。
+旧 Driver 的对照回归见[固定归档](../../docs/engineering/legacy-archive.md)，不属于默认离线命令。
 
 ## 2. 在合格宿主运行一次真实对照
 

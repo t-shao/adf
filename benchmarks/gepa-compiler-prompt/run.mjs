@@ -207,10 +207,8 @@ async function main(values) {
     mode: 'real',
     python,
     directory,
-    dataDir: join(directory, 'adf'),
     settings,
     workloads,
-    credentials,
     nativeAcceptance,
     verifierDigest: digest(workloads.dev.verifier),
     reflect: reuseLogin

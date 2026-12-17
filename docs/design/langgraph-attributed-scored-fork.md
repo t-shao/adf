@@ -1,5 +1,7 @@
 # Native attributed scored Loop and quiet scored Fork
 
+> Historical design. Run the commands below only from the [pinned archive](../engineering/legacy-archive.md).
+
 One bounded runtime slice, not a default switch. An embedded owner must set
 langGraphOrchestration and langGraphAttributedEvaluation for new attributed
 Runs and forks. It refuses attributed admission if configured unisolated.

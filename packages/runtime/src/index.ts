@@ -1,6 +1,4 @@
-export { type ControlledExperimentSpec, compareRuns } from './compare.js';
 export { type CompilePolicy, Compiler, type PolicyProvider } from './compiler.js';
-export { type DriverOptions, DriverService } from './driver.js';
 export {
   hostCompiler,
   hostPython,

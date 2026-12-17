@@ -1,6 +1,6 @@
 # Unisolated 部署（`unisolated`）
 
-> Archive: this mode belongs to the legacy Driver. The native v1 entry does not accept it.
+> Archive: this mode belongs to the legacy Driver. The native v1 entry does not accept it. Run these instructions only from the [pinned archive](legacy-archive.md).
 
 
 ## 何时使用

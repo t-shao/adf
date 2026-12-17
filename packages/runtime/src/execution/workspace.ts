@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { RpcFault } from '@adf/protocol';
-import { sha256 } from '../storage/git-store.js';
 import { within } from '../storage/paths.js';
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
 
 export interface Workspace {
   readonly path: string;

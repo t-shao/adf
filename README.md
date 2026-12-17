@@ -198,26 +198,12 @@ node packages/cli/dist/bin.js web --data-dir /tmp/adf-state --policy owner-polic
 
 本机 Inspector 默认只读，只监听回环地址。需要审批或取消时分别加 `--allow-decisions`、`--allow-cancel`。Codex 还需明确指定受信可执行文件。配置、审批和恢复的例子见[本机原生 CLI](docs/design/native-workflow-migration.md#local-owner-cli)；AGY 不在首版范围内。
 
-原先的通用 IR CLI 不再是默认入口。不部署旧 Driver；仓库里的历史比较和兼容测试需要先运行 `pnpm build:archive`，再通过 `packages/cli/dist-archive/legacy-bin.js` 运行。默认构建不生成或打包旧 CLI。
+旧 Driver、旧 Inspector 和旧调度源码已退出当前分支。历史基准和协议回归见[固定归档](docs/engineering/legacy-archive.md)。
 
-### 3. 离线跑通编译器寻优与演化对照基准（无需 API Key）
+### 3. 离线验证原生工作流
 
-仓库自带多组离线可复现的公开入口验收基准：
-
-```bash
-# 真实 C++ 编译器 + 16 项硬校验 + 性能采样（使用本地离线 Mock 生成器）
-node benchmarks/stage3a-benchmark-a-real/run_real_benchmark_a.mjs --run-mock
-
-# 固定 4 轮轨迹验收：1.10x -> 0.95x -> 1.35x -> 编译失败，删目录重启后从 CAS 取回 C3 复验
-pnpm --filter @adf/cli exec vitest run tests/benchmark-a.test.ts
-
-# 跨领域工作流结构对照（工单导入路由：with-legacy accept / without-legacy reject + 重启复核）
-node benchmarks/workflow-ticket-import/run.mjs --state-dir /tmp/adf-ticket-state --out /tmp/adf-ticket-report.json
-```
-
-更多实测与演化实验见：
-- GEPA 编译器 Prompt 演化对照（离线闭环与真实对照）：[benchmarks/gepa-compiler-prompt/README.md](benchmarks/gepa-compiler-prompt/README.md)
-- 真实 **Codex** / **AGY** 验收：[benchmarks/stage3a-benchmark-a-real/README.md](benchmarks/stage3a-benchmark-a-real/README.md) · [benchmarks/stage3a-real-agy/README.md](benchmarks/stage3a-real-agy/README.md)
+- [工单导入对照](benchmarks/workflow-ticket-import/langgraph/README.md)：从同一个检查点比较新旧策略，验证接受、拒绝和重启复核。
+- [编译器 Prompt 演化](benchmarks/gepa-compiler-prompt/README.md)：运行原生 GEPA 离线闭环，不需要 API Key 或旧版产物。
 
 ### 4. 从 Python 宿主嵌入调用
 

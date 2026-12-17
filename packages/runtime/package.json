@@ -14,7 +14,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node native/build.mjs",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node native/build.mjs",
     "typecheck": "tsc -p tsconfig.tests.json",
     "test": "node native/build.mjs && vitest run"
   },

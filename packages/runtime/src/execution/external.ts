@@ -20,7 +20,6 @@ import type { Compiler } from '../compiler.js';
 import type { AdapterDebugCredentials } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { FileLock } from '../storage/owner-lock.js';
-import type { ExecutionRow, SqliteStore } from '../storage/sqlite-store.js';
 import {
   AGY_HOME,
   AGY_RESULT,
@@ -35,6 +34,7 @@ import {
   workspaceFile,
 } from './capabilities.js';
 import { isolatedCodexCommand, requireCodexDebugCredentials } from './codex-toolchain.js';
+import type { ExecutionRow } from './execution-record.js';
 import {
   candidateIsolationBackend,
   candidateIsolationCapability,
@@ -165,10 +165,14 @@ const unknownResult: ExternalOutcome = {
   unknown: true,
 };
 
-export type ExternalExecutionStore = Pick<
-  SqliteStore,
-  'execution' | 'launch' | 'markExternalUnknown' | 'workspace' | 'isolate' | 'resetUnreleased'
->;
+export interface ExternalExecutionStore {
+  execution(runId: string, attemptId: string): ExecutionRow | undefined;
+  launch(runId: string, attemptId: string, marker: SupervisorMarker): boolean;
+  markExternalUnknown(runId: string, attemptId: string): void;
+  workspace(runId: string, attemptId: string, path: string): boolean;
+  isolate(runId: string, attemptId: string, note: string): void;
+  resetUnreleased(runId: string, attemptId: string): void;
+}
 
 export class ExternalExecution {
   private readonly active = new Map<string, AbortController>();

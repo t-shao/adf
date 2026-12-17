@@ -1,14 +1,10 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import {
-  canonicalJson,
-  computeBundleDigest,
-  computeGraphDigest,
-} from '../../packages/kernel/dist/index.js';
+import { canonicalJson } from '../../packages/kernel/dist/index.js';
 import { digest } from '../digest.mjs';
 
 const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8');
-export const source = read('../stage2a-compiler-host/kernel.cpp');
+export const source = read('./inputs/kernel.cpp');
 export const sourceDigest = digest(source);
 export const metric = 'speedup';
 export const minImprovement = 0.05;
@@ -22,17 +18,6 @@ export const baselinePrompt =
 const file = { kind: 'file' };
 const requiredFile = { ...file, required: true };
 const report = { kind: 'eval-report' };
-export const edge = (from, outcome, target, exit = false) => ({
-  id: `${from}:${outcome}`,
-  from,
-  outcome,
-  to: exit ? { kind: 'graph_outcome', outcome: target } : { kind: 'node', nodeId: target },
-});
-
-export function graph(id, nodes, edges, outcomes, inputs) {
-  return { id, version: 1, inputs, outcomes, entryNodeId: Object.keys(nodes)[0], nodes, edges };
-}
-
 function copy(input, output, explicit = false) {
   return {
     kind: 'exec',
@@ -104,79 +89,6 @@ export function nativeCompilerNodes(manifest, settings, prompt) {
   };
 }
 
-// The Benchmark B topology and B quiescence point; only C's asset changes within a cohort.
-export function buildWorkflow(manifest, settings, prompt) {
-  const body = graph(
-    'body',
-    {
-      A: copy('baseline', 'analysis', true),
-      B: copy('analysis', 'draft'),
-      C: generator(settings.executable, settings.model, prompt),
-      evaluate: {
-        kind: 'exec',
-        runner: { id: 'shell-evaluator', version: 1 },
-        inputs: { candidate: requiredFile },
-        outputs: { report },
-        outcomes: ['ok'],
-        config: {
-          candidatePort: 'candidate',
-          reportOutputPort: 'report',
-          evalSpecDigest: manifest,
-          passOutcome: 'ok',
-          failOutcome: 'ok',
-        },
-      },
-    },
-    [
-      edge('A', 'ok', 'B'),
-      edge('B', 'ok', 'C'),
-      edge('C', 'ok', 'evaluate'),
-      edge('evaluate', 'ok', 'again', true),
-    ],
-    { again: { outputs: { candidate: file, report } } },
-    { baseline: requiredFile },
-  );
-  const bodyGraphDigest = computeGraphDigest(body);
-  const root = graph(
-    'root',
-    {
-      prepare_baseline: copy('source', 'baseline'),
-      search: {
-        kind: 'loop',
-        bodyGraphDigest,
-        inputMap: { baseline: 'baseline' },
-        carry: {},
-        budget: { maxIterations: 1 },
-        continueOutcomes: ['again'],
-        stopOutcomes: [],
-        selection: {
-          kind: 'best_evaluated',
-          candidateBodyPort: 'candidate',
-          reportBodyPort: 'report',
-          evalSpecDigest: manifest,
-          objectiveMetric: metric,
-          direction: 'maximize',
-          bestCandidateParentPort: 'best',
-          bestReportParentPort: 'bestReport',
-        },
-      },
-      consume_winner: copy('best', 'consumed'),
-    },
-    [
-      edge('prepare_baseline', 'ok', 'search'),
-      edge('search', 'completed_with_incumbent', 'consume_winner'),
-      edge('search', 'target_met', 'consume_winner'),
-      edge('search', 'no_valid_candidate', 'bad', true),
-      edge('consume_winner', 'ok', 'done', true),
-    ],
-    { done: { outputs: { best: file, bestReport: report, consumed: file } }, bad: { outputs: {} } },
-    { source: requiredFile },
-  );
-  const entry = computeGraphDigest(root);
-  const core = { irVersion: 'wf.ir/v1', entry, graphs: { [entry]: root, [bodyGraphDigest]: body } };
-  return { ...core, bundleDigest: computeBundleDigest(core) };
-}
-
 function replaceExactlyOnce(content, before, after) {
   if (content.split(before).length !== 2) {
     throw new Error('Benchmark A verifier changed; review the sample extraction hook');
@@ -185,7 +97,7 @@ function replaceExactlyOnce(content, before, after) {
 }
 
 export function timedVerifier() {
-  const verifier = read('../stage3a-benchmark-a-real/verify.py');
+  const verifier = read('./inputs/verify.py');
   // Preserve A's build, exactness gate, checksum check, sample ordering and median; expose
   // the measurements through the existing finite-number metrics contract.
   const sampled = replaceExactlyOnce(
@@ -247,7 +159,7 @@ function workload(toolchain, testSet, verifier, expected, aggregation) {
 }
 
 export function freezeWorkloads(toolchain, fixtureVerifier) {
-  const devHarness = read('../stage3a-benchmark-a-real/harness.cpp');
+  const devHarness = read('./inputs/harness.cpp');
   const heldHarness = read('./holdout.cpp');
   if (fixtureVerifier !== undefined) {
     const frozen = harness =>

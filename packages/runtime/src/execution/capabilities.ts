@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { computeCanonicalDigest, type RunFactsProjection } from '@adf/kernel';
+import { type ArtifactRef, computeCanonicalDigest, type RunFactsProjection } from '@adf/kernel';
 import type {
   ExecutionCapabilities,
   ManagedProcessResult,
@@ -18,7 +18,6 @@ import type {
 } from '@adf/plugin-sdk';
 import type { BlobStore } from '../storage/blob-store.js';
 import { openedPath, within } from '../storage/paths.js';
-import type { RuntimeAssets } from '../storage/runtime-assets.js';
 import { verifyEvalManifest } from './eval-manifest.js';
 import type { Workspace } from './workspace.js';
 
@@ -81,7 +80,17 @@ export type ExecutionContext = Pick<
   >;
 };
 
-export type ExecutionAssets = Pick<RuntimeAssets, 'checkout' | 'snapshot'>;
+export interface ExecutionAssets {
+  checkout(ref: ArtifactRef, destination: string): string;
+  snapshot(
+    runId: string,
+    attemptId: string,
+    port: string,
+    repoId: string,
+    path: string,
+    baseCommit?: string,
+  ): ArtifactRef;
+}
 
 export function createCapabilities(
   facts: ExecutionContext,

@@ -1,5 +1,7 @@
 # Evaluator attribution and host qualification
 
+> Historical design. Run the commands below only from the [pinned archive](../engineering/legacy-archive.md).
+
 There is no new dynamic evaluated Loop or quiet scored Fork admission. No runtime
 default, unsafe capability, evaluator policy exception, or fabricated production
 Attempt is introduced by this checkpoint.

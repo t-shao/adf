@@ -15,8 +15,7 @@
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node scripts/copy-native-assets.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json",
-    "test": "vitest run",
-    "build:archive": "tsc -p tsconfig.archive.json && node -e \"require('node:fs').cpSync('src/web/static','dist-archive/web/static',{recursive:true})\""
+    "test": "vitest run"
   },
   "dependencies": {
     "@adf/experiment": "workspace:*",

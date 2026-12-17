@@ -57,8 +57,8 @@ report.write_text(json.dumps({"hardGatePassed": score in [1, 2, 3], "metrics": {
     },
   });
   const host = {
-    mode: 'offline', directory, dataDir: join(directory, 'unused-driver'), python,
-    settings, workloads, credentials, verifierDigest: digest(verifier), nativeAcceptance: adapter,
+    mode: 'offline', directory, python,
+    settings, workloads, verifierDigest: digest(verifier), nativeAcceptance: adapter,
     connect: async () => { throw new Error('Legacy Driver not permitted'); },
     reflect: (_input, slot) => slot === 1 ? 'fixture-improve' : 'fixture-regress',
   };

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson, computeCanonicalDigest } from '@adf/kernel';
+import type { ExecutionRow } from '../execution/execution-record.js';
 import type { ExternalExecutionStore } from '../execution/external.js';
 import type { SupervisorMarker } from '../execution/supervisor.js';
-import type { ExecutionRow } from '../storage/sqlite-store.js';
 
 export interface NativeReceiptBinding {
   readonly key: string;

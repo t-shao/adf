@@ -95,7 +95,7 @@ build 内物化。内层受信退出协议和 Bubblewrap 私有 status FD 使 se
     pnpm isolation --require all
     pnpm test:isolation
     pnpm test:system
-    python3 clients/python/test_conformance.py
+    # Legacy C1–C4: run from the pinned checkout described in legacy-archive.md.
 
 预检必须报告 Linux agent=bubblewrap、candidate=bubblewrap-landlock 且 available=true。
 任一不可用时停止系统验收，不继续宣称“安全已验证”。单独 Candidate 验收允许先执行
