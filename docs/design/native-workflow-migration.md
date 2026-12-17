@@ -113,9 +113,22 @@ existing host policy, explicitly allowed executable, debug credential
 configuration and a real Agent OS sandbox. The Linux test uses a local
 offline fixture and synthetic credential contents; it verifies output,
 host path isolation, cleanup and receipt reuse. It does not contact a
-model or prove a live account. Opt-in is not wired to the public native CLI,
-stdio registry or Web. The managed evaluator still requires a same-run
-committed generator output with exact provenance.
+model or prove a live account. A local owner can opt in at the native CLI
+with `--codex-executable /absolute/path/to/codex`. The workflow must name
+that exact executable, and the standard host policy must admit each node
+by digest and configure only the Codex debug credential. Supply the same
+flag for status, decisions and recovery. The owner manifest pins the policy
+and executable bytes. Use the real executable path rather than a symlink.
+
+Each Codex step pauses before dispatch. `adf native status` shows the step,
+model, permissions, prompt and input ports. Review it, then use
+`adf native decide --approval ID --outcome approve|reject`. Approving a
+diagnosis does not approve a later fix. A rejected execution ends the run
+without dispatch, and a stale decision cannot advance a different step.
+The trusted stock supervisor and OS isolation remain mandatory. This opt-in
+is CLI only; native Web and stdio do not accept Codex-enabled owner policy.
+The managed evaluator still requires a same-run committed generator output
+with exact provenance.
 
 ### Native Inspector
 
@@ -144,7 +157,7 @@ or be explicitly archived. Verify these surfaces before changing defaults:
 | --- | --- | --- |
 | CLI and template entry | `adf native` for owner-admitted, credential-free `bug-triage` and `compiler-opt`; separate ticket-import pilot | Inventory in-use profiles and callers. Validate their inputs, outputs, approval behavior and recovery on the native path, or explicitly retire unused commands and profiles. |
 | RPC and Inspector | Owner-local native stdio; loopback Inspector with opt-in pending diagnosis review | Account for clients that use the legacy RPC, multi-run inspection, event cursors, preview/compare, manual submit/retry, cancel, and recheck-recovery. Do not claim parity from a similarly named operation. |
-| Agent and repository effects | Offline stock Codex adapter passed Linux isolation; native owner is still credential-free | For each in-use credentialed adapter, exercise real activation approval, credential cleanup and effect recovery in an approved environment. Leave unsupported adapters on their original entry until migrated or explicitly retired. |
+| Agent and repository effects | Offline stock Codex adapter passed Linux isolation; native owner CLI has explicit Codex opt-in; other surfaces remain credential-free | For each in-use credentialed adapter, exercise real activation approval, credential cleanup and effect recovery in an approved environment. Leave unsupported adapters on their original entry until migrated or explicitly retired. |
 | Recovery | Local stock supervisor recovery and committed receipt replay validated | For each in-use external executor, prove that a dropped receipt does not dispatch again and that an unresolved outcome stays blocked. Verify cancel behavior if the executor is expected to support it. |
 | Experiments | Scored native template and constrained fork pilots | Check which callers use generic preview, fork, compare or RSI publication; migrate their evidence contracts before removing those entry points. |
 

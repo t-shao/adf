@@ -30,7 +30,7 @@ interface ShellRequest {
 /**
  * Embedded proof of the native worker boundary: use the stock shell plugin
  * and its supervisor, never a second graph or a raw command execution hook.
- * Owner-approved built-ins only. Agent admission is disabled for public entry points.
+ * Owner-approved built-ins only. Agent admission is opt-in and gated by the caller.
  */
 export class NativeSupervisedShell {
   private readonly external: ExternalExecution;
@@ -40,7 +40,7 @@ export class NativeSupervisedShell {
     private readonly policy: HostPolicy,
     private readonly blobs: BlobStore,
     private readonly store: NativeReceipts,
-    private readonly embeddedCodex = false,
+    private readonly allowCodex = false,
   ) {
     const refuseGit = () => {
       throw new Error('Native shell slice has no Git write capability');
@@ -51,14 +51,14 @@ export class NativeSupervisedShell {
       blobs,
       { checkout: refuseGit, snapshot: refuseGit },
       1000,
-      embeddedCodex ? policy.debugCredentials : {},
+      allowCodex ? policy.debugCredentials : {},
     );
   }
 
   async executeStep(request: ShellRequest) {
     const { node } = request;
     const evaluating = node.runner.id === 'shell-evaluator';
-    const codex = this.embeddedCodex && node.runner.id === 'codex';
+    const codex = this.allowCodex && node.runner.id === 'codex';
     if (
       (node.runner.id !== 'shell-exec' && !evaluating && !codex) ||
       node.runner.version !== 1 ||
@@ -195,7 +195,7 @@ export class NativeSupervisedShell {
       !candidate ||
       !attempt ||
       row?.phase !== 'succeeded' ||
-      (row.runner_id !== 'shell-exec' && !(this.embeddedCodex && row.runner_id === 'codex')) ||
+      (row.runner_id !== 'shell-exec' && !(this.allowCodex && row.runner_id === 'codex')) ||
       row.runner_version !== 1 ||
       !row.staged_result_json
     ) {

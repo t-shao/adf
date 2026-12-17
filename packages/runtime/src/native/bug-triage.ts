@@ -6,6 +6,7 @@ import {
   START,
   StateGraph,
 } from '@langchain/langgraph';
+import { NativeExecutionDeclined } from './review.js';
 
 type Ref = string;
 export type BugTriageOutcome = 'verified' | 'budget_exhausted' | 'rejected' | 'aborted';
@@ -67,11 +68,20 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
       );
       return { reproduction, iteration: 0 };
     })
-    .addNode('diagnose', async state => ({
-      diagnosis: ref(
-        await ops.diagnose({ key: key(state, 'diagnose'), reproduction: ref(state.reproduction) }),
-      ),
-    }))
+    .addNode('diagnose', async state => {
+      try {
+        const diagnosis = ref(
+          await ops.diagnose({
+            key: key(state, 'diagnose'),
+            reproduction: ref(state.reproduction),
+          }),
+        );
+        return { diagnosis };
+      } catch (error) {
+        if (error instanceof NativeExecutionDeclined) return { outcome: 'rejected' as const };
+        throw error;
+      }
+    })
     .addNode('review', state => {
       const request = { id: key(state, 'review'), diagnosis: ref(state.diagnosis) };
       const value: unknown = interrupt(request);
@@ -93,16 +103,21 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
     .addNode('fix', async state => {
       const iteration = state.iteration + 1;
       if (iteration > state.maxIterations) throw new Error('Bug-triage fix exceeds budget');
-      const candidate = ref(
-        await ops.fix({
-          key: key(state, 'fix', iteration),
-          iteration,
-          diagnosis: ref(state.diagnosis),
-          reproduction: ref(state.reproduction),
-          ...(iteration > 1 ? { previous: ref(state.candidate) } : {}),
-        }),
-      );
-      return { candidate, iteration };
+      try {
+        const candidate = ref(
+          await ops.fix({
+            key: key(state, 'fix', iteration),
+            iteration,
+            diagnosis: ref(state.diagnosis),
+            reproduction: ref(state.reproduction),
+            ...(iteration > 1 ? { previous: ref(state.candidate) } : {}),
+          }),
+        );
+        return { candidate, iteration };
+      } catch (error) {
+        if (error instanceof NativeExecutionDeclined) return { outcome: 'rejected' as const };
+        throw error;
+      }
     })
     .addNode('verify', async state => {
       const decision = await ops.verify({
@@ -117,9 +132,9 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
     })
     .addEdge(START, 'reproduce')
     .addEdge('reproduce', 'diagnose')
-    .addEdge('diagnose', 'review')
+    .addConditionalEdges('diagnose', state => (state.outcome ? END : 'review'), [END, 'review'])
     .addConditionalEdges('review', state => (state.outcome ? END : 'fix'), [END, 'fix'])
-    .addEdge('fix', 'verify')
+    .addConditionalEdges('fix', state => (state.outcome ? END : 'verify'), [END, 'verify'])
     .addConditionalEdges('verify', state => (state.outcome ? END : 'fix'), [END, 'fix'])
     .compile({ checkpointer });
 }

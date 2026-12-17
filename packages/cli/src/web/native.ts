@@ -29,7 +29,9 @@ export function nativeSnapshot(status: NativeOwnerStatus) {
 type ReviewDecision = 'approve' | 'reject';
 
 function availableApproval(status: NativeOwnerStatus) {
-  return 'approval' in status && status.approval?.id ? status.approval : undefined;
+  return 'approval' in status && status.approval?.id && status.approval.diagnosis
+    ? { ...status.approval, diagnosis: status.approval.diagnosis }
+    : undefined;
 }
 
 async function readDecision(request: IncomingMessage) {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -22,11 +23,12 @@ import {
   createBugTriageGraph,
   createCompilerOptGraph,
   FileLock,
+  NativeExecutionDeclined,
   NativeReceipts,
   NativeSupervisedShell,
   type NativeWorkerPort,
 } from '@adf/runtime/native-owner';
-import { Command } from '@langchain/langgraph';
+import { Command, interrupt, type StateSnapshot } from '@langchain/langgraph';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { TemplateAssets } from './templates/assets.js';
 import { bugTriageExecutionNodes } from './templates/bug-triage.js';
@@ -39,9 +41,10 @@ const usage =
   'adf native run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
   'adf native status|resume --data-dir DIR --policy FILE\n' +
   'adf native decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
-  'adf native web --data-dir DIR --policy FILE [--open]\n';
+  'adf native web --data-dir DIR --policy FILE [--open]\n' +
+  'Native Codex CLI operations also require --codex-executable ABSOLUTE_PATH.\n';
 
-function readWorkflow(path: string) {
+function readWorkflow(path: string, codexExecutable?: string) {
   const file = resolve(path);
   const config = parseTemplateYaml(readFileSync(file, 'utf8'));
   validateJson(config);
@@ -78,9 +81,20 @@ function readWorkflow(path: string) {
     kind === 'bug-triage'
       ? ({ kind, nodes: bugTriageExecutionNodes(raw, assets) } as const)
       : ({ kind, ...compilerOptExecution(raw, assets) } as const);
-  if (workerNodes(steps).some(node => !['shell-exec', 'shell-evaluator'].includes(node.runner.id)))
+  if (
+    workerNodes(steps).some(
+      node =>
+        !['shell-exec', 'shell-evaluator'].includes(node.runner.id) &&
+        !(
+          node.runner.id === 'codex' &&
+          codexExecutable &&
+          'executable' in node.config &&
+          node.config.executable === codexExecutable
+        ),
+    )
+  )
     throw new Error(
-      'Native owner supports trusted shell nodes and managed evaluators only; use the explicit legacy entry for Codex or AGY',
+      'Native owner requires an exact --codex-executable for Codex and does not support AGY',
     );
   return { descriptor: { source, maxIterations, steps }, assets };
 }
@@ -117,6 +131,33 @@ function localWorker(
   return {
     async executeStep(request) {
       if (!runner) throw new Error('Native status cannot execute steps');
+      if (request.node.runner.id === 'codex') {
+        const prompt = request.node.config.promptRef;
+        const requestReview = {
+          kind: 'codex_execution',
+          step: request.role,
+          executable: request.node.config.executable,
+          model: request.node.config.model ?? 'Codex default',
+          permissions: request.node.config.sandbox,
+          inputs: Object.keys(request.inputs),
+          prompt:
+            prompt &&
+            typeof prompt === 'object' &&
+            'digest' in prompt &&
+            typeof prompt.digest === 'string'
+              ? blobs.read(prompt.digest, 64 * 1024).toString('utf8')
+              : '',
+          binding: digest([manifestDigest, request]),
+        };
+        const response: unknown = interrupt(requestReview);
+        if (!response || typeof response !== 'object' || !('decision' in response))
+          throw new Error('Invalid Codex execution approval');
+        const { decision, ...choice } = response;
+        if (canonicalJson(choice) !== canonicalJson(requestReview))
+          throw new Error('Codex approval does not match the exact execution');
+        if (decision === 'reject') throw new NativeExecutionDeclined();
+        if (decision !== 'approve') throw new Error('Invalid Codex execution approval');
+      }
       const result = await runner.executeStep({ ...request, runId, manifestDigest });
       for (const artifact of Object.values(result.outputs)) await record(artifact);
       return result;
@@ -134,6 +175,55 @@ function localWorker(
 type Action = 'run' | 'status' | 'resume' | 'decide';
 type ReviewArgs = { action: Action; approval?: string; decision?: 'approve' | 'reject' };
 
+async function advanceNativeReview(
+  snapshot: StateSnapshot,
+  { action, approval, decision }: ReviewArgs,
+  saver: SqliteSaver,
+  config: { configurable: { thread_id: string } },
+  receipts: NativeReceipts,
+  runId: string,
+  manifestDigest: string,
+  invoke: (resume: Record<string, unknown> | null) => Promise<unknown>,
+) {
+  const waiting = snapshot.tasks.flatMap(task => task.interrupts);
+  if (waiting.length > 1) throw new Error('Native owner supports one approval per checkpoint');
+  const gate = waiting[0];
+  if (action === 'decide' && (!gate || gate.id !== approval))
+    throw new RpcFault('stale_conflict', 'Stale native approval');
+  if (gate) {
+    if (!gate.id) throw new Error('Native approval has no interrupt identity');
+    const binding = { key: runId, inputDigest: digest(gate.value), manifestDigest };
+    const revision = gate.id;
+    if (decision) receipts.recordDecision(binding, revision, decision);
+    const recorded = receipts.readDecision(binding, revision);
+    if (recorded) {
+      const response = { ...(gate.value as object), decision: recorded };
+      const tuple = await saver.getTuple(config);
+      const approvalWrites =
+        tuple?.pendingWrites?.filter(([, channel]) => channel === '__resume__') ?? [];
+      if (approvalWrites.length > 0) {
+        const contains = approvalWrites.flatMap(([, , values]) =>
+          Array.isArray(values) ? values : [values],
+        );
+        if (!contains.some(value => canonicalJson(value) === canonicalJson(response))) {
+          throw new Error('Native approval requires reconciliation; no action was repeated');
+        }
+        await invoke(null);
+      } else {
+        await invoke({ [gate.id]: response });
+      }
+    }
+  } else if (snapshot.next.length) {
+    await invoke(null);
+  }
+}
+
+function isCodexReview(value: unknown) {
+  return Boolean(
+    value && typeof value === 'object' && 'kind' in value && value.kind === 'codex_execution',
+  );
+}
+
 async function triage(
   descriptor: Descriptor & { steps: Extract<Steps, { kind: 'bug-triage' }> },
   port: NativeWorkerPort,
@@ -141,8 +231,9 @@ async function triage(
   receipts: NativeReceipts,
   runId: string,
   manifestDigest: string,
-  { action, approval, decision }: ReviewArgs,
+  request: ReviewArgs,
 ) {
+  const { action } = request;
   const graph = createBugTriageGraph(
     bugTriageWorkerOperations(port, descriptor.steps.nodes),
     saver,
@@ -158,37 +249,16 @@ async function triage(
     await graph.invoke({ runId, source, maxIterations: descriptor.maxIterations }, config);
     snapshot = await graph.getState(config);
   } else if (action === 'resume' || action === 'decide') {
-    const waiting = snapshot.tasks.flatMap(task => task.interrupts);
-    if (waiting.length > 1) throw new Error('Native owner supports one approval per checkpoint');
-    const gate = waiting[0];
-    if (action === 'decide' && (!gate || gate.id !== approval))
-      throw new RpcFault('stale_conflict', 'Stale native approval');
-    if (gate) {
-      if (!gate.id) throw new Error('Native approval has no interrupt identity');
-      const binding = { key: runId, inputDigest: digest(gate.value), manifestDigest };
-      const revision = gate.id;
-      if (decision) receipts.recordDecision(binding, revision, decision);
-      const recorded = receipts.readDecision(binding, revision);
-      if (recorded) {
-        const response = { ...(gate.value as object), decision: recorded };
-        const tuple = await saver.getTuple(config);
-        const approvalWrites =
-          tuple?.pendingWrites?.filter(([, channel]) => channel === '__resume__') ?? [];
-        if (approvalWrites.length > 0) {
-          const contains = approvalWrites.flatMap(([, , values]) =>
-            Array.isArray(values) ? values : [values],
-          );
-          if (!contains.some(value => canonicalJson(value) === canonicalJson(response))) {
-            throw new Error('Native approval requires reconciliation; no action was repeated');
-          }
-          await graph.invoke(null, config);
-        } else {
-          await graph.invoke(new Command({ resume: { [gate.id]: response } }), config);
-        }
-      }
-    } else if (snapshot.next.length) {
-      await graph.invoke(null, config);
-    }
+    await advanceNativeReview(
+      snapshot,
+      request,
+      saver,
+      config,
+      receipts,
+      runId,
+      manifestDigest,
+      resume => graph.invoke(resume ? new Command({ resume }) : null, config),
+    );
     snapshot = await graph.getState(config);
   }
   const gate = snapshot.tasks.flatMap(task => task.interrupts)[0];
@@ -197,12 +267,14 @@ async function triage(
     workflow: descriptor.steps.kind,
     status: gate ? 'waiting_approval' : (snapshot.values.outcome ?? 'pending'),
     ...(!gate && snapshot.next.length === 1 ? { nextStage: snapshot.next[0] } : {}),
-    ...(gate && snapshot.values.diagnosis
+    ...(gate
       ? {
           approval: {
             id: gate.id,
             value: gate.value,
-            diagnosis: await port.resolveIdentity(snapshot.values.diagnosis),
+            ...(!isCodexReview(gate.value) && snapshot.values.diagnosis
+              ? { diagnosis: await port.resolveIdentity(snapshot.values.diagnosis) }
+              : {}),
           },
         }
       : {}),
@@ -219,9 +291,11 @@ async function optimize(
   saver: SqliteSaver,
   blobs: BlobStore,
   runId: string,
-  action: Action,
+  receipts: NativeReceipts,
+  manifestDigest: string,
+  request: ReviewArgs,
 ) {
-  if (action === 'decide') throw new Error('Compiler optimization has no manual review');
+  const { action } = request;
   const { steps } = descriptor;
   const graph = createCompilerOptGraph(compilerOptWorkerOperations(port, blobs, steps), saver);
   const config = {
@@ -230,7 +304,7 @@ async function optimize(
     recursionLimit: 3 * descriptor.maxIterations + 10,
   };
   let snapshot = await graph.getState(config);
-  if (!snapshot.config.configurable?.checkpoint_id && action !== 'status') {
+  if (!snapshot.config.configurable?.checkpoint_id && (action === 'run' || action === 'resume')) {
     await port.recordIdentity(descriptor.source);
     const { evalSpec, threshold } = steps;
     await graph.invoke(
@@ -247,12 +321,25 @@ async function optimize(
       },
       config,
     );
-  } else if (action === 'resume' && snapshot.next.length) await graph.invoke(null, config);
+  } else if (action === 'resume' || action === 'decide') {
+    await advanceNativeReview(
+      snapshot,
+      request,
+      saver,
+      config,
+      receipts,
+      runId,
+      manifestDigest,
+      resume => graph.invoke(resume ? new Command({ resume }) : null, config),
+    );
+  }
   snapshot = await graph.getState(config);
+  const gate = snapshot.tasks.flatMap(task => task.interrupts)[0];
   return {
     runId,
     workflow: steps.kind,
-    status: snapshot.values.endReason ?? 'pending',
+    status: gate ? 'waiting_approval' : (snapshot.values.endReason ?? 'pending'),
+    ...(gate ? { approval: { id: gate.id, value: gate.value, diagnosis: undefined } } : {}),
     ...(snapshot.next.length === 1 ? { nextStage: snapshot.next[0] } : {}),
     ...(snapshot.values.incumbent ? { winner: snapshot.values.incumbent } : {}),
     ...(snapshot.values.consumed ? { consumed: snapshot.values.consumed } : {}),
@@ -269,6 +356,7 @@ export async function executeNativeCli(args: readonly string[]): Promise<number>
       'data-dir': { type: 'string' },
       policy: { type: 'string' },
       'run-id': { type: 'string' },
+      'codex-executable': { type: 'string' },
       approval: { type: 'string' },
       outcome: { type: 'string' },
     },
@@ -301,6 +389,9 @@ export async function executeNativeCli(args: readonly string[]): Promise<number>
     ...(parsed.values['run-id'] === undefined ? {} : { runId: parsed.values['run-id'] }),
     ...(approval === undefined ? {} : { approval }),
     ...(decision === undefined ? {} : { decision }),
+    ...(parsed.values['codex-executable'] === undefined
+      ? {}
+      : { codexExecutable: parsed.values['codex-executable'] }),
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return 0;
@@ -311,6 +402,7 @@ export interface NativeOwnerRequest extends ReviewArgs {
   readonly dataDir: string;
   readonly config?: string;
   readonly runId?: string;
+  readonly codexExecutable?: string;
 }
 
 /** Shared by the trusted local CLI and owner-configured stdio transport. */
@@ -319,12 +411,25 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
   if ((action === 'run') !== Boolean(config))
     throw new Error('Native run requires its admitted profile');
   const policy = loadHostPolicy(policyPath);
-  if (deploymentOf(policy) !== 'standard' || Object.keys(policy.debugCredentials).length > 0)
-    throw new Error('Native owner requires a standard credential-free host policy');
+  const executable = request.codexExecutable;
+  if (
+    deploymentOf(policy) !== 'standard' ||
+    Object.keys(policy.debugCredentials).some(key => !executable || key !== 'codex') ||
+    (executable && !policy.debugCredentials.codex)
+  )
+    throw new Error('Native Codex requires an explicit standard owner policy');
+  if (executable && (resolve(executable) !== executable || !lstatSync(executable).isFile()))
+    throw new Error('Native Codex requires an absolute path to a regular executable');
+  const codex = executable
+    ? {
+        path: executable,
+        digest: createHash('sha256').update(readFileSync(executable)).digest('hex'),
+      }
+    : undefined;
   const policyDigest = digest(readFileSync(policyPath, 'utf8'));
   const requestedId = request.runId ?? 'native-run';
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(requestedId)) throw new Error('Invalid run identity');
-  const initial = config ? readWorkflow(config) : undefined;
+  const initial = config ? readWorkflow(config, codex?.path) : undefined;
   const requestedPath = resolve(dataDir);
   if (action === 'run') mkdirSync(requestedPath, { mode: 0o700 });
   const info = lstatSync(requestedPath);
@@ -349,7 +454,13 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
       ) {
         throw new Error('Native workflow contains a node absent from the host policy');
       }
-      const manifest = { version, workflow: initial.descriptor, policyDigest, runId: requestedId };
+      const manifest = {
+        version,
+        workflow: initial.descriptor,
+        policyDigest,
+        runId: requestedId,
+        ...(codex ? { codex } : {}),
+      };
       writeFileSync(marker, canonicalJson(manifest), { flag: 'wx', mode: 0o600, flush: true });
     }
     const manifest = JSON.parse(readFileSync(marker, 'utf8')) as {
@@ -357,8 +468,13 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
       workflow: Descriptor;
       policyDigest: string;
       runId: string;
+      codex?: typeof codex;
     };
-    if (manifest.version !== version || manifest.policyDigest !== policyDigest)
+    if (
+      manifest.version !== version ||
+      manifest.policyDigest !== policyDigest ||
+      canonicalJson(manifest.codex ?? null) !== canonicalJson(codex ?? null)
+    )
       throw new Error('Native owner version or policy changed; refusing to resume');
     const { workflow, runId } = manifest;
     const manifestDigest = digest(manifest);
@@ -377,10 +493,18 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
           readOnly
             ? undefined
             : new NativeSupervisedShell(
-                new Compiler(new PluginRegistry(), blobs),
+                new Compiler(
+                  new PluginRegistry(),
+                  blobs,
+                  undefined,
+                  undefined,
+                  codex ? [codex.path] : [],
+                  false,
+                ),
                 policy,
                 blobs,
                 receipts,
+                Boolean(codex),
               ),
           receipts,
           blobs,
@@ -408,7 +532,13 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
                 saver,
                 blobs,
                 runId,
-                action,
+                receipts,
+                manifestDigest,
+                {
+                  action,
+                  ...(approval === undefined ? {} : { approval }),
+                  ...(decision === undefined ? {} : { decision }),
+                },
               );
         return { ...result, executions: receipts.recentProcesses(runId) };
       } finally {

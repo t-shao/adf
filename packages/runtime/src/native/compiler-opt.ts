@@ -1,4 +1,5 @@
 import { Annotation, type BaseCheckpointSaver, END, START, StateGraph } from '@langchain/langgraph';
+import { NativeExecutionDeclined } from './review.js';
 
 export interface CompilerArtifact {
   readonly id: string;
@@ -69,7 +70,9 @@ const State = Annotation.Root({
   evaluation: Annotation<Evaluation>(),
   incumbent: Annotation<Winner | null>(),
   consumed: Annotation<CompilerArtifact>(),
-  endReason: Annotation<'target_met' | 'budget_exhausted' | 'no_valid_candidate' | null>(),
+  endReason: Annotation<
+    'target_met' | 'budget_exhausted' | 'no_valid_candidate' | 'rejected' | null
+  >(),
 });
 
 function operation(spec: CompilerOptSpec, role: string, iteration: number): Operation {
@@ -111,13 +114,18 @@ export function createCompilerOptGraph(
     })
     .addNode('generate', async ({ spec, iteration, baseline, incumbent }) => {
       const nextIteration = iteration + 1;
-      const candidate = await executor.generate({
-        ...operation(spec, 'generate', nextIteration),
-        iteration: nextIteration,
-        baseline,
-        ...(incumbent ? { incumbent: incumbent.candidate.ref } : {}),
-      });
-      return { candidate, iteration: nextIteration };
+      try {
+        const candidate = await executor.generate({
+          ...operation(spec, 'generate', nextIteration),
+          iteration: nextIteration,
+          baseline,
+          ...(incumbent ? { incumbent: incumbent.candidate.ref } : {}),
+        });
+        return { candidate, iteration: nextIteration };
+      } catch (error) {
+        if (error instanceof NativeExecutionDeclined) return { endReason: 'rejected' as const };
+        throw error;
+      }
     })
     .addNode('evaluate', async ({ spec, iteration, candidate }) => {
       const evaluation = await executor.evaluate({
@@ -176,7 +184,10 @@ export function createCompilerOptGraph(
     })
     .addEdge(START, 'prepare')
     .addEdge('prepare', 'generate')
-    .addEdge('generate', 'evaluate')
+    .addConditionalEdges('generate', ({ endReason }) => (endReason ? END : 'evaluate'), [
+      END,
+      'evaluate',
+    ])
     .addEdge('evaluate', 'select')
     .addConditionalEdges(
       'select',
