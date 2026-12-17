@@ -23,7 +23,7 @@ import {
 import { openFixtureRpc } from './fixtures/offline-rpc.js';
 import { policyFile } from './fixtures/public-driver.js';
 
-const bin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
+const bin = fileURLToPath(new URL('../dist-archive/legacy-bin.js', import.meta.url));
 const invoke = (...args: string[]) =>
   execFileSync(process.execPath, [bin, ...args], { encoding: 'utf8' });
 

@@ -32,13 +32,14 @@ From the repository root:
 
 ```sh
 pnpm build
-python3 clients/python/example.py node packages/cli/dist/legacy-bin.js serve-stdio --data-dir /tmp/adf-python-example
+pnpm build:archive
+python3 clients/python/example.py node packages/cli/dist-archive/legacy-bin.js serve-stdio --data-dir /tmp/adf-python-example
 ```
 
 ## Conformance suite
 
 Run the full C1–C4 matrix from the repository root on a capable macOS or Linux
-host after building the Driver:
+host after building the native package plus the archive (`pnpm build && pnpm build:archive`):
 
 ```sh
 python3 clients/python/test_conformance.py

@@ -188,8 +188,9 @@ Neither test exercises a live GEPA model account.
 ### Default entry and archival tools
 
 The shipped CLI dispatches directly to the native owner and does not import
-the legacy Driver or Inspector. Archived compatibility tests and historical
-benchmark scripts call `packages/cli/dist/legacy-bin.js` explicitly; it is not
+the legacy Driver or Inspector. The default CLI build excludes the old executable, Driver entry and legacy
+Web assets. Archived compatibility tests and historical benchmarks require
+`pnpm build:archive` and call `packages/cli/dist-archive/legacy-bin.js` explicitly; it is not
 a package executable or a fallback for the normal CLI. Generic IR preview,
 fork and compare are archival commands; the named GEPA benchmark uses native
 checkpoint and evaluation evidence. No old state conversion is needed.

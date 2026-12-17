@@ -1,4 +1,4 @@
-"""Usage: python3 example.py node /path/to/adf/cli/dist/legacy-bin.js serve-stdio --data-dir /tmp/adf-example"""
+"""Usage: python3 example.py node /path/to/adf/cli/dist-archive/legacy-bin.js serve-stdio --data-dir /tmp/adf-example"""
 import sys
 from adf_client import Client
 

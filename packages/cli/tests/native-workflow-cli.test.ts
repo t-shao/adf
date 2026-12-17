@@ -19,7 +19,7 @@ const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 const guard = Buffer.from(`
   import { registerHooks } from 'node:module';
   registerHooks({ load(url, context, next) {
-    if (['/dist/driver.js','/dist/stdio-entry.js','/dist/legacy-entry.js','/dist/web/server.js']
+    if (['/dist/driver.js','/dist/stdio-entry.js','/dist/legacy-entry.js','/dist-archive/legacy-entry.js','/dist/web/server.js']
       .some(path => url.endsWith(path))) throw new Error('Legacy module reached by native CLI: ' + url);
     return next(url, context);
   } });

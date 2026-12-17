@@ -64,7 +64,7 @@ it('[os-candidate] recovers round 3 after four fixed compiler rounds and observe
       bestReport: evidence.bestReportRef,
       verification: '16 exact numerical equivalence cases passed',
     });
-    const cliBin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
+    const cliBin = fileURLToPath(new URL('../dist-archive/legacy-bin.js', import.meta.url));
     const summary = await execute(process.execPath, [
       cliBin,
       'inspect',

@@ -60,7 +60,7 @@ Bubblewrap 无法建立视图），且客户在**明确知悉风险**后同意�
    （`Unisolated deployment does not approve ...`），不会自动回落到沙箱预检。
 3. 启动（`web` 会把 policy 与 consent 一起快照给子进程）：
    ```sh
-   node packages/cli/dist/legacy-bin.js serve-stdio --data-dir ./unisolated-data \
+   node packages/cli/dist-archive/legacy-bin.js serve-stdio --data-dir ./unisolated-data \
      --policy ./policy.json --codex-executable /path/to/codex
    ```
 

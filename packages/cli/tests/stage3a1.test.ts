@@ -17,7 +17,7 @@ import { parseCli, RpcClient } from '../src/legacy-entry.js';
 import { serveInspectorHttp } from '../src/web/server.js';
 import { connectFixtureRpc, openFixtureOwner } from './fixtures/offline-rpc.js';
 
-const bin = fileURLToPath(new URL('../dist/legacy-bin.js', import.meta.url));
+const bin = fileURLToPath(new URL('../dist-archive/legacy-bin.js', import.meta.url));
 type Call = (method: string, params: Record<string, unknown>) => Promise<RpcResponse>;
 interface LaunchConnection {
   call: Call;

@@ -13,9 +13,10 @@
     "adf": "./dist/bin.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').cpSync('src/web/static', 'dist/web/static', { recursive: true })\"",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node scripts/copy-native-assets.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:archive": "tsc -p tsconfig.archive.json && node -e \"require('node:fs').cpSync('src/web/static','dist-archive/web/static',{recursive:true})\""
   },
   "dependencies": {
     "@adf/experiment": "workspace:*",
@@ -28,5 +29,8 @@
   },
   "devDependencies": {
     "@adf/plugin-sdk": "workspace:*"
-  }
+  },
+  "files": [
+    "dist"
+  ]
 }

@@ -39,6 +39,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
+      - run: pnpm build:archive
       - run: pnpm typecheck
       - run: pnpm test:portable
       - name: Python client portable conformance (C1–C3)
@@ -94,6 +95,7 @@ jobs:
           /usr/bin/xcrun --sdk macosx --show-sdk-path
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm build:archive
       - name: Linux real OS isolation acceptance
         if: runner.os == 'Linux'
         run: pnpm test:isolation
@@ -115,6 +117,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm build:archive
       - run: pnpm test:system
       - name: Full Python client conformance (C1–C4)
         run: python3 clients/python/test_conformance.py

@@ -56,7 +56,7 @@ class Host:
         return response["result"]
 
     def command(self, fault=None):
-        driver = [os.environ.get("ADF_NODE", "node"), str(ROOT / "packages/cli/dist/legacy-bin.js"),
+        driver = [os.environ.get("ADF_NODE", "node"), str(ROOT / "packages/cli/dist-archive/legacy-bin.js"),
                   "serve-stdio", "--data-dir", str(self.data), "--policy", str(self.policy)]
         return [sys.executable, str(HERE / "stdio_fault.py"), fault, *driver] if fault else driver
 

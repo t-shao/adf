@@ -42,7 +42,7 @@ export async function publicDriver(dataDir: string, args: string[] = [], fixture
   const connection = fixture
     ? await openFixtureRpc(parseCli(['serve-stdio', '--data-dir', dataDir, ...args]).webOptions)
     : (() => {
-        const bin = fileURLToPath(new URL('../../dist/legacy-bin.js', import.meta.url));
+        const bin = fileURLToPath(new URL('../../dist-archive/legacy-bin.js', import.meta.url));
         const child = spawn(process.execPath, [bin, 'serve-stdio', '--data-dir', dataDir, ...args]);
         const exit = new Promise(resolve => child.once('close', resolve));
         return {

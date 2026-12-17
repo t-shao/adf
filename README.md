@@ -198,7 +198,7 @@ node packages/cli/dist/bin.js web --data-dir /tmp/adf-state --policy owner-polic
 
 本机 Inspector 默认只读，只监听回环地址。需要审批或取消时分别加 `--allow-decisions`、`--allow-cancel`。Codex 还需明确指定受信可执行文件。配置、审批和恢复的例子见[本机原生 CLI](docs/design/native-workflow-migration.md#local-owner-cli)；AGY 不在首版范围内。
 
-原先的通用 IR CLI 不再是默认入口。不部署旧 Driver；仓库里的历史比较和兼容测试通过单独的 `packages/cli/dist/legacy-bin.js` 运行。
+原先的通用 IR CLI 不再是默认入口。不部署旧 Driver；仓库里的历史比较和兼容测试需要先运行 `pnpm build:archive`，再通过 `packages/cli/dist-archive/legacy-bin.js` 运行。默认构建不生成或打包旧 CLI。
 
 ### 3. 离线跑通编译器寻优与演化对照基准（无需 API Key）
 

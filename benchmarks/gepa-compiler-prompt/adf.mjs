@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { RpcClient } from '../../packages/cli/dist/legacy-entry.js';
+import { RpcClient } from '../../packages/cli/dist-archive/legacy-entry.js';
 import { canonicalJson, computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
 import { get, put, readEvents } from '../stage3a-benchmark-a-real/host.mjs';
 import { experimentPath, source, sourceDigest, timeoutMs } from './workflow.mjs';
@@ -24,7 +24,7 @@ async function connect(dataDir, args, clientName = 'gepa-compiler-prompt') {
   const child = spawn(
     process.execPath,
     [
-      experimentPath('../../packages/cli/dist/legacy-bin.js'),
+      experimentPath('../../packages/cli/dist-archive/legacy-bin.js'),
       'serve-stdio',
       '--data-dir',
       dataDir,

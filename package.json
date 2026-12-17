@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "pnpm -r build",
+    "build:archive": "pnpm --filter @adf/cli build:archive",
     "check": "biome check",
     "format": "biome format --write",
     "format:check": "biome format",

@@ -33,6 +33,13 @@ jobs:
           dpkg-query -W linux-libc-dev
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
+      - name: Verify the shipped CLI excludes archive files
+        run: |
+          test ! -e packages/cli/dist/legacy-bin.js
+          test ! -e packages/cli/dist/legacy-entry.js
+          test ! -e packages/cli/dist/web/server.js
+          test ! -e packages/cli/dist/web/static/app.js
+      - run: pnpm build:archive
       - run: pnpm -r typecheck
       - name: Require existing agent and candidate isolation
         run: pnpm isolation --require all
