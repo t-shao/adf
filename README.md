@@ -4,6 +4,12 @@ ADF 是一个本地优先、可编程、可调试的 **Agent 引擎**。它不�
 
 ---
 
+## 新流程：优先直接定义 LangGraph 图
+
+**新建 JavaScript 工作流，优先用原生 `StateGraph` 定义、编译和执行。** ADF 不再要求新流程另写一份 YAML 或 `wf.ir/v1`。流程节点、条件路由、并行汇合和图检查点由 LangGraph 管理；任务回执、产物和独立验收沿用 ADF 的契约。
+
+现有 YAML、CLI、Web Inspector 和旧运行的恢复路径保持不变。本分支先交付一个离线可运行的原生入口，不自动迁移旧流程，也不开放任意图代码或生产执行器。
+
 ## 为什么要写 ADF
 
 在实际用 Agent 处理工程任务时，按「谁掌握主导权」大概可以分成三种常见推进方式：
@@ -166,7 +172,19 @@ pnpm check       # Biome 格式与 lint 检查
 pnpm typecheck   # 严格 TypeScript 类型检查
 ```
 
-### 1. 用 YAML 模板 + 本地 Web Inspector 跑起来
+### 1. 新流程：运行原生 LangGraph 示例
+
+完成上面的构建后，进入示例目录。在本机用仓库自带的工单导入和 Python 验证器跑一次；不需要 API Key，也不需要配置 A/B 实验。
+
+```bash
+cd benchmarks/workflow-ticket-import/langgraph
+npm ci
+LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false node run.mjs run "$(mktemp -d)/state"
+```
+
+写新流程时从 [这个 StateGraph 定义](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) 开始。要跑并行或对照实验，见[示例说明](benchmarks/workflow-ticket-import/langgraph/README.md)。当前版本的动态派发不支持 `maxConcurrency: 1`；单槽设备的并发上限由执行器队列保证。
+
+### 2. 已有流程：用 YAML 模板和本地 Web Inspector
 
 日常使用不需要手写底层 `WorkflowBundle` JSON。CLI 内置了两套 YAML 模板：`compiler-opt`（目标寻优）和 `bug-triage`（带人工门禁的排障修复）：
 
@@ -185,7 +203,7 @@ node packages/cli/dist/bin.js web --data-dir /tmp/adf-demo --open
 
 Web Inspector 使用原生 HTML/CSS/ESM。选择运行后即可查看时间线、逐轮指标、检查点、派生关系和脱敏诊断，预览已记录或待提交的信封，并比较已有实验的基线和提案。浏览器支持人工门禁、提交、重试、中断轮次、取消和重查恢复。工作流启动和派生通过 CLI 或 stdio RPC 完成。
 
-### 2. 离线跑通编译器寻优与演化对照基准（无需 API Key）
+### 3. 离线跑通编译器寻优与演化对照基准（无需 API Key）
 
 仓库自带多组离线可复现的公开入口验收基准：
 
@@ -204,7 +222,7 @@ node benchmarks/workflow-ticket-import/run.mjs --state-dir /tmp/adf-ticket-state
 - GEPA 编译器 Prompt 演化对照（离线闭环与真实对照）：[benchmarks/gepa-compiler-prompt/README.md](benchmarks/gepa-compiler-prompt/README.md)
 - 真实 **Codex** / **AGY** 验收：[benchmarks/stage3a-benchmark-a-real/README.md](benchmarks/stage3a-benchmark-a-real/README.md) · [benchmarks/stage3a-real-agy/README.md](benchmarks/stage3a-real-agy/README.md)
 
-### 3. 从 Python 宿主嵌入调用
+### 4. 从 Python 宿主嵌入调用
 
 Python 薄客户端仅依赖标准库，通过 `adf serve-stdio` 与常驻 Driver 通信（API 细节与 conformance 矩阵 `C1-C4` 见 [clients/README.md](clients/README.md)）：
 
