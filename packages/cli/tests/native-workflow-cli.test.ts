@@ -1,7 +1,9 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDigest } from '@adf/kernel';
@@ -12,7 +14,43 @@ import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 
 const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 
-it('runs the native owner CLI without IR, approves or rejects the exact pending diagnosis', () => {
+async function checkBrowserEndpoint(state: string, policy: string, digest: string) {
+  const child = spawn(
+    process.execPath,
+    [cli, 'native', 'web', '--data-dir', state, '--policy', policy],
+    { stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  const pending = once(child, 'exit');
+  const lines = createInterface({ input: child.stderr });
+  try {
+    const first = await lines[Symbol.asyncIterator]().next();
+    if (first.done || !first.value.startsWith('http://127.0.0.1:'))
+      throw new Error(`Native viewer did not bind only to loopback: ${first.value ?? ''}`);
+    const address = new URL(first.value);
+    const token = new URLSearchParams(address.hash.slice(1)).get('token');
+    expect(token).toMatch(/^[a-f0-9]{64}$/);
+    const status = `${address.origin}/api/native/status`;
+    const headers = { 'x-adf-session-token': token! };
+    expect((await fetch(status)).status).toBe(403);
+    const page = await fetch(address.origin);
+    expect(await page.text()).toContain('ADF Native Inspector');
+    const output = await fetch(status, { headers });
+    expect(await output.json()).toMatchObject({ status: 'verified', outputs: [{ digest }] });
+    const file = await fetch(`${address.origin}/api/native/artifact/${digest}`, { headers });
+    expect(await file.text()).toBe('fixed');
+    const forbidden = await fetch(`${address.origin}/api/native/decide`, {
+      method: 'POST',
+      headers,
+    });
+    expect(forbidden.status).toBe(405);
+  } finally {
+    lines.close();
+    child.kill('SIGTERM');
+    await pending;
+  }
+}
+
+it('runs the native owner CLI without IR, approves or rejects the exact pending diagnosis', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-native-owner-cli-'));
   try {
     const path = join(root, 'template.yaml');
@@ -115,6 +153,7 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
       expect(json(run(state, 'resume'))).toEqual(result);
       if (outcome === 'approve') {
         expect(new BlobStore(state).read(result.candidate.digest).toString()).toBe('fixed');
+        await checkBrowserEndpoint(state, policy, result.candidate.digest);
       } else {
         const records = new DatabaseSync(join(state, 'receipts.sqlite'), { readOnly: true });
         try {

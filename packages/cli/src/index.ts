@@ -408,6 +408,10 @@ export async function executeCli(args: readonly string[]): Promise<number> {
       const { executeNativeStdio } = await import('./native-stdio.js');
       return executeNativeStdio(args.slice(2));
     }
+    if (args[1] === 'web') {
+      const { executeNativeWeb } = await import('./web/native.js');
+      return executeNativeWeb(args.slice(2));
+    }
     const { executeNativeCli } = await import('./native-workflow.js');
     return executeNativeCli(args.slice(1));
   }

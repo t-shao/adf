@@ -116,3 +116,12 @@ host path isolation, cleanup and receipt reuse. It does not contact a
 model or prove a live account. Opt-in is not wired to the public native CLI,
 stdio registry or Web. The managed evaluator still requires a same-run
 committed generator output with exact provenance.
+
+### Read-only native Inspector
+
+`adf native web --data-dir DIR --policy FILE` serves the current run on loopback
+with an owner session token. It shows the workflow, current status and published
+outputs without exposing internal run IDs or raw graph state. The download
+endpoint serves only a digest already published by this run. The browser cannot
+start, approve, cancel, or resume any run. Use the native CLI or local stdio for
+those operations; the existing legacy Inspector is unchanged.

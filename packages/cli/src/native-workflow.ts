@@ -38,7 +38,8 @@ const version = 'adf-native-owner/v1';
 const usage =
   'adf native run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
   'adf native status|resume --data-dir DIR --policy FILE\n' +
-  'adf native decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n';
+  'adf native decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
+  'adf native web --data-dir DIR --policy FILE [--open]\n';
 
 function readWorkflow(path: string) {
   const file = resolve(path);
@@ -400,4 +401,23 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
   } finally {
     lock.release();
   }
+}
+
+export type NativeOwnerStatus = Awaited<ReturnType<typeof executeNativeOwner>>;
+
+/** Export only artifacts published by the status result, not arbitrary CAS objects. */
+export function nativeOutputs(
+  status: NativeOwnerStatus,
+): { label: string; ref: ArtifactPointer }[] {
+  if ('candidate' in status && status.candidate)
+    return [{ label: 'Candidate', ref: status.candidate }];
+  if (!('winner' in status) || !status.winner) return [];
+  const outputs = [
+    { label: 'Candidate', ref: status.winner.candidate.ref },
+    { label: 'Evaluation report', ref: status.winner.evaluation.ref },
+    ...('consumed' in status && status.consumed ? [{ label: 'Result', ref: status.consumed }] : []),
+  ];
+  return outputs.filter(
+    (item, index) => outputs.findIndex(other => other.ref.digest === item.ref.digest) === index,
+  );
 }

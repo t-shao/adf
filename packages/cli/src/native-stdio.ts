@@ -20,7 +20,7 @@ import {
 } from '@adf/protocol';
 import { BlobStore } from '@adf/runtime';
 import { FileLock, NativeReceipts } from '@adf/runtime/native-owner';
-import { executeNativeOwner } from './native-workflow.js';
+import { executeNativeOwner, nativeOutputs } from './native-workflow.js';
 
 type Params = Readonly<Record<string, unknown>>;
 type Profile = { readonly config: string; readonly policyPath: string };
@@ -179,14 +179,7 @@ class NativeStdioOwner implements RpcMethodHandler {
     const sha = text(params, 'digest');
     if (!/^[0-9a-f]{64}$/.test(sha)) throw new RpcFault('invalid_params');
     const status = await executeNativeOwner({ action: 'status', ...owner });
-    const visible = new Set<string>();
-    if ('candidate' in status && status.candidate) visible.add(status.candidate.digest);
-    if ('winner' in status && status.winner) {
-      visible.add(status.winner.candidate.ref.digest);
-      visible.add(status.winner.evaluation.ref.digest);
-    }
-    if ('consumed' in status && status.consumed) visible.add(status.consumed.digest);
-    if (!visible.has(sha))
+    if (!nativeOutputs(status).some(output => output.ref.digest === sha))
       throw new RpcFault('blob_not_found', 'Artifact is not a published output of this native run');
     const blob = new BlobStore(owner.dataDir).read(sha, 64 * 1024);
     const result = {

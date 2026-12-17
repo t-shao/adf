@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ADF Native Inspector</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/native.js"></script>
+  </head>
+  <body class="native-inspector">
+    <header>
+      <h1>ADF Native Inspector</h1>
+      <button id="refresh" class="secondary">Refresh</button>
+    </header>
+    <main>
+      <article>
+        <section aria-labelledby="workflow">
+          <h2 id="workflow">Workflow</h2>
+          <p id="status" role="status">Loading run…</p>
+          <p id="score" hidden></p>
+        </section>
+        <section id="artifacts" hidden>
+          <h2>Outputs</h2>
+          <ul id="outputs"></ul>
+        </section>
+      </article>
+    </main>
+  </body>
+</html>

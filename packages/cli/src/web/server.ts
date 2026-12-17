@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -20,6 +20,7 @@ import type { InitializeResult, RpcResponse } from '@adf/protocol';
 import { deploymentOf, loadHostPolicy } from '@adf/runtime';
 import { webSessionUrl } from '../browser.js';
 import { driverEntry, RpcClient } from '../index.js';
+import { exactOrigin, hasOwnerSession, send } from './session.js';
 
 const page = readFileSync(new URL('./static/index.html', import.meta.url));
 const script = readFileSync(new URL('./static/app.js', import.meta.url));
@@ -46,23 +47,6 @@ const mutationMethods = new Set([
   'cancel',
   'recheck_recovery',
 ]);
-
-function send(
-  response: ServerResponse,
-  status: number,
-  body: string | Buffer,
-  type = 'text/plain; charset=utf-8',
-) {
-  response.writeHead(status, {
-    'Content-Type': type,
-    'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': 'no-store',
-    'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy':
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
-  });
-  response.end(body);
-}
 
 type HostRoot = { readonly path: string; readonly label: string; readonly executable?: true };
 
@@ -209,15 +193,6 @@ async function requestBody(request: IncomingMessage): Promise<Record<string, unk
     throw new Error('Expected RPC object');
   }
   return input;
-}
-
-function equalToken(provided: unknown, expected: string): boolean {
-  if (typeof provided !== 'string') {
-    return false;
-  }
-  const supplied = Buffer.from(provided);
-  const secret = Buffer.from(expected);
-  return supplied.length === secret.length && timingSafeEqual(supplied, secret);
 }
 
 function utf8CompletionBytes(chunk: Buffer): number {
@@ -368,13 +343,6 @@ interface RouteContext {
   secrets: readonly string[];
 }
 
-function exactOrigin(request: IncomingMessage): boolean {
-  return (
-    request.headersDistinct.origin?.length === 1 &&
-    request.headers.origin === `http://${request.headers.host}`
-  );
-}
-
 type BlobPreview = { text: string; truncated: boolean; binary: boolean };
 
 function displayPreview(result: BlobPreview, context: RouteContext): BlobPreview {
@@ -393,16 +361,7 @@ function displayPreview(result: BlobPreview, context: RouteContext): BlobPreview
 
 async function apiRoute(request: IncomingMessage, response: ServerResponse, context: RouteContext) {
   const { driver, hosts, token, roots, secrets } = context;
-  if (
-    request.headersDistinct.host?.length !== 1 ||
-    request.headersDistinct['x-adf-session-token']?.length !== 1 ||
-    !hosts.includes(request.headers.host ?? '') ||
-    !equalToken(request.headers['x-adf-session-token'], token)
-  ) {
-    send(response, 403, 'Forbidden');
-    return;
-  }
-  if (request.headers.origin !== undefined && !exactOrigin(request)) {
+  if (!hasOwnerSession(request, hosts, token)) {
     send(response, 403, 'Forbidden');
     return;
   }
