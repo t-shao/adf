@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { RpcClient } from '../../packages/cli/dist-archive/legacy-entry.js';
 
-export function digest(bytes) {
-  return createHash('sha256').update(bytes).digest('hex');
-}
+import { digest } from '../digest.mjs';
+
+export { digest };
 
 export async function connect(dataDir, args = []) {
   const bin = fileURLToPath(new URL('../../packages/cli/dist-archive/legacy-bin.js', import.meta.url));

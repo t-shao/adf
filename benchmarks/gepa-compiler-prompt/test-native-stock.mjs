@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import {
   hostCompiler, hostPython, inspectIsolationCapabilities,
 } from '../../packages/runtime/dist/index.js';
-import { digest } from '../stage3a-benchmark-a-real/host.mjs';
+import { digest } from '../digest.mjs';
 import { runExperiment } from './experiment.mjs';
 import { createNativeStockAdapter } from './native-stock.mjs';
 import { freezeWorkloads } from './workflow.mjs';

@@ -12,7 +12,7 @@ import {
   inspectIsolationCapabilities,
   resolveHostTool,
 } from '../../packages/runtime/dist/index.js';
-import { digest } from '../stage3a-benchmark-a-real/host.mjs';
+import { digest } from '../digest.mjs';
 import { readGepaVersion } from './bridge.mjs';
 import { checkCodexLogin, codexLoginHome, reflectWithCodex } from './codex-login.mjs';
 import { runExperiment } from './experiment.mjs';
@@ -229,7 +229,7 @@ if (values['run-offline']) {
   // The standard CLI never offers an isolation bypass. Only Vitest owns these fixtures.
   const test = spawnSync(
     'pnpm',
-    ['--filter', '@adf/cli', 'test', 'gepa-compiler-prompt', '--testNamePattern=^(?!.*\\[os-)'],
+    ['--filter', '@adf/cli', 'test', 'gepa-compiler-prompt', '--testNamePattern=GEPA runs development and holdout'],
     {
       cwd: experimentPath('../..'),
       stdio: 'inherit',

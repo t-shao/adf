@@ -5,7 +5,7 @@ import {
   computeBundleDigest,
   computeGraphDigest,
 } from '../../packages/kernel/dist/index.js';
-import { digest } from '../stage3a-benchmark-a-real/host.mjs';
+import { digest } from '../digest.mjs';
 
 const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8');
 export const source = read('../stage2a-compiler-host/kernel.cpp');

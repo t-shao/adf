@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
 import { createCompilerPromptCohort, createCompilerPromptPair, readCompilerPromptReport } from '../../packages/runtime/dist/native/compiler-prompt-pair.js';
 import { baselinePrompt, checkPrompt, metric, minImprovement, sourceDigest } from './workflow.mjs';
-import { digest } from '../stage3a-benchmark-a-real/host.mjs';
+import { digest } from '../digest.mjs';
 
 /** The benchmark owns the plan and quota; the adapter supplies scoped execution and persisted reports. */
 export async function nativeAcceptance(host, ledger, chosen) {

@@ -2,16 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalJson, computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
-import { digest, get, put } from '../stage3a-benchmark-a-real/host.mjs';
-import {
-  checkpointB,
-  evaluateFork,
-  fork,
-  generatorPermissions,
-  upload,
-  verifyCAS,
-  withDriver,
-} from './adf.mjs';
+import { digest } from '../digest.mjs';
 import { runOptimizer } from './bridge.mjs';
 import { Ledger, limits, lockDirectory } from './ledger.mjs';
 import { nativeAcceptance, nativeDevelopment } from './native-acceptance.mjs';
@@ -60,6 +51,7 @@ async function development(host, ledger, prompt) {
     return ok(feedback(result));
   }
 
+  const { checkpointB, evaluateFork, fork, upload, withDriver } = await import('./adf.mjs');
   const { dev } = host.workloads;
   const original = buildWorkflow(dev.digest, host.settings, baselinePrompt);
   const candidate = buildWorkflow(dev.digest, host.settings, prompt);
@@ -144,6 +136,7 @@ async function observeSide(call, ledger, side, runId, bundle, promptDigest, chec
   } else {
     assert.equal(ledger.reserve(side, request), 1);
   }
+  const { evaluateFork, fork } = await import('./adf.mjs');
   await fork(call, 'acceptance-prefix', checkpoint, runId, bundle, binding);
   return async settings => {
     const result = await evaluateFork(call, runId, settings, promptDigest);
@@ -154,6 +147,8 @@ async function observeSide(call, ledger, side, runId, bundle, promptDigest, chec
 }
 
 async function acceptance(host, ledger, chosen) {
+  const { checkpointB, generatorPermissions, upload, verifyCAS, withDriver } = await import('./adf.mjs');
+  const { get, put } = await import('../stage3a-benchmark-a-real/host.mjs');
   const { holdout } = host.workloads;
   const proposedPrompt = chosen.request.prompt;
   const baseline = buildWorkflow(holdout.digest, host.settings, baselinePrompt);

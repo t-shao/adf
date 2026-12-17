@@ -295,6 +295,13 @@ it.skipIf(!python).each(scenarios)(
       const beforeRestart = { launches: [...launches], agentCalls: [...agentCalls] };
       expect(await runExperiment(configured)).toEqual(result);
       expect({ launches, agentCalls }).toEqual(beforeRestart);
+      if (testOutput) {
+        mkdirSync(testOutput, { recursive: true });
+        writeFileSync(
+          join(testOutput, `${scenario.name}.json`),
+          `${JSON.stringify(result, null, 2)}\n`,
+        );
+      }
       if (scenario.chosen === null) {
         expect(result).toMatchObject({
           status: 'no_change',
@@ -434,13 +441,6 @@ it.skipIf(!python).each(scenarios)(
       expect(await runExperiment(host)).toStrictEqual(result);
       expect(agentCalls).toStrictEqual(beforeRestart);
       expect(readFileSync(join(directory, 'optimizer.ndjson'), 'utf8')).toBe(transcript);
-      if (testOutput) {
-        mkdirSync(testOutput, { recursive: true });
-        writeFileSync(
-          join(testOutput, `${scenario.name}.json`),
-          `${JSON.stringify(result, null, 2)}\n`,
-        );
-      }
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

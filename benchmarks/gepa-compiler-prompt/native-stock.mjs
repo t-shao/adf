@@ -8,7 +8,7 @@ import {
 } from '../../packages/kernel/dist/index.js';
 import { BlobStore, Compiler, PluginRegistry } from '../../packages/runtime/dist/index.js';
 import { NativeExecutionDeclined, NativeReceipts, NativeSupervisedShell, compilerOptWorkerOperations } from '../../packages/runtime/dist/native/owner-api.js';
-import { digest } from '../stage3a-benchmark-a-real/host.mjs';
+import { digest } from '../digest.mjs';
 import { checkPrompt, nativeCompilerNodes, source, sourceDigest } from './workflow.mjs';
 
 const cliRequire = createRequire(new URL('../../packages/cli/package.json', import.meta.url));

@@ -27,10 +27,9 @@ node benchmarks/gepa-compiler-prompt/run.mjs --run-offline \
 `custom_candidate_proposer` 接口注入。夹具只生成合成分数，不调用模型、
 编译 C++ 候选或计时，也不构成系统隔离证明。
 
-测试覆盖改善、退化（两个非基线 Prompt 同分时选最早）、摘要失配、硬验证失败、
-`no_change`、Driver 重启复核、宿主重启后保留已扣除的反思额度，以及真实模式的
-GEPA 反思接口（传输使用本地回包，不调用外部模型）。没有显式提供
-`ADF_GEPA_PYTHON` 时，普通仓库测试只运行不依赖 GEPA 的预算测试。
+默认离线命令不需要构建归档版。它覆盖改善、退化、硬验证失败、
+`no_change`，并检查重新打开后能读取同一结论而不重跑任务。
+旧 Driver 的对照回归需单独运行 `pnpm build:archive`，不属于默认离线命令。
 
 ## 2. 在合格宿主运行一次真实对照
 
