@@ -81,12 +81,14 @@ export type ExecutionContext = Pick<
   >;
 };
 
+export type ExecutionAssets = Pick<RuntimeAssets, 'checkout' | 'snapshot'>;
+
 export function createCapabilities(
   facts: ExecutionContext,
   attemptId: string,
   workspace: Workspace,
   blobs: BlobStore,
-  assets: RuntimeAssets,
+  assets: ExecutionAssets,
   abortSignal: AbortSignal,
   runProcess: (spec: ManagedProcessSpec) => Promise<ManagedProcessResult>,
   readonly = false,

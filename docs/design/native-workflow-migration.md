@@ -22,6 +22,22 @@ Ordinary runs do not require an experiment definition.
   remote queues. The two native graphs are not registered as usable production
   workflows or replacements for any old endpoints yet.
 
+## Stock shell bridge
+
+An internal native worker now compiles an exact owner-approved shell node and
+reuses the stock plugin and process-group supervisor. The dispatch reservation
+and its envelope identity are stored with the task receipt. A stopped, verified
+process result can be collected after owner loss; a missing or ambiguous
+result is not grounds to relaunch. The completed process and result receipt
+commit together. This path deliberately refuses Git, Codex, evaluator and
+shared-write-scope nodes.
+
+The deterministic bug-triage acceptance runs six real shell attempts. It stops
+the owner after the first fix process completed but before its result receipt.
+A fresh owner collects that same process result, preserves its launch token,
+passes the rejected candidate to the next iteration, and verifies the fix.
+This is not an exposed production CLI or proof of agent/evaluator OS isolation.
+
 ## Admission and recovery before cutover
 
 Use a separate, versioned native namespace over the existing NDJSON transport.

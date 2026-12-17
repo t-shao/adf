@@ -20,7 +20,6 @@ import type { Compiler } from '../compiler.js';
 import type { AdapterDebugCredentials } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { FileLock } from '../storage/owner-lock.js';
-import type { RuntimeAssets } from '../storage/runtime-assets.js';
 import type { ExecutionRow, SqliteStore } from '../storage/sqlite-store.js';
 import {
   AGY_HOME,
@@ -29,7 +28,12 @@ import {
   isolatedAgyCommand,
   stageAgyHome,
 } from './agy-toolchain.js';
-import { createCapabilities, type ExecutionContext, workspaceFile } from './capabilities.js';
+import {
+  createCapabilities,
+  type ExecutionAssets,
+  type ExecutionContext,
+  workspaceFile,
+} from './capabilities.js';
 import { isolatedCodexCommand, requireCodexDebugCredentials } from './codex-toolchain.js';
 import {
   candidateIsolationBackend,
@@ -166,7 +170,7 @@ export class ExternalExecution {
     private readonly store: ExternalExecutionStore,
     private readonly compiler: Compiler,
     private readonly blobs: BlobStore,
-    private readonly assets: RuntimeAssets,
+    private readonly assets: ExecutionAssets,
     private readonly graceMs: number,
     private readonly debugCredentials: AdapterDebugCredentials = {},
   ) {}

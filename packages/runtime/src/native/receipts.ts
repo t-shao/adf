@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson, computeCanonicalDigest } from '@adf/kernel';
+import type { ExternalExecutionStore } from '../execution/external.js';
+import type { SupervisorMarker } from '../execution/supervisor.js';
+import type { ExecutionRow } from '../storage/sqlite-store.js';
 
 export interface NativeReceiptBinding {
   readonly key: string;
@@ -12,6 +16,11 @@ export type NativeTaskReceipt =
 
 type TaskRow = { binding: string; state: 'pending' | 'unknown' | 'completed'; result: string };
 type DecisionRow = { binding: string; outcome: string };
+export type NativeProcessRow = ExecutionRow & {
+  readonly execution_seq: number;
+  readonly envelope_digest: string;
+  readonly external_unknown: number;
+};
 
 function digest(b: NativeReceiptBinding) {
   if (!b.key || !b.inputDigest || !b.manifestDigest)
@@ -24,7 +33,7 @@ function digest(b: NativeReceiptBinding) {
 }
 
 /** Only 'new' may submit. 'pending' and 'unknown' require reconciliation. */
-export class NativeReceipts {
+export class NativeReceipts implements ExternalExecutionStore {
   #db: DatabaseSync;
 
   constructor(path: string) {
@@ -37,7 +46,17 @@ export class NativeReceipts {
         id TEXT PRIMARY KEY, binding TEXT NOT NULL, state TEXT NOT NULL, result TEXT);
       CREATE TABLE IF NOT EXISTS native_decision_receipts (
         id TEXT NOT NULL, revision TEXT NOT NULL, binding TEXT NOT NULL,
-        outcome TEXT NOT NULL, PRIMARY KEY(id,revision));`);
+        outcome TEXT NOT NULL, PRIMARY KEY(id,revision));
+      CREATE TABLE IF NOT EXISTS native_process_receipts (
+        execution_seq INTEGER PRIMARY KEY,
+        run_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
+        start_intent_id TEXT NOT NULL, envelope_digest TEXT NOT NULL,
+        execution_kind TEXT NOT NULL CHECK(execution_kind = 'process_group'),
+        phase TEXT NOT NULL, stop_fence INTEGER NOT NULL DEFAULT 0,
+        launch_token TEXT NOT NULL UNIQUE, workspace_path TEXT, supervisor_marker TEXT,
+        pgid INTEGER, supervisor_pid INTEGER, staged_result_json TEXT,
+        external_unknown INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(run_id,attempt_id));`);
   }
 
   close(): void {
@@ -81,22 +100,128 @@ export class NativeReceipts {
     });
   }
 
-  /** The adapter may complete only when it has authoritative evidence. */
-  finishTask(b: NativeReceiptBinding, result: unknown): void {
-    const data = canonicalJson(result);
-    if (data === undefined) throw new Error('Native task result must be JSON');
-    this.#atomic(() => {
-      const row = this.#task(b);
-      if (!row) throw new Error('Native task not claimed');
-      if (row.state === 'completed') {
-        if (row.result !== data) {
-          throw new Error('Native task result conflict');
+  /**
+   * Claim and commit a supervisor reservation together. Existing claims never
+   * grant permission to construct a new process, including before launch.
+   */
+  claimProcess(
+    binding: NativeReceiptBinding,
+    process: { runId: string; attemptId: string; intentId: string; envelopeDigest: string },
+  ): NativeTaskReceipt {
+    return this.#atomic(() => {
+      const existing = this.#task(binding);
+      if (existing) {
+        const row = this.execution(process.runId, process.attemptId);
+        if (
+          !row ||
+          row.envelope_digest !== process.envelopeDigest ||
+          row.start_intent_id !== process.intentId
+        ) {
+          throw new Error('Native process binding conflict');
         }
-        return;
+        return existing.state === 'completed'
+          ? { state: 'completed', id: binding.key, result: JSON.parse(existing.result) }
+          : { state: existing.state, id: binding.key };
       }
       this.#db
-        .prepare("UPDATE native_task_receipts SET state='completed',result=? WHERE id=?")
-        .run(data, b.key);
+        .prepare("INSERT INTO native_task_receipts VALUES (?,?,'pending',NULL)")
+        .run(binding.key, digest(binding));
+      this.#db
+        .prepare(`INSERT INTO native_process_receipts
+        (run_id,attempt_id,start_intent_id,envelope_digest,execution_kind,phase,launch_token)
+        VALUES (?,?,?,?,'process_group','preparing',?)`)
+        .run(
+          process.runId,
+          process.attemptId,
+          process.intentId,
+          process.envelopeDigest,
+          randomUUID(),
+        );
+      return { state: 'new', id: binding.key };
+    });
+  }
+
+  execution(runId: string, attemptId: string): NativeProcessRow | undefined {
+    return this.#db
+      .prepare('SELECT * FROM native_process_receipts WHERE run_id=? AND attempt_id=?')
+      .get(runId, attemptId) as unknown as NativeProcessRow | undefined;
+  }
+
+  workspace(runId: string, attemptId: string, path: string): boolean {
+    return (
+      this.#db
+        .prepare(`UPDATE native_process_receipts SET workspace_path=?
+      WHERE run_id=? AND attempt_id=? AND phase='preparing' AND stop_fence=0 AND workspace_path IS NULL`)
+        .run(path, runId, attemptId).changes === 1
+    );
+  }
+
+  launch(runId: string, attemptId: string, marker: SupervisorMarker): boolean {
+    return (
+      this.#db
+        .prepare(`UPDATE native_process_receipts
+      SET supervisor_pid=?,pgid=?,supervisor_marker=?,phase='launched'
+      WHERE run_id=? AND attempt_id=? AND launch_token=? AND phase='preparing' AND stop_fence=0`)
+        .run(marker.pid, marker.pgid, canonicalJson(marker), runId, attemptId, marker.launchToken)
+        .changes === 1
+    );
+  }
+
+  markExternalUnknown(runId: string, attemptId: string): void {
+    this.#db
+      .prepare(
+        'UPDATE native_process_receipts SET external_unknown=1 WHERE run_id=? AND attempt_id=?',
+      )
+      .run(runId, attemptId);
+  }
+
+  resetUnreleased(runId: string, attemptId: string): void {
+    // Native recovery in this slice does not redispatch even when the old
+    // supervisor proved there was no user command before the crash.
+    this.isolate(runId, attemptId, 'Native replay has no dispatch authority');
+  }
+
+  isolate(runId: string, attemptId: string, _note: string): void {
+    this.#db
+      .prepare(`UPDATE native_process_receipts SET phase='needs_recovery',external_unknown=1
+      WHERE run_id=? AND attempt_id=? AND phase NOT IN ('succeeded','failed','stopped')`)
+      .run(runId, attemptId);
+  }
+
+  private finishTaskRow(binding: NativeReceiptBinding, data: string): void {
+    const row = this.#task(binding);
+    if (!row) throw new Error('Native task not claimed');
+    if (row.state === 'completed') {
+      if (row.result !== data) throw new Error('Native task result conflict');
+      return;
+    }
+    this.#db
+      .prepare("UPDATE native_task_receipts SET state='completed',result=? WHERE id=?")
+      .run(data, binding.key);
+  }
+
+  /** The adapter may complete only when it has authoritative evidence. */
+  finishTask(binding: NativeReceiptBinding, result: unknown): void {
+    const data = canonicalJson(result);
+    this.#atomic(() => this.finishTaskRow(binding, data));
+  }
+
+  /** The supervisor has confirmed all writers stopped and the output was validated. */
+  finishProcess(
+    binding: NativeReceiptBinding,
+    row: Pick<NativeProcessRow, 'run_id' | 'attempt_id' | 'launch_token'>,
+    result: unknown,
+  ): void {
+    const data = canonicalJson(result);
+    this.#atomic(() => {
+      const affected = this.#db
+        .prepare(`UPDATE native_process_receipts
+        SET phase='succeeded', staged_result_json=?
+        WHERE run_id=? AND attempt_id=? AND launch_token=? AND phase='launched'
+          AND start_intent_id=? AND stop_fence=0 AND external_unknown=0`)
+        .run(data, row.run_id, row.attempt_id, row.launch_token, binding.key);
+      if (affected.changes !== 1) throw new Error('Native supervisor cannot commit this result');
+      this.finishTaskRow(binding, data);
     });
   }
 
