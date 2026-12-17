@@ -186,6 +186,8 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 
 写新流程时从 [这个 StateGraph 定义](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) 开始。要跑并行或对照实验，见[示例说明](benchmarks/workflow-ticket-import/langgraph/README.md)。当前版本的动态派发不支持 `maxConcurrency: 1`；单槽设备的并发上限由执行器队列保证。
 
+本机有受信宿主策略时，也可以用 `adf native` 启动原生 `bug-triage` / `compiler-opt`。入口只接收受信 Shell 和真实隔离评测，不接收任意图模块。审批和续跑用同一个私有运行目录。见[本机原生 CLI](docs/design/native-workflow-migration.md#local-owner-cli)。
+
 ### 2. 已有流程：用 YAML 模板和本地 Web Inspector
 
 日常使用不需要手写底层 `WorkflowBundle` JSON。CLI 内置了两套 YAML 模板：`compiler-opt`（目标寻优）和 `bug-triage`（带人工门禁的排障修复）：

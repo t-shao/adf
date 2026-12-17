@@ -401,13 +401,19 @@ async function runNativeTicketImport(args: readonly string[]): Promise<number> {
 }
 
 export async function executeCli(args: readonly string[]): Promise<number> {
+  if (args[0] === 'native') {
+    process.env.LANGSMITH_TRACING = 'false';
+    process.env.LANGCHAIN_TRACING_V2 = 'false';
+    const { executeNativeCli } = await import('./native-workflow.js');
+    return executeNativeCli(args.slice(1));
+  }
   if (args[0] === 'run' && args[1] === 'ticket-import') {
     return runNativeTicketImport(args.slice(2));
   }
   const options = parseCli(args);
   if (options.help || !options.command) {
     process.stdout.write(
-      'adf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\nadf <init|run|inspect|events|preview|compare|fork|submit|retry|gate|abort-iteration|cancel|recheck-recovery|web|serve-stdio> [--data-dir DIR] [--codex-executable PATH] [--agy-executable PATH] [--policy PATH] [--params JSON_FILE] [--json]\n',
+      'adf native --help\nadf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\nadf <init|run|inspect|events|preview|compare|fork|submit|retry|gate|abort-iteration|cancel|recheck-recovery|web|serve-stdio> [--data-dir DIR] [--codex-executable PATH] [--agy-executable PATH] [--policy PATH] [--params JSON_FILE] [--json]\n',
     );
     return options.help ? 0 : 1;
   }

@@ -59,7 +59,9 @@ export class NativeReceipts implements ExternalExecutionStore {
         launch_token TEXT NOT NULL UNIQUE, workspace_path TEXT, supervisor_marker TEXT,
         pgid INTEGER, supervisor_pid INTEGER, staged_result_json TEXT,
         external_unknown INTEGER NOT NULL DEFAULT 0,
-        UNIQUE(run_id,attempt_id));`);
+        UNIQUE(run_id,attempt_id));
+      CREATE TABLE IF NOT EXISTS native_artifact_index (
+        pointer TEXT PRIMARY KEY, descriptor TEXT NOT NULL);`);
     this.#atomic(() => {
       const columns = this.#db.prepare('PRAGMA table_info(native_process_receipts)').all();
       // Earlier native receipts supported only shell-exec@1.
@@ -74,6 +76,24 @@ export class NativeReceipts implements ExternalExecutionStore {
         );
       }
     });
+  }
+
+  recordArtifact(pointer: string, descriptor: string): void {
+    this.#atomic(() => {
+      this.#db
+        .prepare('INSERT OR IGNORE INTO native_artifact_index(pointer,descriptor) VALUES (?,?)')
+        .run(pointer, descriptor);
+      if (this.artifactDescriptor(pointer) !== descriptor) {
+        throw new Error('Native artifact identity conflict');
+      }
+    });
+  }
+
+  artifactDescriptor(pointer: string): string | undefined {
+    const row = this.#db
+      .prepare('SELECT descriptor FROM native_artifact_index WHERE pointer=?')
+      .get(pointer);
+    return typeof row?.descriptor === 'string' ? row.descriptor : undefined;
   }
 
   close(): void {

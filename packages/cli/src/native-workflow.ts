@@ -1,0 +1,378 @@
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import {
+  type ArtifactPointer,
+  type ArtifactRef,
+  canonicalJson,
+  computeCanonicalDigest as digest,
+} from '@adf/kernel';
+import { BlobStore, Compiler, deploymentOf, loadHostPolicy, PluginRegistry } from '@adf/runtime';
+import {
+  bugTriageWorkerOperations,
+  compilerOptWorkerOperations,
+  createBugTriageGraph,
+  createCompilerOptGraph,
+  FileLock,
+  NativeReceipts,
+  NativeSupervisedShell,
+  type NativeWorkerPort,
+} from '@adf/runtime/native-owner';
+import { Command } from '@langchain/langgraph';
+import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
+import { TemplateAssets } from './templates/assets.js';
+import { bugTriageExecutionNodes } from './templates/bug-triage.js';
+import { compilerOptExecution } from './templates/compiler-opt.js';
+import { choice, object, positiveInteger, validateJson } from './templates/validation.js';
+import { parseTemplateYaml } from './templates/yaml.js';
+
+const version = 'adf-native-owner/v1';
+const usage =
+  'adf native run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
+  'adf native status|resume --data-dir DIR --policy FILE\n' +
+  'adf native decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n';
+
+function readWorkflow(path: string) {
+  const file = resolve(path);
+  const config = parseTemplateYaml(readFileSync(file, 'utf8'));
+  validateJson(config);
+  const raw = object(config, 'config');
+  const kind = choice(raw.template, 'template', ['bug-triage', 'compiler-opt'] as const);
+  object(config, 'config', [
+    'template',
+    'budget',
+    'input',
+    'parameters',
+    'runMode',
+    ...(kind === 'bug-triage'
+      ? ['reproduce', 'diagnose', 'fix', 'verify']
+      : ['generator', 'evalSpec', 'routerThreshold']),
+  ]);
+  if (raw.runMode !== undefined && raw.runMode !== 'debug')
+    throw new Error('Native owner requires debug mode');
+  if (Object.keys(object(raw.parameters ?? {}, 'parameters')).length)
+    throw new Error('Native owner does not support extra template parameters yet');
+  const maxIterations = positiveInteger(
+    object(raw.budget, 'budget', ['maxIterations']).maxIterations,
+    'maxIterations',
+  );
+  if (maxIterations > 64) throw new Error('Native workflow budget cannot exceed 64 iterations');
+  const assets = new TemplateAssets({
+    readFile: input => {
+      const resolved = resolve(dirname(file), input);
+      if (!lstatSync(resolved).isFile()) throw new Error('Template asset must be a regular file');
+      return readFileSync(resolved);
+    },
+  });
+  const source = assets.entry(raw.input);
+  const steps =
+    kind === 'bug-triage'
+      ? ({ kind, nodes: bugTriageExecutionNodes(raw, assets) } as const)
+      : ({ kind, ...compilerOptExecution(raw, assets) } as const);
+  if (workerNodes(steps).some(node => !['shell-exec', 'shell-evaluator'].includes(node.runner.id)))
+    throw new Error(
+      'Native owner supports trusted shell nodes and managed evaluators only; use the explicit legacy entry for Codex or AGY',
+    );
+  return { descriptor: { source, maxIterations, steps }, assets };
+}
+type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
+type Steps = Descriptor['steps'];
+function workerNodes(steps: Steps) {
+  return steps.kind === 'bug-triage'
+    ? Object.values(steps.nodes)
+    : [steps.prepareBaseline, steps.generate, steps.evaluate, steps.consumeWinner];
+}
+
+function pointerKey(ref: ArtifactPointer): string {
+  return digest([ref.id, ref.version, ref.digest]);
+}
+
+function localWorker(
+  runner: NativeSupervisedShell,
+  receipts: NativeReceipts,
+  blobs: BlobStore,
+  runId: string,
+  manifestDigest: string,
+): NativeWorkerPort {
+  const record = async (artifact: ArtifactRef) => {
+    const { digest: descriptor } = await blobs.putBytes(Buffer.from(canonicalJson(artifact)));
+    receipts.recordArtifact(pointerKey(artifact), descriptor);
+    return descriptor;
+  };
+  const load = (identity: string): ArtifactRef => {
+    const artifact = JSON.parse(blobs.read(identity, 64 * 1024).toString()) as ArtifactRef;
+    if (receipts.artifactDescriptor(pointerKey(artifact)) !== identity)
+      throw new Error('Unknown native artifact descriptor');
+    return artifact;
+  };
+  return {
+    async executeStep(request) {
+      const result = await runner.executeStep({ ...request, runId, manifestDigest });
+      for (const artifact of Object.values(result.outputs)) await record(artifact);
+      return result;
+    },
+    resolveArtifact: async pointer => {
+      const identity = receipts.artifactDescriptor(pointerKey(pointer));
+      if (!identity) throw new Error('Unknown native artifact');
+      return load(identity);
+    },
+    resolveIdentity: async identity => load(identity),
+    recordIdentity: record,
+  };
+}
+
+type Action = 'run' | 'status' | 'resume' | 'decide';
+type ReviewArgs = { action: Action; approval?: string; decision?: 'approve' | 'reject' };
+
+async function triage(
+  descriptor: Descriptor & { steps: Extract<Steps, { kind: 'bug-triage' }> },
+  port: NativeWorkerPort,
+  saver: SqliteSaver,
+  receipts: NativeReceipts,
+  runId: string,
+  manifestDigest: string,
+  { action, approval, decision }: ReviewArgs,
+) {
+  const graph = createBugTriageGraph(
+    bugTriageWorkerOperations(port, descriptor.steps.nodes),
+    saver,
+  );
+  const config = {
+    configurable: { thread_id: runId },
+    durability: 'sync' as const,
+    recursionLimit: 3 * descriptor.maxIterations + 10,
+  };
+  let snapshot = await graph.getState(config);
+  if (!snapshot.config.configurable?.checkpoint_id && (action === 'run' || action === 'resume')) {
+    const source = await port.recordIdentity(descriptor.source);
+    await graph.invoke({ runId, source, maxIterations: descriptor.maxIterations }, config);
+    snapshot = await graph.getState(config);
+  } else if (action === 'resume' || action === 'decide') {
+    const waiting = snapshot.tasks.flatMap(task => task.interrupts);
+    if (waiting.length > 1) throw new Error('Native owner supports one approval per checkpoint');
+    const gate = waiting[0];
+    if (action === 'decide' && (!gate || gate.id !== approval))
+      throw new Error('Stale native approval');
+    if (gate) {
+      if (!gate.id) throw new Error('Native approval has no interrupt identity');
+      const binding = { key: runId, inputDigest: digest(gate.value), manifestDigest };
+      const revision = gate.id;
+      if (decision) receipts.recordDecision(binding, revision, decision);
+      const recorded = receipts.readDecision(binding, revision);
+      if (recorded) {
+        const response = { ...(gate.value as object), decision: recorded };
+        const tuple = await saver.getTuple(config);
+        const approvalWrites =
+          tuple?.pendingWrites?.filter(([, channel]) => channel === '__resume__') ?? [];
+        if (approvalWrites.length > 0) {
+          const contains = approvalWrites.flatMap(([, , values]) =>
+            Array.isArray(values) ? values : [values],
+          );
+          if (!contains.some(value => canonicalJson(value) === canonicalJson(response))) {
+            throw new Error('Native approval requires reconciliation; no action was repeated');
+          }
+          await graph.invoke(null, config);
+        } else {
+          await graph.invoke(new Command({ resume: { [gate.id]: response } }), config);
+        }
+      }
+    } else if (snapshot.next.length) {
+      await graph.invoke(null, config);
+    }
+    snapshot = await graph.getState(config);
+  }
+  const gate = snapshot.tasks.flatMap(task => task.interrupts)[0];
+  return {
+    runId,
+    workflow: descriptor.steps.kind,
+    status: gate ? 'waiting_approval' : (snapshot.values.outcome ?? 'pending'),
+    ...(gate ? { approval: { id: gate.id, value: gate.value } } : {}),
+    ...(snapshot.values.candidate &&
+    ['verified', 'budget_exhausted'].includes(snapshot.values.outcome)
+      ? { candidate: await port.resolveIdentity(snapshot.values.candidate) }
+      : {}),
+  };
+}
+
+async function optimize(
+  descriptor: Descriptor & { steps: Extract<Steps, { kind: 'compiler-opt' }> },
+  port: NativeWorkerPort,
+  saver: SqliteSaver,
+  blobs: BlobStore,
+  runId: string,
+  action: Action,
+) {
+  if (action === 'decide') throw new Error('Compiler optimization has no manual review');
+  const { steps } = descriptor;
+  const graph = createCompilerOptGraph(compilerOptWorkerOperations(port, blobs, steps), saver);
+  const config = {
+    configurable: { thread_id: runId },
+    durability: 'sync' as const,
+    recursionLimit: 3 * descriptor.maxIterations + 10,
+  };
+  let snapshot = await graph.getState(config);
+  if (!snapshot.config.configurable?.checkpoint_id && action !== 'status') {
+    await port.recordIdentity(descriptor.source);
+    const { evalSpec, threshold } = steps;
+    await graph.invoke(
+      {
+        spec: {
+          runId,
+          source: descriptor.source,
+          maxIterations: descriptor.maxIterations,
+          evalSpecDigest: evalSpec.digest,
+          metric: evalSpec.manifest.metric,
+          direction: evalSpec.manifest.direction,
+          ...(threshold === undefined ? {} : { routerThreshold: threshold }),
+        },
+      },
+      config,
+    );
+  } else if (action === 'resume' && snapshot.next.length) await graph.invoke(null, config);
+  snapshot = await graph.getState(config);
+  return {
+    runId,
+    workflow: steps.kind,
+    status: snapshot.values.endReason ?? 'pending',
+    ...(snapshot.values.incumbent ? { winner: snapshot.values.incumbent } : {}),
+    ...(snapshot.values.consumed ? { consumed: snapshot.values.consumed } : {}),
+  };
+}
+
+export async function executeNativeCli(args: readonly string[]): Promise<number> {
+  const parsed = parseArgs({
+    args: [...args],
+    allowPositionals: true,
+    options: {
+      help: { type: 'boolean' },
+      config: { type: 'string' },
+      'data-dir': { type: 'string' },
+      policy: { type: 'string' },
+      'run-id': { type: 'string' },
+      approval: { type: 'string' },
+      outcome: { type: 'string' },
+    },
+  });
+  if (parsed.values.help || parsed.positionals.length === 0) {
+    process.stdout.write(usage);
+    return 0;
+  }
+  if (parsed.positionals.length !== 1) throw new Error('Expected one native owner operation');
+  const action = choice(parsed.positionals[0], 'operation', [
+    'run',
+    'status',
+    'resume',
+    'decide',
+  ] as const);
+  const { config, policy: policyPath, approval, outcome } = parsed.values;
+  if (!parsed.values['data-dir'] || !policyPath)
+    throw new Error('Native owner requires --data-dir and --policy');
+  if ((action === 'run') !== Boolean(config) || (action !== 'run' && parsed.values['run-id']))
+    throw new Error('Only native run accepts --config and --run-id');
+  if (action === 'decide' ? !approval || !outcome : approval || outcome)
+    throw new Error('Only native decide requires --approval and --outcome');
+  const decision =
+    outcome === undefined ? undefined : choice(outcome, 'outcome', ['approve', 'reject'] as const);
+  const policy = loadHostPolicy(policyPath);
+  if (deploymentOf(policy) !== 'standard' || Object.keys(policy.debugCredentials).length > 0)
+    throw new Error('Native owner requires a standard credential-free host policy');
+  const policyDigest = digest(readFileSync(policyPath, 'utf8'));
+  const requestedId = parsed.values['run-id'] ?? 'native-run';
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(requestedId)) throw new Error('Invalid run identity');
+  const initial = config ? readWorkflow(config) : undefined;
+  const requestedPath = resolve(parsed.values['data-dir']);
+  if (action === 'run') mkdirSync(requestedPath, { mode: 0o700 });
+  const info = lstatSync(requestedPath);
+  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
+    throw new Error('Native state directory must be private and owner-controlled');
+  const dir = realpathSync(requestedPath);
+  const marker = join(dir, 'native-owner.json');
+  if (!initial && (!existsSync(marker) || !lstatSync(marker).isFile()))
+    throw new Error('Not a native workflow directory');
+  const lock = FileLock.tryAcquire(join(dir, 'native-owner.lock'));
+  if (!lock) throw new Error('Native workflow directory has an active owner');
+  try {
+    const blobs = new BlobStore(dir);
+    if (initial) {
+      for (const value of initial.assets.blobs.values())
+        await blobs.putBytes(value.bytes, value.digest);
+      if (
+        workerNodes(initial.descriptor.steps).some(
+          node => policy.allowsExecutionNode?.(node, blobs) !== true,
+        )
+      ) {
+        throw new Error('Native workflow contains a node absent from the host policy');
+      }
+      const manifest = { version, workflow: initial.descriptor, policyDigest, runId: requestedId };
+      writeFileSync(marker, canonicalJson(manifest), { flag: 'wx', mode: 0o600, flush: true });
+    }
+    const manifest = JSON.parse(readFileSync(marker, 'utf8')) as {
+      version: string;
+      workflow: Descriptor;
+      policyDigest: string;
+      runId: string;
+    };
+    if (manifest.version !== version || manifest.policyDigest !== policyDigest)
+      throw new Error('Native owner version or policy changed; refusing to resume');
+    const { workflow, runId } = manifest;
+    const manifestDigest = digest(manifest);
+    const receipts = new NativeReceipts(join(dir, 'receipts.sqlite'));
+    try {
+      const saver = SqliteSaver.fromConnString(join(dir, 'graph.sqlite'));
+      try {
+        saver.db.pragma('journal_mode=WAL');
+        saver.db.pragma('synchronous=FULL');
+        const port = localWorker(
+          new NativeSupervisedShell(
+            new Compiler(new PluginRegistry(), blobs),
+            policy,
+            blobs,
+            receipts,
+          ),
+          receipts,
+          blobs,
+          runId,
+          manifestDigest,
+        );
+        const result =
+          workflow.steps.kind === 'bug-triage'
+            ? await triage(
+                { ...workflow, steps: workflow.steps },
+                port,
+                saver,
+                receipts,
+                runId,
+                manifestDigest,
+                {
+                  action,
+                  ...(approval === undefined ? {} : { approval }),
+                  ...(decision === undefined ? {} : { decision }),
+                },
+              )
+            : await optimize(
+                { ...workflow, steps: workflow.steps },
+                port,
+                saver,
+                blobs,
+                runId,
+                action,
+              );
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } finally {
+        saver.db.close();
+      }
+    } finally {
+      receipts.close();
+    }
+    return 0;
+  } finally {
+    lock.release();
+  }
+}

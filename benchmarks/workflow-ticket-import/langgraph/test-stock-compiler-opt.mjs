@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
+import { TemplateAssets } from '../../../packages/cli/dist/templates/assets.js';
+import { compilerOptExecution } from '../../../packages/cli/dist/templates/compiler-opt.js';
 import {
   canonicalJson,
   computeCanonicalDigest as digest,
@@ -239,6 +243,66 @@ Path(sys.argv[1]).write_text('#include <cstdio>' + chr(10) + 'int main(){std::pr
         scores: [10, 13],
         winner: 13,
         stockAttempts: 6,
+      }),
+    );
+    const cli = fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url));
+    const configPath = join(dir, 'cli-config.yaml');
+    const cliPolicy = join(dir, 'cli-policy.json');
+    const template = {
+      template: 'compiler-opt',
+      budget: { maxIterations: 2 },
+      input: { text: '10' },
+      routerThreshold: 13,
+      generator: {
+        runner: 'shell-exec',
+        command: { executable: python, args: nodes.generate.config.args, timeoutMs: 5000 },
+      },
+      evalSpec: {
+        metric: 'score',
+        direction: 'maximize',
+        aggregation: 'single',
+        verifierExecutable: python,
+        toolchainVersion: 'native-supervisor-fixture',
+        compilerArgs: [],
+        verifier: { text: verifier },
+        testSet: { text: canonicalJson({ compiler: hostCompiler() }) },
+        referenceOutput: { text: '7' },
+      },
+    };
+    const cliNodes = compilerOptExecution(template, new TemplateAssets({}));
+    writeFileSync(configPath, JSON.stringify(template), { flag: 'wx' });
+    writeFileSync(
+      cliPolicy,
+      JSON.stringify({
+        trustedExecution: [
+          cliNodes.prepareBaseline,
+          cliNodes.generate,
+          cliNodes.evaluate,
+          cliNodes.consumeWinner,
+        ].map((node) => ({ runner: node.runner, nodeDigest: digest(node) })),
+        trustedEvaluators: [verifierDigest],
+      }),
+      { flag: 'wx' },
+    );
+    function cliCall(action, ...opts) {
+      const result = spawnSync(
+        process.execPath,
+        [cli, 'native', action, '--data-dir', join(dir, 'cli-run'), '--policy', cliPolicy, ...opts],
+        { encoding: 'utf8', timeout: 60000 },
+      );
+      assert.equal(result.status, 0, result.stderr || result.error?.message);
+      return JSON.parse(result.stdout);
+    }
+    const caller = cliCall('run', '--config', configPath);
+    assert.equal(caller.status, 'target_met');
+    assert.equal(caller.winner.score, 13);
+    assert.equal(caller.consumed.digest, caller.winner.candidate.ref.digest);
+    assert.deepEqual(cliCall('resume'), caller);
+    console.log(
+      JSON.stringify({
+        nativeOwnerCli: 'compiler-opt',
+        winner: caller.winner.score,
+        resumeUnchanged: true,
       }),
     );
   }

@@ -73,3 +73,24 @@ Do not delete old data or point a new graph at old checkpoints. Stop admitting
 legacy runs only after equivalent entry points exist. Retire the old owner
 only after active runs and unknown external effects have been handled. Historical
 inspection must be genuinely read-only; booting the old Driver is not read-only.
+
+## Local owner CLI
+
+Use the existing template YAML as inputs, not as a graph: the two built-in
+LangGraph factories are selected by the template name. The new entry supports
+file-only, exact-policy-authorized shell commands and the managed evaluator. It
+rejects Codex, AGY, credential-bearing policies and arbitrary graph modules.
+Use a fresh private directory for each native run:
+
+```sh
+adf native run --config template.yaml --data-dir state --policy owner-policy.json
+adf native status --data-dir state --policy owner-policy.json
+adf native decide --data-dir state --policy owner-policy.json --approval ID --outcome approve
+adf native resume --data-dir state --policy owner-policy.json
+```
+
+The directory pins the run ID, source descriptor, steps and policy; changed
+policy and stale interrupt IDs are rejected. Approval records are durable before
+graph resume. Existing run, Python and Web paths have not changed. This is a
+local owner CLI, not a multi-user approvals service, and does not expose native
+runs through the legacy Inspector or remote RPC.

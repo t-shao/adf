@@ -59,4 +59,4 @@ jobs:
       - name: Check existing CLI and YAML compatibility
         env:
           ADF_TEST_PROFILE: portable
-        run: pnpm --filter @adf/cli exec vitest run tests/cli.test.ts tests/templates.test.ts
+        run: pnpm --filter @adf/cli exec vitest run tests/cli.test.ts tests/templates.test.ts tests/native-workflow-cli.test.ts

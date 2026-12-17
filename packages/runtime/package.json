@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./native-owner": {
+      "types": "./dist/native/owner-api.d.ts",
+      "default": "./dist/native/owner-api.js"
     }
   },
   "scripts": {
