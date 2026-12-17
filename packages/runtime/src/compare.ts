@@ -18,6 +18,11 @@ import {
 } from '@adf/kernel';
 import type { VerifiedEvalManifest } from '@adf/plugin-sdk';
 import { type CompareParams, type CompareResult, RpcFault } from '@adf/protocol';
+import {
+  belongsToIteration,
+  evaluatorControlMatches,
+  findAttributedEvaluator,
+} from './evaluator-provenance.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
 import type { RunSnapshot } from './preview.js';
 import type { BlobStore } from './storage/blob-store.js';
@@ -134,15 +139,9 @@ function selection(loop: LoopActivation | undefined, snapshot: RunSnapshot): Sel
 }
 
 function inIteration(facts: RunFactsProjection, frameId: string, loop: LoopActivation): boolean {
-  const iterationFrames = new Set(loop.iterations.map(iteration => iteration.frameInstanceId));
-  let frame = facts.frames[frameId];
-  while (frame) {
-    if (iterationFrames.has(frame.frameInstanceId)) {
-      return true;
-    }
-    frame = frame.parentFrameId === null ? undefined : facts.frames[frame.parentFrameId];
-  }
-  return false;
+  return loop.iterations.some(iteration =>
+    belongsToIteration(facts, frameId, iteration.frameInstanceId),
+  );
 }
 
 function sameHistoricalCandidate(left: LoopCandidateRecord, right: LoopCandidateRecord): boolean {
@@ -182,19 +181,18 @@ function reportEnvelope(
   manifest: VerifiedEvalManifest,
   spec: ControlledExperimentSpec,
   getRun: GetRun,
+  reportBytes: string,
 ): CompiledEnvelope | undefined {
   const { reportRef, candidateRef } = candidate;
   const evaluated = reportRef.evalReport;
-  const evaluator = facts.attempts[reportRef.producerAttemptId ?? ''];
-  if (
-    !evaluated ||
-    evaluator?.status !== 'succeeded' ||
-    (candidate.iteration !== 0 && !inIteration(facts, evaluator.frameInstanceId, loop)) ||
-    !Object.values(evaluator.outputs).some(output => equal(output, reportRef)) ||
-    !evaluator.bindings.some(binding => equal(binding.ref, candidateRef))
-  ) {
-    return undefined;
-  }
+  const evaluator = findAttributedEvaluator(
+    facts,
+    candidateRef,
+    reportRef,
+    reportBytes,
+    frameId => candidate.iteration === 0 || inIteration(facts, frameId, loop),
+  );
+  if (!evaluated || !evaluator) return undefined;
   let generatorDigest: string | undefined;
   if (candidateRef.producerAttemptId === null) {
     const provenance = candidateRef.meta?.baselineProvenance;
@@ -225,18 +223,7 @@ function reportEnvelope(
     }
     generatorDigest = generator.compiledContext.envelopeDigest;
   }
-  if (
-    !equal(evaluated.candidatePointer, {
-      id: candidateRef.id,
-      version: candidateRef.version,
-      digest: candidateRef.digest,
-    }) ||
-    evaluated.generatorEnvelopeDigest !== generatorDigest ||
-    evaluated.evaluator.envelopeDigest !== evaluator.compiledContext.envelopeDigest ||
-    !equal(evaluator.runner, { id: evaluated.evaluator.id, version: evaluated.evaluator.version })
-  ) {
-    return undefined;
-  }
+  if (evaluated.generatorEnvelopeDigest !== generatorDigest) return undefined;
   return evaluator.compiledContext;
 }
 
@@ -279,13 +266,16 @@ function originEvidence(
     ) {
       return undefined;
     }
-    if (
-      blobs.read(selected.reportRef.digest).toString('utf8') !==
-      canonicalJson(selected.reportRef.evalReport)
-    ) {
-      return undefined;
-    }
-    return reportEnvelope(source.facts, sourceLoop, event.candidate, manifest, spec, getRun);
+    const reportBytes = blobs.read(selected.reportRef.digest).toString('utf8');
+    return reportEnvelope(
+      source.facts,
+      sourceLoop,
+      event.candidate,
+      manifest,
+      spec,
+      getRun,
+      reportBytes,
+    );
   } catch {
     return undefined;
   }
@@ -295,11 +285,10 @@ function envelopeMatches(
   envelope: CompiledEnvelope | undefined,
   spec: ControlledExperimentSpec,
 ): boolean {
-  return Boolean(
-    envelope &&
-      (envelope.payload.config as Record<string, unknown> | undefined)?.evalSpecDigest ===
-        spec.evalSpecManifestDigest &&
-      computeCanonicalDigest(envelope.toolPermissions ?? {}) === spec.permissionPolicyDigest,
+  return evaluatorControlMatches(
+    envelope,
+    spec.evalSpecManifestDigest,
+    spec.permissionPolicyDigest,
   );
 }
 
@@ -1050,7 +1039,8 @@ function checkProposal(
   check(
     'proposal_mismatch',
     proposal.proposalId === ref.proposalId &&
-      proposed?.kind === 'RunInitialized' &&
+      (proposed?.kind === 'RunInitialized' ||
+        proposed?.kind === 'RunInitializedLangGraphScoredForkV1') &&
       proposed.baseline.forkOrigin?.proposalId === proposal.proposalId,
     evidence,
   );
@@ -1060,8 +1050,10 @@ function checkProposal(
   );
   check(
     'proposal_bundle_mismatch',
-    baseline?.kind === 'RunInitialized' &&
-      proposed?.kind === 'RunInitialized' &&
+    (baseline?.kind === 'RunInitialized' ||
+      baseline?.kind === 'RunInitializedLangGraphScoredForkV1') &&
+      (proposed?.kind === 'RunInitialized' ||
+        proposed?.kind === 'RunInitializedLangGraphScoredForkV1') &&
       baseline.bundle.bundleDigest === proposal.baselineBundleDigest &&
       proposed.bundle.bundleDigest === proposal.proposedBundleDigest &&
       sides[0].facts.baseline.bundleDigest === proposal.baselineBundleDigest &&

@@ -3,6 +3,7 @@ name: ADF compatibility
 on:
   pull_request:
   push:
+    branches-ignore: [adf-linux-attributed-eval]
   workflow_dispatch:
     inputs:
       verify_linux_agent:

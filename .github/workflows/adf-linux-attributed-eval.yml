@@ -1,0 +1,42 @@
+name: ADF attributed evaluator qualification
+
+on:
+  push:
+    branches: [adf-linux-attributed-eval]
+
+permissions:
+  contents: read
+
+env:
+  ADF_TEST_CXX: clang++
+  ADF_PYTHON: python3
+
+jobs:
+  system-linux:
+    name: System / ubuntu-22.04 (attributed evaluator)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.3"
+          cache: pnpm
+      - name: Install Linux host toolchain
+        run: sudo apt-get update && sudo apt-get install -y clang python3 libcap-dev libselinux1-dev meson ninja-build pkg-config xz-utils curl
+      - name: Provision pinned Linux isolation toolchain
+        run: bash scripts/ci-linux-isolation-toolchain.sh
+      - name: Report Linux isolation toolchain
+        run: |
+          uname -srm
+          /usr/bin/bwrap --version
+          dpkg-query -W linux-libc-dev
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - run: pnpm -r typecheck
+      - name: Require existing agent and candidate isolation
+        run: pnpm isolation --require all
+      - name: Run real attributed evaluator and migrated numeric scored forks
+        run: pnpm qualify:evaluator --isolated
+      - name: Run existing Linux OS isolation acceptance
+        run: pnpm test:isolation

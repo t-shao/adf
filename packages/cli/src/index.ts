@@ -578,7 +578,19 @@ async function summaryEvents(
       if (event.eventSeq > head) continue;
       if (
         event.kind === 'LoopCandidateRecorded' ||
-        (includeGates && ['RunInitialized', 'ActivationEntered', 'GateOpened'].includes(event.kind))
+        (includeGates &&
+          [
+            'RunInitialized',
+            'RunInitializedLangGraphV1',
+            'RunInitializedLangGraphBridgeV1',
+            'RunInitializedLangGraphCallV1',
+            'RunInitializedLangGraphLoopV1',
+            'RunInitializedLangGraphForkV1',
+            'RunInitializedLangGraphAttributedLoopV1',
+            'RunInitializedLangGraphScoredForkV1',
+            'ActivationEntered',
+            'GateOpened',
+          ].includes(event.kind))
       ) {
         events.push(event);
       }

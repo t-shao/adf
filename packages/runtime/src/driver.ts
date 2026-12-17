@@ -5,7 +5,10 @@ import {
   type AttemptReportedSignal,
   advance,
   canonicalJson,
+  computeBundleDigest,
   computeCanonicalDigest,
+  computeGraphDigest,
+  type GraphDef,
   initFork,
   initRun,
   normalizeJsonValue,
@@ -40,6 +43,12 @@ import { requireCodexDebugCredentials } from './execution/codex-toolchain.js';
 import { ExternalExecution, type ExternalOutcome, type StartIntent } from './execution/external.js';
 import { configureUnisolated } from './execution/isolation.js';
 import { requiresConfirmedSubmit } from './execution/trusted-executables.js';
+import {
+  blockParallelRouterAdmission,
+  isParallelRouterRequest,
+  validateParallelRouterBundle,
+} from './langgraph-parallel-admission.js';
+import { bridgeParentFor, parallelOwned } from './parallel-cohort.js';
 import { PluginRegistry } from './plugins/registry.js';
 import {
   type AdapterDebugCredentials,
@@ -69,6 +78,11 @@ export function deploymentName(options: {
 }
 
 type Params = Readonly<Record<string, unknown>>;
+type AutoGroup = {
+  readonly requestId: string;
+  readonly bundle: unknown;
+  readonly parameters: Params;
+};
 type CommandReceipt = Omit<Receipt, 'response' | 'kind'>;
 export interface DriverOptions {
   readonly dataDir: string;
@@ -85,6 +99,14 @@ export interface DriverOptions {
   readonly trustedAgyExecutables?: readonly string[];
   readonly trustedCodexExecutables?: readonly string[];
   readonly allowSystemCodex?: boolean;
+  /** Opt-in for supported new runs; existing runs always use their recorded backend. */
+  readonly langGraphOrchestration?: boolean;
+  /** Embedded two-router proof only; never enabled by the standard CLI. */
+  readonly parallelRouterBridge?: boolean;
+  readonly parallelRouterAutomatic?: boolean;
+  /** Experimental embedded awaiting overlap for the stock, effect-free router only. */
+  readonly parallelRouterOverlap?: boolean;
+  readonly langGraphAttributedEvaluation?: boolean;
 }
 
 function requiredString(params: Params, key: string): string {
@@ -182,6 +204,14 @@ export class DriverService implements RpcMethodHandler {
   readonly deployment: 'standard' | 'trusted-only' | 'unisolated';
   private readonly external: ExternalExecution;
   private readonly debugCredentials: AdapterDebugCredentials;
+  private readonly langGraphOrchestration: boolean;
+  private readonly langGraphAttributedEvaluation: boolean;
+  private readonly parallelRouterBridge: boolean;
+  private readonly parallelRouterAutomatic: boolean;
+  private readonly parallelRouterOverlap: boolean;
+  private overlapRequests = 0;
+  private recovering = false;
+  private readonly liveBridgeStarts = new Set<string>();
   private readonly jobs = new Set<Promise<void>>();
   private readonly ownsLock: boolean;
   private tail: Promise<unknown> = Promise.resolve();
@@ -196,6 +226,19 @@ export class DriverService implements RpcMethodHandler {
     this.unisolated = options.unisolated;
     this.deployment = deploymentName(options);
     this.ownsLock = options.owner === undefined;
+    this.langGraphOrchestration = options.langGraphOrchestration ?? false;
+    this.langGraphAttributedEvaluation =
+      options.langGraphAttributedEvaluation === true && options.unisolated === undefined;
+    this.parallelRouterBridge =
+      options.parallelRouterBridge === true && options.registry === undefined;
+    this.parallelRouterAutomatic =
+      this.parallelRouterBridge &&
+      this.langGraphOrchestration &&
+      options.parallelRouterAutomatic === true;
+    this.parallelRouterOverlap =
+      this.langGraphOrchestration &&
+      this.parallelRouterBridge &&
+      options.parallelRouterOverlap === true;
     try {
       // One data directory holds one deployment, so isolated and unisolated
       // history can never be compared or reported together.
@@ -204,6 +247,12 @@ export class DriverService implements RpcMethodHandler {
       this.store = new SqliteStore(owner);
       try {
         this.runs = this.store.loadRuns();
+        for (const { facts } of this.runs.values()) {
+          const backend = facts.baseline.orchestration;
+          if (backend !== undefined && backend !== 'langgraph-v1') {
+            throw new RpcFault('validation_failed', 'Unknown persisted orchestration backend');
+          }
+        }
         if (this.trustedOnly) {
           // Check all unfinished runs before recovering or opening the owner socket.
           const pendingRuns = new Set(this.store.pendingIntents().map(({ runId }) => runId));
@@ -297,7 +346,20 @@ export class DriverService implements RpcMethodHandler {
   }
 
   async recover(): Promise<void> {
+    if (this.recovering || this.overlapRequests > 0) {
+      throw new RpcFault('driver_busy', 'Recovery cannot run alongside live bridge execution');
+    }
+    this.recovering = true;
+    try {
+      await this.recoverOwner();
+    } finally {
+      this.recovering = false;
+    }
+  }
+
+  private async recoverOwner(): Promise<void> {
     for (const { runId, intent } of this.store.pendingIntents()) {
+      if (intent.kind === 'start' && this.liveBridgeStarts.has(runId)) continue;
       const snapshot = this.getRun(runId);
       if (
         intent.kind === 'start' &&
@@ -338,6 +400,33 @@ export class DriverService implements RpcMethodHandler {
         this.store.finishOutbox(runId, intent.id, snapshot.facts.eventSeq);
       }
     }
+    if (this.parallelRouterAutomatic) {
+      for (const snapshot of [...this.runs.values()]) {
+        if (
+          snapshot.events[0]?.kind !== 'RunInitializedLangGraphBridgeV1' ||
+          snapshot.facts.status !== 'running' ||
+          bridgeParentFor(snapshot.facts.runId)
+        )
+          continue;
+        const descriptor = snapshot.facts.baseline.parameters.autoGroup as
+          | Partial<AutoGroup>
+          | undefined;
+        if (descriptor === undefined) continue;
+        if (
+          typeof descriptor?.requestId !== 'string' ||
+          this.parallelParentId(descriptor.requestId) !== snapshot.facts.runId ||
+          !descriptor.parameters ||
+          typeof descriptor.parameters !== 'object'
+        ) {
+          throw new Error('Invalid persisted automatic bridge descriptor');
+        }
+        await this.runParallelRouterGroup(
+          descriptor.requestId,
+          descriptor.bundle,
+          descriptor.parameters,
+        );
+      }
+    }
   }
 
   readonly spillOversizedResponse = (serializedJson: string) =>
@@ -351,6 +440,366 @@ export class DriverService implements RpcMethodHandler {
     const task = this.tail.then(() => this.dispatch(method, params, context));
     this.tail = task.catch(() => undefined);
     return task;
+  }
+
+  private parallelParentId(requestId: string): string {
+    return parallelOwned + computeCanonicalDigest(['parent', requestId]);
+  }
+
+  /** Claim stock builtin starts under the writer, then await outside that writer. */
+  runOverlappingParallelRouterGroup(
+    requestId: string,
+    input: unknown,
+    parameters: Params,
+  ): Promise<{ parentRunId: string; status: string }> {
+    if (!this.parallelRouterOverlap) {
+      return Promise.reject(
+        new RpcFault('validation_failed', 'Parallel router overlap is disabled'),
+      );
+    }
+    if (this.recovering) {
+      return Promise.reject(
+        new RpcFault('driver_busy', 'Bridge execution cannot start during owner recovery'),
+      );
+    }
+    const capturedInput = normalizeJsonValue(input);
+    const capturedParameters = normalizeJsonValue(parameters);
+    this.overlapRequests++;
+    const task = this.overlapBridgeGroup(requestId, capturedInput, capturedParameters).finally(
+      () => {
+        this.overlapRequests--;
+      },
+    );
+    const settled = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.jobs.add(settled);
+    void settled.then(() => this.jobs.delete(settled));
+    return task;
+  }
+
+  private async overlapBridgeGroup(
+    requestId: string,
+    input: unknown,
+    parameters: Params,
+  ): Promise<{ parentRunId: string; status: string }> {
+    const staged = await this.stepParallelRouterGroup('stage', requestId, input, parameters, false);
+    if (staged.status !== 'staged') return staged;
+    const claimed: { snapshot: RunSnapshot; intent: StartIntent }[] = [];
+    try {
+      await this.serialized(async () => {
+        for (const { runId, intent } of this.store.pendingIntents()) {
+          if (
+            bridgeParentFor(runId) !== staged.parentRunId ||
+            intent.kind !== 'start' ||
+            intent.envelope.plugin.id !== 'builtin:router' ||
+            intent.envelope.plugin.version !== 1 ||
+            this.liveBridgeStarts.has(runId)
+          )
+            continue;
+          const snapshot = this.getRun(runId);
+          if (this.store.claimStart(snapshot, intent)) {
+            claimed.push({ snapshot, intent });
+            this.liveBridgeStarts.add(runId);
+          }
+        }
+      });
+      await Promise.allSettled(
+        claimed.map(async ({ snapshot, intent }) => {
+          if (!this.store.canExecuteClaimedBridgeStart(snapshot, intent)) return;
+          const signal = await reportIntent(this.compiler, this.blobs, snapshot.facts, intent);
+          if (!signal) throw new Error('Stock router start did not return a report');
+          await this.serialized(async () => {
+            const latest = this.getRun(snapshot.facts.runId);
+            if (!this.store.canExecuteClaimedBridgeStart(latest, intent)) return;
+            const committed = await this.commitReport(latest, intent, signal);
+            await this.drain(committed.snapshot, committed.intents);
+          });
+        }),
+      ).then(results => {
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure?.status === 'rejected') throw failure.reason;
+      });
+    } finally {
+      for (const { snapshot } of claimed) this.liveBridgeStarts.delete(snapshot.facts.runId);
+    }
+    for (let step = 0; step < 4; step++) {
+      const result = await this.stepParallelRouterGroup(
+        'advance',
+        requestId,
+        input,
+        parameters,
+        false,
+      );
+      if (result.status !== 'running') return result;
+    }
+    throw new Error('Overlapping router group did not reach a bounded stop');
+  }
+
+  /** Drive the bounded native frontier without asking the caller to advance each step. */
+  async runParallelRouterGroup(
+    requestId: string,
+    input: unknown,
+    parameters: Params,
+  ): Promise<{ parentRunId: string; status: string }> {
+    if (!this.parallelRouterAutomatic) {
+      throw new RpcFault('validation_failed', 'Automatic parallel router progression is disabled');
+    }
+    const descriptor = normalizeJsonValue({ requestId, bundle: input, parameters });
+    if (Buffer.byteLength(canonicalJson(descriptor)) > 32 * 1024) {
+      throw new RpcFault(
+        'validation_failed',
+        'Automatic parallel router descriptor exceeds 32 KiB',
+      );
+    }
+    for (let step = 0; step < 4; step++) {
+      const result = await this.stepParallelRouterGroup(
+        'advance',
+        requestId,
+        descriptor.bundle,
+        descriptor.parameters,
+        true,
+      );
+      if (result.status !== 'running') return result;
+    }
+    throw new Error('Parallel router group did not reach a bounded stop');
+  }
+
+  advanceParallelRouterGroup(
+    operation: 'advance' | 'cancel' | 'stage',
+    requestId: string,
+    input: unknown,
+    parameters: Params,
+  ): Promise<{ parentRunId: string; status: string }> {
+    return this.stepParallelRouterGroup(operation, requestId, input, parameters, false);
+  }
+
+  /** Run at most one native-selected child, or release the existing parent gate. */
+  private stepParallelRouterGroup(
+    operation: 'advance' | 'cancel' | 'stage',
+    requestId: string,
+    input: unknown,
+    parameters: Params,
+    automatic: boolean,
+  ): Promise<{ parentRunId: string; status: string }> {
+    if (!this.parallelRouterBridge || !this.langGraphOrchestration)
+      return Promise.reject(
+        new RpcFault('validation_failed', 'Parallel router bridge is disabled'),
+      );
+    if (operation !== 'advance' && operation !== 'cancel' && operation !== 'stage')
+      return Promise.reject(new RpcFault('invalid_params', 'Invalid parallel bridge operation'));
+    if (!requestId || requestId.length > 128)
+      return Promise.reject(new RpcFault('invalid_params', 'Invalid group request ID'));
+    const capturedInput = normalizeJsonValue(input);
+    const capturedParameters = normalizeJsonValue(parameters);
+    return this.serialized(async () => {
+      const { manifest, children } = validateParallelRouterBundle(capturedInput, bundle =>
+        this.compiler.validateBundle(bundle),
+      );
+      const parentRunId = this.parallelParentId(requestId);
+      const prefix = `${parentRunId}:`;
+      const root: GraphDef = {
+        id: 'parallel-router-checkpoint',
+        version: 1,
+        inputs: {},
+        outcomes: { done: { outputs: {} } },
+        entryNodeId: 'barrier',
+        nodes: { barrier: { kind: 'gate', inputs: {}, outcomes: ['pass'] } },
+        edges: [
+          {
+            id: 'join',
+            from: 'barrier',
+            outcome: 'pass',
+            to: { kind: 'graph_outcome', outcome: 'done' },
+          },
+        ],
+      };
+      const rootDigest = computeGraphDigest(root);
+      const content = {
+        irVersion: 'wf.ir/v1' as const,
+        entry: rootDigest,
+        graphs: { [rootDigest]: root },
+      };
+      const parentBundle = { ...content, bundleDigest: computeBundleDigest(content) };
+      const groupDigest = computeCanonicalDigest([manifest.bundleDigest, capturedParameters]);
+      const previouslyAutomatic =
+        this.runs.get(parentRunId)?.facts.baseline.parameters.autoGroup !== undefined;
+      const autoGroup: AutoGroup | undefined =
+        automatic || previouslyAutomatic
+          ? { requestId, bundle: capturedInput, parameters: capturedParameters }
+          : undefined;
+      await this.mutate(
+        'run',
+        {
+          runId: parentRunId,
+          idempotencyKey: `${prefix}init`,
+          bundle: parentBundle,
+          parameters: { groupDigest, ...(autoGroup === undefined ? {} : { autoGroup }) },
+          entryArtifacts: {},
+          runMode: 'production',
+        },
+        true,
+      );
+      const parent = this.getRun(parentRunId);
+      if (parent.events[0]?.kind !== 'RunInitializedLangGraphBridgeV1')
+        throw new RpcFault('validation_failed', 'Reserved parent ID was preclaimed');
+      const assertChildOwned = (snapshot: RunSnapshot, slot: 0 | 1): void => {
+        if (
+          snapshot.events[0]?.kind !== 'RunInitializedLangGraphBridgeV1' ||
+          snapshot.facts.baseline.bundleDigest !== children[slot].bundleDigest ||
+          computeCanonicalDigest(snapshot.facts.baseline.parameters) !==
+            computeCanonicalDigest(capturedParameters)
+        ) {
+          throw new RpcFault('validation_failed', 'Reserved child ID was preclaimed');
+        }
+      };
+      if (parent.facts.baseline.parameters.groupDigest !== groupDigest)
+        throw new RpcFault('idempotency_conflict', 'Parallel group declaration changed');
+      if (parent.facts.status !== 'running') return { parentRunId, status: parent.facts.status };
+      const head = parent.facts.eventSeq;
+      const groupId = manifest.groupId;
+      await this.store.openParallelCohort(
+        {
+          runId: parentRunId,
+          groupId,
+          workflowDigest: parentBundle.bundleDigest,
+          inputDigests: [
+            computeCanonicalDigest([groupDigest, 0]),
+            computeCanonicalDigest([groupDigest, 1]),
+          ],
+        },
+        head,
+      );
+      const frontier = await this.store.parallelFrontier(parentRunId, groupId);
+      const committedEffects = new Map(
+        this.store
+          .parallelEvidence(parentRunId, groupId)
+          .effects.map(effect => [effect.id, canonicalJson(effect)]),
+      );
+      if (
+        frontier.effects.some(effect => committedEffects.get(effect.id) !== canonicalJson(effect))
+      )
+        throw new Error('Parallel frontier has no matching committed effect witness');
+      if (operation === 'cancel' || frontier.cancelled) {
+        if (!frontier.cancelled)
+          await this.store.appendParallelFact(
+            parentRunId,
+            groupId,
+            head,
+            frontier.ordinal,
+            `${prefix}cancel`,
+            { kind: 'cancel' },
+          );
+        for (const slot of [0, 1] as const) {
+          const runId = `${prefix}child:${slot}`;
+          const child = this.runs.get(runId);
+          if (child?.facts.status === 'running') {
+            assertChildOwned(child, slot);
+            await this.mutate(
+              'cancel',
+              {
+                runId,
+                idempotencyKey: `${prefix}cancel-child:${slot}`,
+                actorId: 'parallel-bridge',
+              },
+              true,
+            );
+          }
+        }
+        const cancellation = await this.mutate(
+          'cancel',
+          {
+            runId: parentRunId,
+            idempotencyKey: `${prefix}cancel-parent`,
+            actorId: 'parallel-bridge',
+          },
+          true,
+        );
+        return { parentRunId, status: cancellation.status };
+      }
+      const admit = async (
+        branch: Extract<(typeof frontier.effects)[number], { kind: 'branch' }>,
+        hold: boolean,
+      ): Promise<RunSnapshot> => {
+        const childRunId = `${prefix}child:${branch.branch}`;
+        await this.mutate(
+          'run',
+          {
+            runId: childRunId,
+            idempotencyKey: `${prefix}execute:${branch.id}`,
+            bundle: children[branch.branch],
+            parameters: capturedParameters,
+            entryArtifacts: {},
+            runMode: 'production',
+          },
+          true,
+          hold,
+        );
+        const child = this.getRun(childRunId);
+        assertChildOwned(child, branch.branch);
+        return child;
+      };
+
+      if (operation === 'stage') {
+        for (const effect of frontier.effects) {
+          if (effect.kind === 'branch') await admit(effect, true);
+        }
+        return { parentRunId, status: 'staged' };
+      }
+
+      const join = frontier.effects.find(effect => effect.kind === 'join');
+      if (join) {
+        const gate = Object.values(parent.facts.activations).find(
+          activation => activation.gate?.status === 'open',
+        )?.gate;
+        if (!gate) throw new Error('Parallel bridge parent gate is missing');
+        const joined = await this.mutate(
+          'decide_gate',
+          {
+            runId: parentRunId,
+            idempotencyKey: `${prefix}join`,
+            actorId: 'parallel-bridge',
+            decisionId: join.id,
+            gateInstanceId: gate.gateInstanceId,
+            bindingDigest: gate.bindingDigest,
+            outcome: 'pass',
+          },
+          true,
+        );
+        return { parentRunId, status: joined.status };
+      }
+      const branch = frontier.effects.find(effect => effect.kind === 'branch');
+      if (branch) {
+        let child = await admit(branch, false);
+        if (child.facts.status === 'running') {
+          const pending = this.store
+            .pendingIntents()
+            .filter(({ runId }) => runId === child.facts.runId)
+            .map(({ intent }) => intent);
+          child = await this.drain(child, pending);
+        }
+        if (child.facts.status === 'running')
+          return { parentRunId, status: 'waiting_for_recovery' };
+        const complete =
+          child.facts.status === 'completed' && child.facts.completedOutcome === 'done';
+        await this.store.appendParallelFact(
+          parentRunId,
+          groupId,
+          head,
+          frontier.ordinal,
+          branch.id,
+          {
+            kind: 'result',
+            branch: branch.branch,
+            attempt: branch.attempt,
+            inputDigest: branch.inputDigest,
+            outputDigest: complete ? computeCanonicalDigest(child.events) : null,
+          },
+        );
+      }
+      return { parentRunId, status: branch ? 'running' : 'blocked' };
+    });
   }
 
   private getRun(runId: string): RunSnapshot {
@@ -432,8 +881,14 @@ export class DriverService implements RpcMethodHandler {
         );
       case 'preview': {
         validatePreviewParams(params);
+        const input = params as unknown as PreviewParams;
+        if (
+          input.mode === 'draft' &&
+          this.getRun(input.sourceRunId).facts.baseline.orchestration === 'langgraph-v1'
+        ) {
+          throw new RpcFault('fork_rejected', 'LangGraph v1 historical forks are not migrated');
+        }
         if (this.trustedOnly) {
-          const input = params as unknown as PreviewParams;
           if (input.mode === 'draft') {
             this.compiler.validateBundle(input.draftBundle);
             this.validateDeployment(input.draftBundle);
@@ -468,7 +923,12 @@ export class DriverService implements RpcMethodHandler {
     }
   }
 
-  private async mutate(method: string, params: Params): Promise<MutationResult> {
+  private async mutate(
+    method: string,
+    params: Params,
+    bridge = false,
+    holdBridgeStarts = false,
+  ): Promise<MutationResult> {
     const idempotencyKey = requiredString(params, 'idempotencyKey');
     if (method === 'fork') {
       if (
@@ -485,6 +945,9 @@ export class DriverService implements RpcMethodHandler {
       }
     }
     const runId = requiredString(params, method === 'fork' ? 'newRunId' : 'runId');
+    if (!bridge && (runId.startsWith(parallelOwned) || idempotencyKey.startsWith(parallelOwned))) {
+      throw new RpcFault('validation_failed', 'Parallel bridge owns this run or receipt scope');
+    }
     const scope = receiptScope(method, runId, params);
     const digest = computeCanonicalDigest(params);
     const command = { scope, key: idempotencyKey, method, digest };
@@ -503,7 +966,7 @@ export class DriverService implements RpcMethodHandler {
     try {
       snapshot =
         method === 'run' || method === 'fork'
-          ? await this.create(method, runId, params, command)
+          ? await this.create(method, runId, params, command, bridge, holdBridgeStarts)
           : await this.flow(method, this.getRun(runId), params, command);
     } catch (error) {
       if (
@@ -530,6 +993,8 @@ export class DriverService implements RpcMethodHandler {
     runId: string,
     params: Params,
     command: CommandReceipt,
+    bridge: boolean,
+    holdBridgeStarts: boolean,
   ): Promise<RunSnapshot> {
     if (this.runs.has(runId)) {
       throw new RpcFault('run_id_conflict');
@@ -541,9 +1006,47 @@ export class DriverService implements RpcMethodHandler {
     let result: AdvanceResult;
     if (method === 'run') {
       const input = params as unknown as RunParams;
+      if (isParallelRouterRequest(input.bundle)) {
+        blockParallelRouterAdmission(input.bundle, this.langGraphOrchestration, bundle =>
+          this.compiler.validateBundle(bundle),
+        );
+      }
       this.compiler.validateBundle(input.bundle);
       this.validateDeployment(input.bundle);
-      result = initRun(input, now());
+      if (this.langGraphOrchestration) {
+        const { langGraphEntries, validateFrozenLoopEvidence, isAttributedLoop } = await import(
+          './langgraph-orchestration.js'
+        );
+        validateFrozenLoopEvidence(input.bundle, input.entryArtifacts);
+        const orchestrationEntries = await langGraphEntries(input.bundle);
+        const nodeId = orchestrationEntries[input.bundle.entry]!;
+        const staticCall = Object.values(input.bundle.graphs[input.bundle.entry]!.nodes).some(
+          node => node.kind === 'call',
+        );
+        const staticLoop = Object.values(input.bundle.graphs[input.bundle.entry]!.nodes).some(
+          node => node.kind === 'loop',
+        );
+        const attributedLoop = staticLoop && isAttributedLoop(input.bundle);
+        if (attributedLoop && !this.langGraphAttributedEvaluation)
+          throw new RpcFault(
+            'validation_failed',
+            'Attributed LangGraph evaluation is explicitly opt-in and disallows unisolated execution',
+          );
+        result = initRun(input, {
+          ...now(),
+          orchestrationEntries,
+          orchestrationEntry: {
+            backend: 'langgraph-v1',
+            nodeId,
+            ...(bridge ? { parallelBridge: true } : {}),
+            ...(staticCall ? { staticCall: true } : {}),
+            ...(staticLoop ? { staticLoop: true } : {}),
+            ...(attributedLoop ? { attributedLoop: true } : {}),
+          },
+        });
+      } else {
+        result = initRun(input, now());
+      }
       accepted(result);
       this.validateDebug(append(null, result));
       for (const ref of Object.values(input.entryArtifacts)) {
@@ -569,16 +1072,75 @@ export class DriverService implements RpcMethodHandler {
       this.compiler.validateBundle(input.draftBundle);
       this.validateDeployment(input.draftBundle);
       if (this.trustedOnly) this.validateDeployment(source.facts.bundle);
+      const checkpointId = requiredString(params, 'checkpointId');
+      const nowAtFork = now();
+      const orchestration =
+        source.facts.baseline.orchestration === 'langgraph-v1'
+          ? await (await import('./langgraph-orchestration.js')).langGraphFlatForkWitness(
+              source.events,
+              checkpointId,
+              input.draftBundle,
+            )
+          : undefined;
+      let orchestrationEntries: Readonly<Record<string, string>> | undefined;
+      if (orchestration?.scoredLoop) {
+        if (!this.langGraphAttributedEvaluation || !experiment)
+          throw new RpcFault(
+            'fork_rejected',
+            'Scored fork requires attributed opt-in and a pinned experiment',
+          );
+        const spec = readExperiment(this.blobs, experiment);
+        const target = orchestration.nextTarget;
+        const original =
+          target.kind === 'node' &&
+          source.facts.bundle.graphs[source.facts.bundle.entry]?.nodes[target.nodeId];
+        const proposed =
+          target.kind === 'node' &&
+          input.draftBundle.graphs[input.draftBundle.entry]?.nodes[target.nodeId];
+        if (
+          spec.sourceRunId !== source.facts.runId ||
+          spec.sourceCheckpointId !== checkpointId ||
+          spec.sourceEventSeq !== orchestration.sourceEventSeq ||
+          spec.sourceBundleDigest !== orchestration.sourceBundleDigest ||
+          spec.targetLoopPath.length !== 0 ||
+          target.kind !== 'node' ||
+          spec.targetLoopNodeId !== target.nodeId ||
+          !original ||
+          original.kind !== 'loop' ||
+          original.selection.kind !== 'best_evaluated' ||
+          !proposed ||
+          proposed.kind !== 'loop' ||
+          proposed.selection.kind !== 'best_evaluated' ||
+          spec.evalSpecManifestDigest !== original.selection.evalSpecDigest ||
+          spec.evalGateSpec.evalSpecDigest !== original.selection.evalSpecDigest ||
+          spec.evalSpecManifestDigest !== proposed.selection.evalSpecDigest ||
+          spec.evalGateSpec.objectiveMetric !== original.selection.objectiveMetric ||
+          spec.evalGateSpec.objectiveMetric !== proposed.selection.objectiveMetric ||
+          spec.evalGateSpec.direction !== original.selection.direction ||
+          spec.evalGateSpec.direction !== proposed.selection.direction
+        )
+          throw new RpcFault(
+            'fork_rejected',
+            'Scored fork does not match its pinned source and evaluation contract',
+          );
+        orchestrationEntries = await (
+          await import('./langgraph-orchestration.js')
+        ).langGraphEntries(input.draftBundle);
+      }
       const fork = initFork(
         {
           newRunId: runId,
           sourceEvents: source.events,
-          checkpointId: requiredString(params, 'checkpointId'),
+          checkpointId,
           draftBundle: input.draftBundle,
           runMode: 'debug',
           ...(input.proposalId === undefined ? {} : { proposalId: input.proposalId }),
         },
-        now(),
+        {
+          ...nowAtFork,
+          ...(orchestration ? { orchestrationFork: orchestration } : {}),
+          ...(orchestrationEntries ? { orchestrationEntries } : {}),
+        },
       );
       if (!fork.outcome.accepted) {
         throw new RpcFault('fork_rejected', fork.outcome.message, {
@@ -590,7 +1152,14 @@ export class DriverService implements RpcMethodHandler {
     }
     const snapshot = append(null, result);
     if (method !== 'run') {
-      return this.publishAndDrain(null, snapshot, result.intents, command, experiment);
+      return this.publishAndDrain(
+        null,
+        snapshot,
+        result.intents,
+        command,
+        experiment,
+        holdBridgeStarts,
+      );
     }
     const entries = Object.entries((params as unknown as RunParams).entryArtifacts).filter(
       ([, ref]) => ref.kind === 'git-ref',
@@ -602,7 +1171,14 @@ export class DriverService implements RpcMethodHandler {
         this.assets.discardUncommittedEntry(runId, port, ref);
         this.assets.importEntry(runId, port, ref);
       }
-      return await this.publishAndDrain(null, snapshot, result.intents, command, experiment);
+      return await this.publishAndDrain(
+        null,
+        snapshot,
+        result.intents,
+        command,
+        experiment,
+        holdBridgeStarts,
+      );
     } catch (error) {
       if (!this.store.hasRun(runId)) {
         for (const [port, ref] of entries) {
@@ -688,6 +1264,17 @@ export class DriverService implements RpcMethodHandler {
     }
   }
 
+  private async advanceRun(snapshot: RunSnapshot, signal: Signal): Promise<AdvanceResult> {
+    if (snapshot.facts.baseline.orchestration !== 'langgraph-v1') {
+      return advance(snapshot.facts, signal, now());
+    }
+    const { langGraphAdvance } = await import('./langgraph-orchestration.js');
+    return advance(snapshot.facts, signal, {
+      ...now(),
+      ...(await langGraphAdvance(snapshot.facts, signal)),
+    });
+  }
+
   private async flow(
     method: string,
     before: RunSnapshot,
@@ -695,6 +1282,19 @@ export class DriverService implements RpcMethodHandler {
     command: CommandReceipt,
   ): Promise<RunSnapshot> {
     this.validateDeployment(before.facts.bundle);
+    if (
+      [
+        'RunInitializedLangGraphLoopV1',
+        'RunInitializedLangGraphAttributedLoopV1',
+        'RunInitializedLangGraphScoredForkV1',
+      ].includes(before.events[0]?.kind ?? '') &&
+      (method === 'abort_iteration' || method === 'retry_step')
+    ) {
+      throw new RpcFault(
+        'validation_failed',
+        'Abort/retry semantics are not migrated for LangGraph Loop',
+      );
+    }
     const signal = this.signal(method, params);
     if (signal.kind === 'FlowRequested' && signal.action === 'submit') {
       const activation = Object.hasOwn(before.facts.activations, signal.targetActivationId)
@@ -723,7 +1323,7 @@ export class DriverService implements RpcMethodHandler {
     if (method === 'submit' || method === 'retry_step') {
       this.validateDebug(before);
     }
-    const result = advance(before.facts, signal, now());
+    const result = await this.advanceRun(before, signal);
     accepted(result);
     if ('feedbackRef' in signal && signal.feedbackRef) {
       if (this.trustedOnly && signal.feedbackRef.kind === 'git-ref') {
@@ -753,6 +1353,7 @@ export class DriverService implements RpcMethodHandler {
     intents: AdvanceResult['intents'],
     command: CommandReceipt,
     experiment?: string,
+    holdBridgeStarts = false,
   ): Promise<RunSnapshot> {
     const pins = prepareBlobPins(
       this.blobs,
@@ -775,17 +1376,19 @@ export class DriverService implements RpcMethodHandler {
       ...(experiment === undefined ? {} : { experimentSpecDigest: experiment }),
     });
     this.runs.set(snapshot.facts.runId, snapshot);
-    return this.drain(snapshot, intents);
+    return this.drain(snapshot, intents, holdBridgeStarts);
   }
 
   private async drain(
     snapshot: RunSnapshot,
     intents: readonly ActionIntent[],
+    holdBridgeStarts = false,
   ): Promise<RunSnapshot> {
     this.validateDeployment(snapshot.facts.bundle);
     const queue = [...intents];
     for (let index = 0; index < queue.length; index++) {
       const intent = queue[index]!;
+      if (holdBridgeStarts && intent.kind === 'start') continue;
       const runId = snapshot.facts.runId;
       if (
         intent.kind === 'start' &&
@@ -815,16 +1418,20 @@ export class DriverService implements RpcMethodHandler {
         this.store.finishOutbox(runId, intent.id, snapshot.facts.eventSeq);
         continue;
       }
-      const committed = this.commitReport(snapshot, intent, signal);
+      const committed = await this.commitReport(snapshot, intent, signal);
       snapshot = committed.snapshot;
       queue.push(...committed.intents);
     }
     return snapshot;
   }
 
-  private commitReport(snapshot: RunSnapshot, intent: ActionIntent, signal: AttemptReportedSignal) {
+  private async commitReport(
+    snapshot: RunSnapshot,
+    intent: ActionIntent,
+    signal: AttemptReportedSignal,
+  ) {
     const runId = snapshot.facts.runId;
-    let advanceResult = advance(snapshot.facts, signal, now());
+    let advanceResult = await this.advanceRun(snapshot, signal);
     if (!advanceResult.outcome.accepted && signal.state === 'succeeded') {
       signal = {
         id: signal.id,
@@ -833,7 +1440,7 @@ export class DriverService implements RpcMethodHandler {
         state: 'failed',
         error: `Invalid plugin output: ${advanceResult.outcome.code}`,
       };
-      advanceResult = advance(snapshot.facts, signal, now());
+      advanceResult = await this.advanceRun(snapshot, signal);
     }
     const next = append(snapshot, advanceResult);
     const pins = [
@@ -926,7 +1533,7 @@ export class DriverService implements RpcMethodHandler {
       // plugin contract is an attempt failure, not a stranded staged result.
       if (signal.state === 'succeeded') {
         try {
-          const checked = advance(snapshot.facts, signal, now());
+          const checked = await this.advanceRun(snapshot, signal);
           if (!checked.outcome.accepted) {
             throw new Error(`Invalid plugin output: ${checked.outcome.code}`);
           }
@@ -944,7 +1551,7 @@ export class DriverService implements RpcMethodHandler {
       if (!this.store.stageResult(runId, intent.attemptId, result, unknown)) {
         return;
       }
-      const committed = this.commitReport(snapshot, intent, signal);
+      const committed = await this.commitReport(snapshot, intent, signal);
       await this.drain(committed.snapshot, committed.intents);
     });
   }
@@ -984,7 +1591,7 @@ export class DriverService implements RpcMethodHandler {
       if (snapshot.facts.attempts[stop.attemptId]?.status !== 'stopping') {
         return;
       }
-      const committed = this.commitReport(snapshot, stop, {
+      const committed = await this.commitReport(snapshot, stop, {
         id: stop.id,
         kind: 'AttemptReported',
         attemptId: stop.attemptId,

@@ -168,11 +168,73 @@ export function initFork(input: InitForkInput, meta: AdvanceMeta): ForkResult {
   ) {
     return rejectForkCode('invalid_fork_run_id');
   }
-  const sourceResult = replayCheckpoint(input);
+  const firstKind = input.sourceEvents[0]?.kind;
+  const witness = meta.orchestrationFork;
+  const stamped = [
+    'RunInitializedLangGraphV1',
+    'RunInitializedLangGraphBridgeV1',
+    'RunInitializedLangGraphCallV1',
+    'RunInitializedLangGraphLoopV1',
+    'RunInitializedLangGraphForkV1',
+    'RunInitializedLangGraphAttributedLoopV1',
+    'RunInitializedLangGraphScoredForkV1',
+  ].includes(firstKind ?? '');
+  const flatBundle = (bundle: WorkflowBundle) =>
+    Object.keys(bundle.graphs).length === 1 &&
+    Object.values(bundle.graphs[bundle.entry]!.nodes).every(
+      node => node.kind === 'exec' || node.kind === 'gate',
+    );
+  if (
+    (stamped &&
+      (!witness ||
+        firstKind !==
+          (witness.scoredLoop
+            ? 'RunInitializedLangGraphAttributedLoopV1'
+            : 'RunInitializedLangGraphV1'))) ||
+    (!stamped && witness !== undefined)
+  ) {
+    return rejectForkCode(
+      'unsupported_langgraph_orchestration',
+      'Only witnessed flat LangGraph source history is supported',
+    );
+  }
+  const sourceResult = replayCheckpoint(
+    input,
+    witness?.scoredLoop
+      ? 'RunInitializedLangGraphAttributedLoopV1'
+      : witness
+        ? 'RunInitializedLangGraphV1'
+        : 'RunInitialized',
+  );
   if (!sourceResult.ok) {
     return sourceResult.result;
   }
   const { source, checkpoint } = sourceResult;
+  if (
+    witness &&
+    (source.baseline.orchestration !== 'langgraph-v1' ||
+      (!witness.scoredLoop && (!flatBundle(source.bundle) || !flatBundle(input.draftBundle))) ||
+      (witness.scoredLoop &&
+        (checkpoint.nextTarget.kind !== 'node' ||
+          Object.keys(source.loopActivations).length !== 0 ||
+          source.bundle.graphs[source.bundle.entry]?.nodes[checkpoint.nextTarget.nodeId]?.kind !==
+            'loop' ||
+          input.draftBundle.graphs[input.draftBundle.entry]?.nodes[checkpoint.nextTarget.nodeId]
+            ?.kind !== 'loop')) ||
+      checkpoint.targetFrameId !== source.rootFrameId ||
+      checkpoint.nextTarget.kind !== 'node' ||
+      witness.sourceRunId !== source.runId ||
+      witness.sourceCheckpointId !== checkpoint.checkpointId ||
+      witness.sourceEventSeq !== checkpoint.sourceEventSeq ||
+      witness.sourceBundleDigest !== source.bundle.bundleDigest ||
+      witness.draftBundleDigest !== input.draftBundle.bundleDigest ||
+      witness.routedEdgeId !== checkpoint.routedEdgeId ||
+      !equalDigest(witness.nextTarget, checkpoint.nextTarget))
+  )
+    return rejectForkCode(
+      'fork_witness_mismatch',
+      'Native fork witness does not match the quiet source checkpoint',
+    );
   if (source.baseline.runMode === 'debug' && targetRunMode === 'production') {
     return rejectForkCode('fork_mode_escalation', 'Cannot fork a debug run into production');
   }
@@ -198,7 +260,7 @@ export function initFork(input: InitForkInput, meta: AdvanceMeta): ForkResult {
   if (prefixFailure) {
     return prefixFailure;
   }
-  const tx = new Transaction(input.newRunId, { now: meta.now });
+  const tx = new Transaction(input.newRunId, meta);
   const activeFrames = Object.values(source.frames)
     .filter(frame => frame.status === 'active')
     .sort((left, right) => suffix(left.frameInstanceId) - suffix(right.frameInstanceId));
@@ -228,14 +290,21 @@ export function initFork(input: InitForkInput, meta: AdvanceMeta): ForkResult {
     },
   };
   tx.emit({
-    kind: 'RunInitialized',
+    kind: witness?.scoredLoop
+      ? 'RunInitializedLangGraphScoredForkV1'
+      : witness
+        ? 'RunInitializedLangGraphForkV1'
+        : 'RunInitialized',
     runId: input.newRunId,
     bundle: input.draftBundle,
     baseline,
     rootFrameId: frameIds[source.rootFrameId]!,
     forkRestored: restored,
   });
-  tx.advanceFromTarget(frameIds[checkpoint.targetFrameId]!, checkpoint.nextTarget);
+  tx.advanceFromTarget(
+    frameIds[checkpoint.targetFrameId]!,
+    witness ? witness.nextTarget : checkpoint.nextTarget,
+  );
   if (tx.bindingFailure) {
     return forkReject([tx.bindingFailure]);
   }
@@ -465,18 +534,30 @@ function restoreLoops(
 
 function replayCheckpoint(
   input: InitForkInput,
+  expectedInitial:
+    | 'RunInitialized'
+    | 'RunInitializedLangGraphV1'
+    | 'RunInitializedLangGraphAttributedLoopV1',
 ):
   | { ok: true; source: RunFactsProjection; checkpoint: RunCheckpoint }
   | { ok: false; result: ForkResult } {
   const events = input.sourceEvents;
   if (
     !events.length ||
-    events[0]?.kind !== 'RunInitialized' ||
+    events[0]?.kind !== expectedInitial ||
     events.some(
       (event, i) =>
         !isPlainObject(event) ||
         event.eventSeq !== i + 1 ||
-        (i > 0 && event.kind === 'RunInitialized'),
+        (i > 0 &&
+          (event.kind === 'RunInitialized' ||
+            event.kind === 'RunInitializedLangGraphV1' ||
+            event.kind === 'RunInitializedLangGraphBridgeV1' ||
+            event.kind === 'RunInitializedLangGraphCallV1' ||
+            event.kind === 'RunInitializedLangGraphLoopV1' ||
+            event.kind === 'RunInitializedLangGraphForkV1' ||
+            event.kind === 'RunInitializedLangGraphAttributedLoopV1' ||
+            event.kind === 'RunInitializedLangGraphScoredForkV1')),
     )
   ) {
     return { ok: false, result: rejectForkCode('invalid_source_events') };

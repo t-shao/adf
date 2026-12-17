@@ -92,6 +92,33 @@ CREATE TABLE IF NOT EXISTS pins (
   UNIQUE (owner_kind, owner_id, object_kind, object_ref)
 );
 
+-- Runtime migration staging: durable cohort facts and intents; never dispatched by Driver v1.
+CREATE TABLE IF NOT EXISTS parallel_cohorts (
+  run_id TEXT NOT NULL,
+  group_id TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  PRIMARY KEY (run_id, group_id),
+  FOREIGN KEY (run_id) REFERENCES runs(run_id)
+);
+CREATE TABLE IF NOT EXISTS parallel_facts (
+  run_id TEXT NOT NULL,
+  group_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  request_key TEXT NOT NULL,
+  fact_json TEXT NOT NULL,
+  PRIMARY KEY (run_id, group_id, ordinal),
+  UNIQUE (run_id, group_id, request_key),
+  FOREIGN KEY (run_id, group_id) REFERENCES parallel_cohorts(run_id, group_id)
+);
+CREATE TABLE IF NOT EXISTS parallel_effects (
+  run_id TEXT NOT NULL,
+  group_id TEXT NOT NULL,
+  effect_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  PRIMARY KEY (run_id, group_id, effect_id),
+  FOREIGN KEY (run_id, group_id) REFERENCES parallel_cohorts(run_id, group_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_outbox_state ON outbox(state, run_id);
 CREATE INDEX IF NOT EXISTS idx_executions_phase ON executions(phase);
 CREATE INDEX IF NOT EXISTS idx_pins_object ON pins(object_kind, object_ref);

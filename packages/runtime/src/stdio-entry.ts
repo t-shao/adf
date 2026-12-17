@@ -16,6 +16,7 @@ async function main(): Promise<void> {
       'agy-executable': { type: 'string', multiple: true },
       policy: { type: 'string' },
       'policy-file': { type: 'string' },
+      'langgraph-orchestration': { type: 'boolean' },
     },
   });
   if (!values['data-dir']) {
@@ -24,9 +25,13 @@ async function main(): Promise<void> {
   const dataDir = normalizeDataDir(values['data-dir']);
   const owner = OwnerLock.tryAcquire(dataDir);
   if (!owner) {
-    if (values.policy !== undefined || values['policy-file'] !== undefined) {
+    if (
+      values.policy !== undefined ||
+      values['policy-file'] !== undefined ||
+      values['langgraph-orchestration']
+    ) {
       process.stderr.write(
-        'ADF: attaching to the existing Driver owner; local policy is not applied. Check initialize deployment.\n',
+        'ADF: attaching to the existing Driver owner; local policy and orchestration options are not applied.\n',
       );
     }
     const path = join(dataDir, 'driver.sock');
@@ -57,6 +62,7 @@ async function main(): Promise<void> {
       ...policy,
       dataDir,
       owner,
+      langGraphOrchestration: values['langgraph-orchestration'] ?? false,
       allowReadRoots: values['allow-read-root'] ?? [],
       trustedCodexExecutables: values['codex-executable'] ?? [],
       trustedAgyExecutables: values['agy-executable'] ?? [],

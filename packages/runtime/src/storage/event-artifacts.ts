@@ -45,6 +45,13 @@ function loopArtifacts(loop: LoopActivation): ArtifactRef[] {
 export function eventArtifacts(event: KernelEvent): ArtifactRef[] {
   switch (event.kind) {
     case 'RunInitialized':
+    case 'RunInitializedLangGraphV1':
+    case 'RunInitializedLangGraphBridgeV1':
+    case 'RunInitializedLangGraphCallV1':
+    case 'RunInitializedLangGraphLoopV1':
+    case 'RunInitializedLangGraphForkV1':
+    case 'RunInitializedLangGraphAttributedLoopV1':
+    case 'RunInitializedLangGraphScoredForkV1':
       return [
         ...Object.values(event.baseline.entryArtifacts),
         ...Object.values(event.forkRestored?.frames ?? {}).flatMap(frame =>

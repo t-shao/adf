@@ -19,6 +19,11 @@ import type { ExecutionCapabilities } from '@adf/plugin-sdk';
 import { type CompareResult, type InspectRunResult, RpcServer } from '@adf/protocol';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bundle, edge, graph } from '../../../fixtures/templates/kernel.js';
+import {
+  belongsToIteration,
+  evaluatorControlMatches,
+  findAttributedEvaluator,
+} from '../src/evaluator-provenance.js';
 import { hostPython as testPython } from '../src/execution/host-tools.js';
 import { agentIsolationCapability, requireAgentIsolation } from '../src/execution/isolation.js';
 import { type ControlledExperimentSpec, compareRuns, DriverService } from '../src/index.js';
@@ -462,6 +467,91 @@ async function assertComparisonTampering(spec: ControlledExperimentSpec, digest:
   const left = snapshot('baseline');
   const right = snapshot('better');
   const source = snapshot('source');
+  // Reuse the actual persisted portable/isolated fixture artifacts and evaluator Attempt.
+  // Altered copies below never enter the Driver or acquire a successful receipt.
+  const scored = Object.values(right.facts.loopActivations)[0]!;
+  const winner = scored.candidates[scored.incumbentIndex!]!;
+  const expectedFrame = winner.iterationFrameId!;
+  const reportBytes = driver.blobs.read(winner.reportRef.digest).toString('utf8');
+  const inSameIteration = (frame: string) => belongsToIteration(right.facts, frame, expectedFrame);
+  const attributed = findAttributedEvaluator(
+    right.facts,
+    winner.candidateRef,
+    winner.reportRef,
+    reportBytes,
+    inSameIteration,
+  );
+  expect(attributed?.id).toBe(winner.reportRef.producerAttemptId);
+  expect(
+    evaluatorControlMatches(
+      attributed?.compiledContext,
+      spec.evalSpecManifestDigest,
+      spec.permissionPolicyDigest,
+    ),
+  ).toBe(true);
+  const otherFrame = scored.iterations.find(
+    item => item.frameInstanceId !== expectedFrame,
+  )?.frameInstanceId;
+  expect(otherFrame).toBeDefined();
+  expect(
+    findAttributedEvaluator(
+      right.facts,
+      winner.candidateRef,
+      winner.reportRef,
+      reportBytes,
+      frame => belongsToIteration(right.facts, frame, otherFrame!),
+    ),
+  ).toBeUndefined();
+  expect(
+    findAttributedEvaluator(
+      right.facts,
+      winner.candidateRef,
+      winner.reportRef,
+      '{}',
+      inSameIteration,
+    ),
+  ).toBeUndefined();
+  expect(
+    findAttributedEvaluator(
+      right.facts,
+      { ...winner.candidateRef, id: 'changed-binding' },
+      winner.reportRef,
+      reportBytes,
+      inSameIteration,
+    ),
+  ).toBeUndefined();
+  expect(
+    findAttributedEvaluator(
+      right.facts,
+      winner.candidateRef,
+      { ...winner.reportRef, producerAttemptId: null },
+      reportBytes,
+      inSameIteration,
+    ),
+  ).toBeUndefined();
+  expect(
+    findAttributedEvaluator(
+      right.facts,
+      winner.candidateRef,
+      { ...winner.reportRef, digest: 'changed-report' },
+      reportBytes,
+      inSameIteration,
+    ),
+  ).toBeUndefined();
+  expect(
+    evaluatorControlMatches(
+      attributed?.compiledContext,
+      'different-manifest',
+      spec.permissionPolicyDigest,
+    ),
+  ).toBe(false);
+  expect(
+    evaluatorControlMatches(
+      attributed?.compiledContext,
+      spec.evalSpecManifestDigest,
+      'different-permission-policy',
+    ),
+  ).toBe(false);
   const params = {
     experimentSpecDigest: digest,
     baselineRunId: 'baseline',
@@ -2231,3 +2321,106 @@ it('distinguishes auxiliary and candidate call sites sharing the same Shell grap
   expect(rejected.comparable).toBe(false);
   expect(rejected.reasons).toStrictEqual(['eval_manifest_or_policy_mismatch']);
 }, 30000);
+
+it('runs trusted attributed native scoring forks at the ordinary evaluator report boundary', async () => {
+  driver.close();
+  const owner = (newRuns: boolean, attributed = true) =>
+    businessDriver({
+      dataDir: directory,
+      langGraphOrchestration: newRuns,
+      langGraphAttributedEvaluation: attributed,
+      policy: () => ({ permissionPolicy: permissions }),
+    });
+  driver = owner(true, false);
+  server = new RpcServer(driver);
+  const handshake = () =>
+    call('initialize', {
+      protocolVersion: 'adf.rpc/v1',
+      irVersions: ['wf.ir/v1'],
+      clientInfo: { name: 'attributed native fixture', version: '1', language: 'typescript' },
+    });
+  await handshake();
+  const manifest = await evaluatorManifest();
+  expect(
+    await request('run', {
+      runId: 'not-opted-in',
+      bundle: preLoopWorkflow(manifest, 10, 1),
+      runMode: 'production',
+      parameters: { route: { score: 12 } },
+      entryArtifacts: {},
+      idempotencyKey: 'disabled-attributed',
+    }),
+  ).toMatchObject({ error: { data: { code: 'validation_failed' } } });
+  expect(await request('inspect', { runId: 'not-opted-in' })).toHaveProperty('error');
+  driver.close();
+  driver = owner(true);
+  server = new RpcServer(driver);
+  await handshake();
+  await start('source', preLoopWorkflow(manifest, 10, 1));
+  const original = await inspect('source');
+  const prior = snapshot('source').events;
+  expect(prior[0]?.kind).toBe('RunInitializedLangGraphAttributedLoopV1');
+  const checkpoint = Object.values(original.checkpoints).find(
+    point => point.completedNodeId === 'prepare_baseline',
+  )!;
+  expect(checkpoint).toBeDefined();
+  const { spec, digest } = await frozenSpec(checkpoint, manifest);
+  const driftedSpec = await put(
+    canonicalJson({ ...spec, evalGateSpec: { ...spec.evalGateSpec, direction: 'minimize' } }),
+  );
+  for (const experimentSpecDigest of [undefined, driftedSpec]) {
+    const runId = `invalid-scored-${experimentSpecDigest ? 'drift' : 'missing'}`;
+    expect(
+      await request('fork', {
+        newRunId: runId,
+        sourceRunId: 'source',
+        checkpointId: checkpoint.checkpointId,
+        draftBundle: preLoopWorkflow(manifest, 10, 1),
+        experimentSpecDigest,
+        idempotencyKey: runId,
+      }),
+    ).toMatchObject({ error: { data: { code: 'fork_rejected' } } });
+    expect(await request('inspect', { runId })).toHaveProperty('error');
+  }
+  for (const [id, score] of [
+    ['baseline', 10],
+    ['better', 13],
+    ['worse', 11],
+  ] as const) {
+    await fork(id, checkpoint, preLoopWorkflow(manifest, score, 1), digest);
+    expect(snapshot(id).events[0]?.kind).toBe('RunInitializedLangGraphScoredForkV1');
+  }
+  await driver.waitForIdle();
+  driver.close();
+  driver = owner(false);
+  await driver.recover();
+  server = new RpcServer(driver);
+  await handshake();
+  for (const id of ['baseline', 'better', 'worse']) {
+    await submit(id);
+    const snap = snapshot(id);
+    const selected = Object.values(snap.facts.loopActivations)[0]!;
+    const winner = selected.candidates[selected.incumbentIndex!]!;
+    const evaluator = snap.facts.attempts[winner.reportRef.producerAttemptId!];
+    expect(evaluator).toMatchObject({ status: 'succeeded', runner: { id: 'shell-evaluator' } });
+    expect(winner.iterationFrameId).toBe(evaluator?.frameInstanceId);
+    expect((await inspect(id)).run.status).toBe('completed');
+  }
+  expect(await compare(digest, 'baseline', 'better')).toMatchObject({
+    comparable: true,
+    verdict: { decision: 'accept', reasonCode: 'improved' },
+  });
+  expect(await compare(digest, 'baseline', 'worse')).toMatchObject({
+    comparable: true,
+    verdict: { decision: 'reject', reasonCode: 'insufficient_improvement' },
+  });
+  expect(
+    await compare(digest, 'baseline', 'better', {
+      evalGateSpec: { ...spec.evalGateSpec, evalSpecDigest: '0'.repeat(64) },
+    }),
+  ).toMatchObject({
+    comparable: false,
+    reasons: ['experiment_binding_mismatch'],
+  });
+  expect(snapshot('source').events).toEqual(prior);
+});

@@ -18,6 +18,8 @@
     "@adf/experiment": "workspace:*",
     "@adf/kernel": "workspace:*",
     "@adf/plugin-sdk": "workspace:*",
-    "@adf/protocol": "workspace:*"
+    "@adf/protocol": "workspace:*",
+    "@langchain/core": "1.5.5",
+    "@langchain/langgraph": "1.8.1"
   }
 }

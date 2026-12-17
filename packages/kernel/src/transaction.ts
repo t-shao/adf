@@ -1,4 +1,5 @@
 import { computeCanonicalDigest } from './digest.js';
+import { projectLoopScore } from './loop-score.js';
 import { applyEvents, resolveGraphOutputs } from './reducer.js';
 import type {
   ActionIntent,
@@ -237,6 +238,7 @@ export class Transaction {
   readonly intents: ActionIntent[] = [];
   seq: number;
   bindingFailure?: ForkDiagnostic;
+  private routeCursor = 0;
   constructor(
     readonly runId: string,
     readonly meta: AdvanceMeta,
@@ -264,6 +266,8 @@ export class Transaction {
     this.events.push(event);
   }
   result(): AdvanceResult {
+    if (this.meta.orchestrationRoutes && this.routeCursor !== this.meta.orchestrationRoutes.length)
+      throw new Error('Unused host orchestration route witness');
     return {
       outcome: accepted,
       events: this.events,
@@ -430,7 +434,13 @@ export class Transaction {
         {},
         child,
       );
-      this.enterNode(child, this.graph(child).entryNodeId);
+      const expectedEntry = this.graph(child).entryNodeId;
+      const entry =
+        this.facts.baseline.orchestration === 'langgraph-v1'
+          ? this.meta.orchestrationEntries?.[node.graphDigest]
+          : expectedEntry;
+      if (entry !== expectedEntry) throw new Error('Invalid or missing static child entry witness');
+      this.enterNode(child, entry);
     } else {
       this.openLoop(activation, node, available);
     }
@@ -564,9 +574,33 @@ export class Transaction {
     }
   }
   complete(activation: NodeActivation, outcome: string, outputs: Artifacts) {
-    const edge = this.graph(activation.frameInstanceId).edges.find(
-      edge => edge.from === activation.nodeId && edge.outcome === outcome,
-    )!;
+    const graph = this.graph(activation.frameInstanceId);
+    // For host-orchestrated runs this is validation, not a second route decision.
+    if (
+      this.facts.baseline.orchestration === 'langgraph-v1' &&
+      !this.meta.orchestrationRoutes &&
+      Object.values(this.facts.bundle.graphs[this.facts.bundle.entry]!.nodes).some(
+        node => node.kind === 'call' || node.kind === 'loop',
+      )
+    )
+      throw new Error('Static Call requires frame-scoped host orchestration routes');
+    let witnessed = this.meta.orchestrationEdgeId;
+    if (this.facts.baseline.orchestration === 'langgraph-v1' && this.meta.orchestrationRoutes) {
+      const route = this.meta.orchestrationRoutes[this.routeCursor++];
+      if (
+        route?.frameInstanceId !== activation.frameInstanceId ||
+        route.activationId !== activation.activationId
+      )
+        throw new Error('Invalid or missing host orchestration frame witness');
+      witnessed = route.edgeId;
+    }
+    const edge =
+      this.facts.baseline.orchestration === 'langgraph-v1'
+        ? graph.edges.find(edge => edge.id === witnessed)
+        : graph.edges.find(edge => edge.from === activation.nodeId && edge.outcome === outcome);
+    if (!edge || edge.from !== activation.nodeId || edge.outcome !== outcome) {
+      throw new Error('Invalid or missing host orchestration edge');
+    }
     this.emit({
       kind: 'ActivationUpdated',
       activationId: activation.activationId,
@@ -729,7 +763,13 @@ export class Transaction {
       { loopActivationId: loopId, iteration },
       frameInstanceId,
     );
-    this.enterNode(frameInstanceId, this.graph(frameInstanceId).entryNodeId);
+    const expectedEntry = this.graph(frameInstanceId).entryNodeId;
+    const entry =
+      this.facts.baseline.orchestration === 'langgraph-v1'
+        ? this.meta.orchestrationEntries?.[node.bodyGraphDigest]
+        : expectedEntry;
+    if (entry !== expectedEntry) throw new Error('Invalid or missing Loop body entry witness');
+    this.enterNode(frameInstanceId, entry);
   }
   evalPair(
     selection: BestEvaluatedSelection,
@@ -781,16 +821,11 @@ export class Transaction {
   ) {
     const loop = this.loop(loopId);
     const reportPayload = reportRef.evalReport!;
-    const score = own(reportPayload.metrics, selection.objectiveMetric);
-    const eligible = reportPayload.hardGatePassed && score !== undefined && Number.isFinite(score);
-    const incumbentScore =
-      loop.incumbentIndex === null
-        ? undefined
-        : loop.candidates[loop.incumbentIndex]!.objectiveScore;
-    const better =
-      eligible &&
-      (incumbentScore === undefined ||
-        (selection.direction === 'maximize' ? score! > incumbentScore : score! < incumbentScore));
+    const { score, eligible, nextIncumbentIndex } = projectLoopScore(
+      selection,
+      loop,
+      reportPayload,
+    );
     const candidate: LoopCandidateRecord = {
       iteration,
       iterationFrameId: frameId,
@@ -806,7 +841,7 @@ export class Transaction {
       kind: 'LoopCandidateRecorded',
       loopActivationId: loopId,
       candidate,
-      nextIncumbentIndex: better ? loop.candidates.length : loop.incumbentIndex,
+      nextIncumbentIndex,
     });
   }
   closeLoop(
@@ -891,6 +926,23 @@ export class Transaction {
     }
     if (!stop && loop.startedIterations >= loop.maxIterations) {
       stop = 'budget_exhausted';
+    }
+    if (this.facts.baseline.orchestration === 'langgraph-v1') {
+      if (selection.kind !== 'best_evaluated') throw new Error('Unsupported host Loop selection');
+      const witness = this.meta.orchestrationLoop;
+      if (
+        !witness ||
+        witness.frameInstanceId !== frame.frameInstanceId ||
+        witness.loopActivationId !== id ||
+        witness.iteration !== frame.iteration ||
+        witness.nextIncumbentIndex !== loop.incumbentIndex ||
+        witness.candidateDigest !== outputs[selection.candidateBodyPort]?.digest ||
+        witness.reportDigest !== outputs[selection.reportBodyPort]?.digest ||
+        witness.action !== (stop ?? 'continue')
+      ) {
+        throw new Error('Invalid or missing host Loop control witness');
+      }
+      stop = witness.action === 'continue' ? undefined : witness.action;
     }
     this.emit({
       kind: 'LoopIterationClosed',

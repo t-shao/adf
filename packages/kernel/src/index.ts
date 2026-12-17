@@ -8,6 +8,7 @@ export {
 } from './digest.js';
 export { advance, initRun } from './engine.js';
 export { initFork } from './fork.js';
+export { projectLoopScore } from './loop-score.js';
 export {
   applyEvents,
   projectTrajectory,

@@ -138,8 +138,29 @@ function declaredGateOutcomes(
   gateInstanceId: string,
   events: readonly KernelEvent[],
 ): readonly ('pass' | 'reject')[] {
-  const initialized = events.find(event => event.kind === 'RunInitialized');
-  if (!initialized) return [];
+  const initialized = events.find(
+    event =>
+      event.kind === 'RunInitialized' ||
+      event.kind === 'RunInitializedLangGraphV1' ||
+      event.kind === 'RunInitializedLangGraphBridgeV1' ||
+      event.kind === 'RunInitializedLangGraphCallV1' ||
+      event.kind === 'RunInitializedLangGraphLoopV1' ||
+      event.kind === 'RunInitializedLangGraphForkV1' ||
+      event.kind === 'RunInitializedLangGraphAttributedLoopV1' ||
+      event.kind === 'RunInitializedLangGraphScoredForkV1',
+  );
+  if (
+    !initialized ||
+    (initialized.kind !== 'RunInitialized' &&
+      initialized.kind !== 'RunInitializedLangGraphV1' &&
+      initialized.kind !== 'RunInitializedLangGraphBridgeV1' &&
+      initialized.kind !== 'RunInitializedLangGraphCallV1' &&
+      initialized.kind !== 'RunInitializedLangGraphLoopV1' &&
+      initialized.kind !== 'RunInitializedLangGraphForkV1' &&
+      initialized.kind !== 'RunInitializedLangGraphAttributedLoopV1' &&
+      initialized.kind !== 'RunInitializedLangGraphScoredForkV1')
+  )
+    return [];
   const opened = events.find(
     event => event.kind === 'GateOpened' && event.gate.gateInstanceId === gateInstanceId,
   );

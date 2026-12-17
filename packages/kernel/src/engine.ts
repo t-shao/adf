@@ -93,25 +93,55 @@ export function initRun(input: InitRunInput, meta: AdvanceMeta): AdvanceResult {
   if (Object.keys(input.entryArtifacts).some(port => !Object.hasOwn(graph.inputs, port))) {
     return reject('invalid_entry_artifact', 'Unknown entry port');
   }
-  const tx = new Transaction(input.runId, { now: meta.now });
+  if (
+    meta.orchestrationEntry &&
+    (meta.orchestrationEntry.backend !== 'langgraph-v1' ||
+      meta.orchestrationEntry.nodeId !== graph.entryNodeId ||
+      Boolean(meta.orchestrationEntry.staticCall) !==
+        Object.values(graph.nodes).some(node => node.kind === 'call') ||
+      Boolean(meta.orchestrationEntry.staticLoop) !==
+        Object.values(graph.nodes).some(node => node.kind === 'loop') ||
+      (meta.orchestrationEntry.attributedLoop && !meta.orchestrationEntry.staticLoop) ||
+      [
+        meta.orchestrationEntry.staticCall,
+        meta.orchestrationEntry.staticLoop,
+        meta.orchestrationEntry.parallelBridge,
+      ].filter(Boolean).length > 1)
+  ) {
+    return reject('invalid_orchestration_entry');
+  }
+  const tx = new Transaction(input.runId, meta);
   const baseline: RunBaselineSnapshot = {
     runId: input.runId,
     bundleDigest: input.bundle.bundleDigest,
     runMode: input.runMode,
     parameters: input.parameters,
     entryArtifacts: input.entryArtifacts,
+    ...(meta.orchestrationEntry === undefined
+      ? {}
+      : { orchestration: meta.orchestrationEntry.backend }),
     ...(input.repositories !== undefined ? { repositories: input.repositories } : {}),
   };
   const rootFrameId = tx.id('frame');
   tx.emit({
-    kind: 'RunInitialized',
+    kind: meta.orchestrationEntry?.attributedLoop
+      ? 'RunInitializedLangGraphAttributedLoopV1'
+      : meta.orchestrationEntry?.staticLoop
+        ? 'RunInitializedLangGraphLoopV1'
+        : meta.orchestrationEntry?.staticCall
+          ? 'RunInitializedLangGraphCallV1'
+          : meta.orchestrationEntry?.parallelBridge
+            ? 'RunInitializedLangGraphBridgeV1'
+            : meta.orchestrationEntry
+              ? 'RunInitializedLangGraphV1'
+              : 'RunInitialized',
     runId: input.runId,
     bundle: input.bundle,
     baseline,
     rootFrameId,
   });
   tx.enterFrame(input.bundle.entry, input.entryArtifacts, null, {}, rootFrameId);
-  tx.enterNode(rootFrameId, graph.entryNodeId);
+  tx.enterNode(rootFrameId, meta.orchestrationEntry?.nodeId ?? graph.entryNodeId);
   tx.grantLocks();
   return tx.result();
 }
@@ -143,7 +173,7 @@ export function advance(
   ) {
     return reject('invalid_decision');
   }
-  const tx = new Transaction(facts.runId, { now: meta.now }, facts);
+  const tx = new Transaction(facts.runId, meta, facts);
   // Return rejected or idempotent signals before phase-2 arbitration.
   let immediateResult: AdvanceResult | undefined;
   if (signal.kind === 'DecisionRecorded') {

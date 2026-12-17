@@ -14,6 +14,7 @@
     "lint": "biome lint",
     "test": "pnpm isolation --require all && ADF_TEST_PROFILE=system pnpm -r test",
     "typecheck": "pnpm -r typecheck",
+    "qualify:evaluator": "node scripts/qualify-adf-evaluator.mjs",
     "isolation": "node scripts/check-isolation.mjs",
     "test:portable": "pnpm isolation && ADF_TEST_PROFILE=portable pnpm -r test --testNamePattern='^(?!.*\\[os-)'",
     "test:candidate": "pnpm isolation --require candidate && ADF_TEST_PROFILE=candidate pnpm -r test --testNamePattern='^(?!.*\\[os-agent\\])'",

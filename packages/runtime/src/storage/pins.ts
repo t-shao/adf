@@ -25,7 +25,16 @@ export function prepareBlobPins(
         }
       }
     }
-    if (event.kind === 'RunInitialized') {
+    if (
+      event.kind === 'RunInitialized' ||
+      event.kind === 'RunInitializedLangGraphV1' ||
+      event.kind === 'RunInitializedLangGraphBridgeV1' ||
+      event.kind === 'RunInitializedLangGraphCallV1' ||
+      event.kind === 'RunInitializedLangGraphLoopV1' ||
+      event.kind === 'RunInitializedLangGraphForkV1' ||
+      event.kind === 'RunInitializedLangGraphAttributedLoopV1' ||
+      event.kind === 'RunInitializedLangGraphScoredForkV1'
+    ) {
       for (const graph of Object.values(event.bundle.graphs)) {
         for (const node of Object.values(graph.nodes)) {
           const refs =

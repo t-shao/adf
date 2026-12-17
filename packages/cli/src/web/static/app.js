@@ -492,7 +492,7 @@ function selectRun(runId) {
 }
 
 function recordIncumbentChange(event) {
-  if (event.kind === 'RunInitialized') {
+  if (event.kind === 'RunInitialized' || (event.kind === 'RunInitializedLangGraphV1' || (event.kind === 'RunInitializedLangGraphBridgeV1' || (event.kind === 'RunInitializedLangGraphCallV1' || (event.kind === 'RunInitializedLangGraphLoopV1' || (event.kind === 'RunInitializedLangGraphForkV1' || event.kind === 'RunInitializedLangGraphAttributedLoopV1' || event.kind === 'RunInitializedLangGraphScoredForkV1')))))) {
     for (const loop of Object.values(event.forkRestored?.loopActivations ?? {})) {
       incumbentStates.set(loop.loopActivationId, {
         index: loop.incumbentIndex,

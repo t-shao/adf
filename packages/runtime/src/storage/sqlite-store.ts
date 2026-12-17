@@ -4,6 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { type ActionIntent, applyEvents, canonicalJson, type KernelEvent } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import type { SupervisorMarker } from '../execution/supervisor.js';
+import {
+  bridgeParentFor,
+  type CohortEffect,
+  type CohortFact,
+  type ParallelManifest,
+  parallelPlan,
+  validateParallelManifest,
+} from '../parallel-cohort.js';
 import type { RunSnapshot } from '../preview.js';
 import type { OwnerLock } from './owner-lock.js';
 import { schema } from './schema.js';
@@ -104,6 +112,137 @@ export class SqliteStore {
       snapshots.set(runId, { events, facts });
     }
     return snapshots;
+  }
+
+  private guardParallelRun(manifest: ParallelManifest, expectedHead: number): void {
+    const run = this.db
+      .prepare('SELECT status, head_event_seq, bundle_digest FROM runs WHERE run_id = ?')
+      .get(manifest.runId);
+    const first = this.db
+      .prepare('SELECT kind FROM events WHERE run_id = ? ORDER BY event_seq LIMIT 1')
+      .get(manifest.runId);
+    if (
+      run?.status !== 'running' ||
+      run.head_event_seq !== expectedHead ||
+      run.bundle_digest !== manifest.workflowDigest ||
+      (first?.kind !== 'RunInitializedLangGraphV1' &&
+        first?.kind !== 'RunInitializedLangGraphBridgeV1')
+    ) {
+      throw new Error('Stale or unfenced parallel run');
+    }
+  }
+
+  private parallelRows(runId: string, groupId: string) {
+    return this.db
+      .prepare(
+        'SELECT request_key, fact_json FROM parallel_facts WHERE run_id = ? AND group_id = ? ORDER BY ordinal',
+      )
+      .all(runId, groupId);
+  }
+
+  private persistParallelEffects(
+    manifest: ParallelManifest,
+    effects: readonly CohortEffect[],
+  ): void {
+    const statement = this.db.prepare(
+      'INSERT INTO parallel_effects VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+    );
+    for (const effect of effects) {
+      statement.run(manifest.runId, manifest.groupId, effect.id, canonicalJson(effect));
+    }
+  }
+
+  /** Internal migration checkpoint: no Driver/RPC path activates or dispatches this cohort. */
+  async openParallelCohort(input: ParallelManifest, expectedHead: number): Promise<void> {
+    const manifest = JSON.parse(canonicalJson(input)) as ParallelManifest;
+    validateParallelManifest(manifest);
+    const effects = await parallelPlan(manifest, []);
+    this.atomic(() => {
+      this.guardParallelRun(manifest, expectedHead);
+      const encoded = canonicalJson(manifest);
+      const current = this.db
+        .prepare('SELECT manifest_json FROM parallel_cohorts WHERE run_id = ? AND group_id = ?')
+        .get(manifest.runId, manifest.groupId);
+      if (current) {
+        if (current.manifest_json !== encoded) throw new Error('Parallel manifest is frozen');
+        return;
+      }
+      this.db
+        .prepare('INSERT INTO parallel_cohorts VALUES (?, ?, ?)')
+        .run(manifest.runId, manifest.groupId, encoded);
+      this.persistParallelEffects(manifest, effects);
+    });
+  }
+
+  async appendParallelFact(
+    runId: string,
+    groupId: string,
+    expectedHead: number,
+    expectedOrdinal: number,
+    key: string,
+    input: CohortFact,
+  ): Promise<void> {
+    if (!key || key.length > 128) throw new Error('Invalid parallel receipt key');
+    const row = this.db
+      .prepare('SELECT manifest_json FROM parallel_cohorts WHERE run_id = ? AND group_id = ?')
+      .get(runId, groupId);
+    if (!row) throw new Error('Missing parallel cohort');
+    const manifest = JSON.parse(String(row.manifest_json)) as ParallelManifest;
+    const encoded = canonicalJson(input);
+    const before = this.parallelRows(runId, groupId);
+    const previous = before.find(record => record.request_key === key);
+    if (previous) {
+      if (previous.fact_json !== encoded) throw new Error('Conflicting parallel receipt key');
+      return;
+    }
+    if (before.length !== expectedOrdinal) throw new Error('Stale parallel cohort ordinal');
+    const effects = await parallelPlan(manifest, [
+      ...before.map(record => JSON.parse(String(record.fact_json)) as CohortFact),
+      JSON.parse(encoded) as CohortFact,
+    ]);
+    this.atomic(() => {
+      this.guardParallelRun(manifest, expectedHead);
+      const after = this.parallelRows(runId, groupId);
+      const receipt = after.find(record => record.request_key === key);
+      if (receipt) {
+        if (receipt.fact_json !== encoded) throw new Error('Conflicting parallel receipt key');
+        return;
+      }
+      if (after.length !== expectedOrdinal) throw new Error('Stale parallel cohort ordinal');
+      this.db
+        .prepare('INSERT INTO parallel_facts VALUES (?, ?, ?, ?, ?)')
+        .run(runId, groupId, expectedOrdinal, key, encoded);
+      this.persistParallelEffects(manifest, effects);
+    });
+  }
+
+  async parallelFrontier(runId: string, groupId: string) {
+    const row = this.db
+      .prepare('SELECT manifest_json FROM parallel_cohorts WHERE run_id = ? AND group_id = ?')
+      .get(runId, groupId);
+    if (!row) throw new Error('Missing parallel cohort');
+    const manifest = JSON.parse(String(row.manifest_json)) as ParallelManifest;
+    const facts = this.parallelRows(runId, groupId).map(
+      row => JSON.parse(String(row.fact_json)) as CohortFact,
+    );
+    return {
+      ordinal: facts.length,
+      cancelled: facts.at(-1)?.kind === 'cancel',
+      effects: await parallelPlan(manifest, facts),
+    };
+  }
+
+  /** Historical planned effects, never a claimable queue. */
+  parallelEvidence(runId: string, groupId: string) {
+    const effects = this.db
+      .prepare(
+        'SELECT payload_json FROM parallel_effects WHERE run_id = ? AND group_id = ? ORDER BY rowid',
+      )
+      .all(runId, groupId);
+    return {
+      factCount: this.parallelRows(runId, groupId).length,
+      effects: effects.map(row => JSON.parse(String(row.payload_json)) as CohortEffect),
+    };
   }
 
   receipt(scope: readonly string[], key: string): Receipt | undefined {
@@ -483,6 +622,41 @@ export class SqliteStore {
     });
   }
 
+  private bridgeParentAllowsStart(parent: string): boolean {
+    return Boolean(
+      this.db
+        .prepare(
+          "SELECT 1 FROM runs JOIN parallel_cohorts USING(run_id) WHERE run_id = ? AND status = 'running' AND EXISTS (SELECT 1 FROM events WHERE run_id = ? AND kind = 'RunInitializedLangGraphBridgeV1') AND NOT EXISTS (SELECT 1 FROM parallel_facts WHERE run_id = ? AND json_extract(fact_json, '$.kind') = 'cancel')",
+        )
+        .get(parent, parent, parent),
+    );
+  }
+
+  /** Synchronous read before invoking a stock bridge builtin or committing its result. */
+  canExecuteClaimedBridgeStart(
+    snapshot: RunSnapshot,
+    intent: Extract<ActionIntent, { kind: 'start' }>,
+  ): boolean {
+    const runId = snapshot.facts.runId;
+    const parent = bridgeParentFor(runId);
+    if (
+      !parent ||
+      snapshot.events[0]?.kind !== 'RunInitializedLangGraphBridgeV1' ||
+      snapshot.facts.attempts[intent.attemptId]?.status !== 'running' ||
+      !this.bridgeParentAllowsStart(parent)
+    )
+      return false;
+    const execution = this.execution(runId, intent.attemptId);
+    return (
+      execution?.phase === 'preparing' &&
+      execution.stop_fence === 0 &&
+      execution.start_intent_id === intent.id &&
+      execution.execution_kind === 'in_process' &&
+      intent.envelope.plugin.id === 'builtin:router' &&
+      intent.envelope.plugin.version === 1
+    );
+  }
+
   claimStart(snapshot: RunSnapshot, intent: Extract<ActionIntent, { kind: 'start' }>): boolean {
     const { facts } = snapshot;
     if (facts.attempts[intent.attemptId]?.status !== 'running') {
@@ -490,6 +664,14 @@ export class SqliteStore {
     }
     return this.atomic(() => {
       const timestamp = new Date().toISOString();
+      const parent = bridgeParentFor(facts.runId);
+      if (parent) {
+        if (
+          !this.bridgeParentAllowsStart(parent) ||
+          snapshot.events[0]?.kind !== 'RunInitializedLangGraphBridgeV1'
+        )
+          return false;
+      }
       const claimed = this.db
         .prepare(
           `UPDATE outbox SET state = 'dispatched', updated_at = ? WHERE run_id = ? AND intent_id = ? AND state = 'pending' AND EXISTS (SELECT 1 FROM executions WHERE run_id = ? AND attempt_id = ? AND stop_fence = 0 AND phase = 'queued') AND EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND head_event_seq = ?)`,

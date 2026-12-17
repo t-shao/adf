@@ -258,7 +258,11 @@ export interface ForkOrigin {
   readonly proposalId?: string;
 }
 
+export type OrchestrationBackend = 'langgraph-v1';
+
 export interface RunBaselineSnapshot {
+  /** Absent on every legacy run; persisted at owner-selected initialization. */
+  readonly orchestration?: OrchestrationBackend;
   readonly runId: string;
   readonly bundleDigest: string;
   readonly runMode: 'production' | 'debug';
@@ -622,6 +626,42 @@ export type Signal =
 
 export interface AdvanceMeta {
   readonly now: string;
+  /** Host-only plans from the selected scheduler, not client/RPC inputs. */
+  readonly orchestrationEntry?: {
+    readonly backend: OrchestrationBackend;
+    readonly nodeId: string;
+    readonly parallelBridge?: true;
+    readonly staticCall?: true;
+    readonly staticLoop?: true;
+    readonly attributedLoop?: true;
+  };
+  readonly orchestrationEdgeId?: string;
+  readonly orchestrationFork?: {
+    readonly scoredLoop?: true;
+    readonly sourceRunId: string;
+    readonly sourceCheckpointId: string;
+    readonly sourceEventSeq: number;
+    readonly sourceBundleDigest: string;
+    readonly draftBundleDigest: string;
+    readonly routedEdgeId: string;
+    readonly nextTarget: EdgeTarget;
+  };
+  readonly orchestrationEntries?: Readonly<Record<string, string>>;
+  readonly orchestrationRoutes?: readonly OrchestrationRouteWitness[];
+  readonly orchestrationLoop?: {
+    readonly frameInstanceId: string;
+    readonly loopActivationId: string;
+    readonly iteration: number;
+    readonly nextIncumbentIndex: number | null;
+    readonly candidateDigest: string;
+    readonly reportDigest: string;
+    readonly action: 'continue' | 'target_met' | 'early_stop' | 'budget_exhausted';
+  };
+}
+export interface OrchestrationRouteWitness {
+  readonly frameInstanceId: string;
+  readonly activationId: string;
+  readonly edgeId: string;
 }
 
 export type ActionIntent =
@@ -716,7 +756,15 @@ export type AttemptTransitionedPayload =
 
 export type KernelEvent =
   | (KernelEventBase & {
-      readonly kind: 'RunInitialized';
+      readonly kind:
+        | 'RunInitialized'
+        | 'RunInitializedLangGraphV1'
+        | 'RunInitializedLangGraphBridgeV1'
+        | 'RunInitializedLangGraphCallV1'
+        | 'RunInitializedLangGraphLoopV1'
+        | 'RunInitializedLangGraphForkV1'
+        | 'RunInitializedLangGraphAttributedLoopV1'
+        | 'RunInitializedLangGraphScoredForkV1';
       readonly runId: string;
       readonly bundle: WorkflowBundle;
       readonly baseline: RunBaselineSnapshot;
