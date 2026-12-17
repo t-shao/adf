@@ -1,5 +1,8 @@
 # Trusted-only 宿主执行部署
 
+> Archive: this mode belongs to the legacy Driver. The native v1 entry does not accept it. Run these instructions only from the [pinned archive](legacy-archive.md).
+
+
 ## 何时使用
 
 在普通 Linux、macOS 或 Docker 中运行**已审核的确定性数据工作流**，无需安装
@@ -37,9 +40,9 @@ Agent/Candidate 专用 OS 隔离后端。不需要 `--privileged`，不修改 se
 
 ```sh
 chmod 600 policy.json
-node packages/cli/dist/bin.js serve-stdio --data-dir ./trusted-data --policy ./policy.json
+node packages/cli/dist-archive/legacy-bin.js serve-stdio --data-dir ./trusted-data --policy ./policy.json
 # 或
-node packages/cli/dist/bin.js web --data-dir ./trusted-data --policy ./policy.json
+node packages/cli/dist-archive/legacy-bin.js web --data-dir ./trusted-data --policy ./policy.json
 ```
 
 Docker 中可使用同一命令，将策略只读挂载，将独立数据目录持久化。

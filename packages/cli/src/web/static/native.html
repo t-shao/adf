@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ADF Native Inspector</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/native.js"></script>
+  </head>
+  <body class="native-inspector">
+    <header>
+      <h1>ADF Native Inspector</h1>
+      <button id="refresh" class="secondary">Refresh</button>
+    </header>
+    <main>
+      <article>
+        <section aria-labelledby="workflow">
+          <h2 id="workflow">Workflow</h2>
+          <p id="status" role="status">Loading run…</p>
+          <p id="score" hidden></p>
+          <button id="cancel-run" class="secondary" hidden>Cancel run</button>
+        </section>
+        <section id="review" hidden>
+          <h2 id="review-heading">Review</h2>
+          <p id="review-summary"></p>
+          <div id="review-preview"></div>
+          <div id="review-actions"></div>
+          <p id="decision-result" role="status"></p>
+        </section>
+        <section id="executions" hidden>
+          <h2>Recent task executions</h2>
+          <p id="execution-note"></p>
+          <ul id="execution-list"></ul>
+        </section>
+        <section id="artifacts" hidden>
+          <h2>Outputs</h2>
+          <ul id="outputs"></ul>
+        </section>
+      </article>
+    </main>
+  </body>
+</html>

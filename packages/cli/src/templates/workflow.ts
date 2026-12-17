@@ -1,42 +1,10 @@
-import {
-  computeBundleDigest,
-  computeGraphDigest,
-  type EdgeDef,
-  type ExecStepNode,
-  type GraphDef,
-  type WorkflowBundle,
-} from '@adf/kernel';
+import type { ExecStepNode } from '@adf/kernel';
 import type { TemplateAssets } from './assets.js';
 import { choice, object, positiveInteger, string, strings } from './validation.js';
 
 export const file = { kind: 'file' } as const;
 export const requiredFile = { ...file, required: true };
 export const report = { kind: 'eval-report' } as const;
-
-export interface EditableNode {
-  readonly graphId: string;
-  readonly nodeId: string;
-  readonly fields: readonly ('prompt' | 'memories' | 'routerThreshold')[];
-}
-
-export function edge(from: string, outcome: string, target: string, exit = false): EdgeDef {
-  return {
-    id: `${from}:${outcome}`,
-    from,
-    outcome,
-    to: exit ? { kind: 'graph_outcome', outcome: target } : { kind: 'node', nodeId: target },
-  };
-}
-
-export function bundle(root: GraphDef, body: GraphDef): WorkflowBundle {
-  const entry = computeGraphDigest(root);
-  const core = {
-    irVersion: 'wf.ir/v1' as const,
-    entry,
-    graphs: { [entry]: root, [computeGraphDigest(body)]: body },
-  };
-  return { ...core, bundleDigest: computeBundleDigest(core) };
-}
 
 export function commandNode(
   raw: unknown,

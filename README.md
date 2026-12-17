@@ -4,6 +4,12 @@ ADF 是一个本地优先、可编程、可调试的 **Agent 引擎**。它不�
 
 ---
 
+## 新流程：优先直接定义 LangGraph 图
+
+**新建 JavaScript 工作流，优先用原生 `StateGraph` 定义、编译和执行。** ADF 不再要求新流程另写一份 YAML 或 `wf.ir/v1`。流程节点、条件路由、并行汇合和图检查点由 LangGraph 管理；任务回执、产物和独立验收沿用 ADF 的契约。
+
+现有模板仍用 YAML 提供参数，流程由原生 LangGraph 定义。CLI、本机 Web Inspector 和 Python stdio 均走原生入口。旧 IR、旧 RPC 和旧检查点不接入首版；需要复现时使用[固定归档](docs/engineering/legacy-archive.md)。本机入口不接受任意图代码或调用方指定的生产执行器。
+
 ## 为什么要写 ADF
 
 在实际用 Agent 处理工程任务时，按「谁掌握主导权」大概可以分成三种常见推进方式：
@@ -166,52 +172,48 @@ pnpm check       # Biome 格式与 lint 检查
 pnpm typecheck   # 严格 TypeScript 类型检查
 ```
 
-### 1. 用 YAML 模板 + 本地 Web Inspector 跑起来
+### 1. 新流程：运行原生 LangGraph 示例
 
-日常使用不需要手写底层 `WorkflowBundle` JSON。CLI 内置了两套 YAML 模板：`compiler-opt`（目标寻优）和 `bug-triage`（带人工门禁的排障修复）：
-
-```bash
-# 生成模板（可换为 bug-triage）
-node packages/cli/dist/bin.js init compiler-opt --out adf.yaml
-
-# 按需修改 adf.yaml 后启动运行（默认打印可读摘要，加 --json 输出原始 RPC 结果）
-node packages/cli/dist/bin.js run adf.yaml --data-dir /tmp/adf-demo
-
-# 启动本地 Web Inspector（仅监听 127.0.0.1，带会话令牌，--open 自动打开浏览器）
-node packages/cli/dist/bin.js web --data-dir /tmp/adf-demo --open
-```
-
-> 注：生成的 `compiler-opt` 默认使用 `codex` 生成器，运行外部模型或受信评测脚本时需要由本机启动参数（`--policy` / `--codex-executable`）显式授权；如果想先免配置离线体验完整链路，可以直接跑下一节的 `--run-mock` 标杆。
-
-Web Inspector 使用原生 HTML/CSS/ESM。选择运行后即可查看时间线、逐轮指标、检查点、派生关系和脱敏诊断，预览已记录或待提交的信封，并比较已有实验的基线和提案。浏览器支持人工门禁、提交、重试、中断轮次、取消和重查恢复。工作流启动和派生通过 CLI 或 stdio RPC 完成。
-
-### 2. 离线跑通编译器寻优与演化对照基准（无需 API Key）
-
-仓库自带多组离线可复现的公开入口验收基准：
+完成上面的构建后，进入示例目录。在本机用仓库自带的工单导入和 Python 验证器跑一次；不需要 API Key，也不需要配置 A/B 实验。
 
 ```bash
-# 真实 C++ 编译器 + 16 项硬校验 + 性能采样（使用本地离线 Mock 生成器）
-node benchmarks/stage3a-benchmark-a-real/run_real_benchmark_a.mjs --run-mock
-
-# 固定 4 轮轨迹验收：1.10x -> 0.95x -> 1.35x -> 编译失败，删目录重启后从 CAS 取回 C3 复验
-pnpm --filter @adf/cli exec vitest run tests/benchmark-a.test.ts
-
-# 跨领域工作流结构对照（工单导入路由：with-legacy accept / without-legacy reject + 重启复核）
-node benchmarks/workflow-ticket-import/run.mjs --state-dir /tmp/adf-ticket-state --out /tmp/adf-ticket-report.json
+npm ci --prefix benchmarks/workflow-ticket-import/langgraph
+state="$(mktemp -d)/state"
+node packages/cli/dist/bin.js run ticket-import --data-dir "$state"
+# 如果中断，用同一个状态目录继续：
+node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 ```
 
-更多实测与演化实验见：
-- GEPA 编译器 Prompt 演化对照（离线闭环与真实对照）：[benchmarks/gepa-compiler-prompt/README.md](benchmarks/gepa-compiler-prompt/README.md)
-- 真实 **Codex** / **AGY** 验收：[benchmarks/stage3a-benchmark-a-real/README.md](benchmarks/stage3a-benchmark-a-real/README.md) · [benchmarks/stage3a-real-agy/README.md](benchmarks/stage3a-real-agy/README.md)
+写新流程时从 [这个 StateGraph 定义](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) 开始。要跑并行或对照实验，见[示例说明](benchmarks/workflow-ticket-import/langgraph/README.md)。当前版本的动态派发不支持 `maxConcurrency: 1`；单槽设备的并发上限由执行器队列保证。
 
-### 3. 从 Python 宿主嵌入调用
+### 2. 原生模板和本机 Web Inspector
 
-Python 薄客户端仅依赖标准库，通过 `adf serve-stdio` 与常驻 Driver 通信（API 细节与 conformance 矩阵 `C1-C4` 见 [clients/README.md](clients/README.md)）：
+首版默认使用 LangGraph。提供模板配置和明确的宿主执行策略后，用同一个私有运行目录查看、审批、续跑和取消：
 
 ```bash
-# Python 3（仅标准库）
-python3 clients/python/example.py node packages/cli/dist/bin.js serve-stdio --data-dir /tmp/adf-py
+node packages/cli/dist/bin.js run --config adf.yaml --data-dir /tmp/adf-state --policy owner-policy.json
+node packages/cli/dist/bin.js status --data-dir /tmp/adf-state --policy owner-policy.json
+node packages/cli/dist/bin.js web --data-dir /tmp/adf-state --policy owner-policy.json --open
 ```
+
+本机 Inspector 默认只读，只监听回环地址。需要审批或取消时分别加 `--allow-decisions`、`--allow-cancel`。Codex 还需明确指定受信可执行文件。配置、审批和恢复的例子见[本机原生 CLI](docs/design/native-workflow-migration.md#local-owner-cli)；AGY 不在首版范围内。
+
+旧 Driver、旧 Inspector 和旧调度源码已退出当前分支。历史基准和协议回归见[固定归档](docs/engineering/legacy-archive.md)。
+
+### 3. 离线验证原生工作流
+
+- [工单导入对照](benchmarks/workflow-ticket-import/langgraph/README.md)：从同一个检查点比较新旧策略，验证接受、拒绝和重启复核。
+- [编译器 Prompt 演化](benchmarks/gepa-compiler-prompt/README.md)：运行原生 GEPA 离线闭环，不需要 API Key 或旧版产物。
+
+### 4. 从 Python 宿主嵌入调用
+
+Python 薄客户端仅依赖标准库。默认 `adf serve-stdio` 使用宿主预先登记的本机流程：
+
+```bash
+node packages/cli/dist/bin.js serve-stdio --registry profiles.json --data-dir /tmp/adf-python
+```
+
+客户端用法及登记格式见 [clients/README.md](clients/README.md)。旧客户端矩阵保留用于归档兼容验证，不代表首版要求部署旧 Driver。
 
 ---
 
@@ -228,7 +230,7 @@ adf/
 │   └── cli/             # adf CLI、YAML 模板展开器与零构建本地 Web Inspector
 ├── clients/             # Python 薄客户端与 conformance 测试矩阵
 ├── fixtures/            # Stage 1 黄金夹具、摘要向量与静态校验负向用例
-├── benchmarks/          # 编译器寻优、GEPA Prompt 演化、工单导入工作流对照与真实 Codex/AGY 验收
+├── benchmarks/          # 原生编译器寻优、GEPA Prompt 演化和工单导入对照
 └── docs/                # 产品蓝图、架构概设、Stage 1~3 详设与编码规范
 ```
 

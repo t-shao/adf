@@ -1,5 +1,8 @@
 # Unisolated 部署（`unisolated`）
 
+> Archive: this mode belongs to the legacy Driver. The native v1 entry does not accept it. Run these instructions only from the [pinned archive](legacy-archive.md).
+
+
 ## 何时使用
 
 客户宿主无法满足任何真实隔离后端（内核 < 6.2 无 Landlock、容器屏蔽 `/proc` 使
@@ -57,7 +60,7 @@ Bubblewrap 无法建立视图），且客户在**明确知悉风险**后同意�
    （`Unisolated deployment does not approve ...`），不会自动回落到沙箱预检。
 3. 启动（`web` 会把 policy 与 consent 一起快照给子进程）：
    ```sh
-   node packages/cli/dist/bin.js serve-stdio --data-dir ./unisolated-data \
+   node packages/cli/dist-archive/legacy-bin.js serve-stdio --data-dir ./unisolated-data \
      --policy ./policy.json --codex-executable /path/to/codex
    ```
 

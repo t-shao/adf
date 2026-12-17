@@ -1,22 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { canonicalJson, computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
-import { digest, get, put } from '../stage3a-benchmark-a-real/host.mjs';
-import {
-  checkpointB,
-  evaluateFork,
-  fork,
-  generatorPermissions,
-  upload,
-  verifyCAS,
-  withDriver,
-} from './adf.mjs';
+import { computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
+import { digest } from '../digest.mjs';
 import { runOptimizer } from './bridge.mjs';
 import { Ledger, limits, lockDirectory } from './ledger.mjs';
+import { nativeAcceptance, nativeDevelopment } from './native-acceptance.mjs';
 import {
   baselinePrompt,
-  buildWorkflow,
   checkPrompt,
   flags,
   holdoutCases,
@@ -53,16 +44,7 @@ async function development(host, ledger, prompt) {
   const slot = ledger.reserve('dev', { prompt, promptDigest });
   if (slot === undefined) return budget;
 
-  const { dev } = host.workloads;
-  const original = buildWorkflow(dev.digest, host.settings, baselinePrompt);
-  const candidate = buildWorkflow(dev.digest, host.settings, prompt);
-  const result = await withDriver(host, [original, candidate], async call => {
-    await upload(call, dev, [baselinePrompt, prompt]);
-    const checkpoint = await checkpointB(call, 'development-prefix', original);
-    const runId = `dev-${slot}`;
-    await fork(call, 'development-prefix', checkpoint, runId, candidate);
-    return evaluateFork(call, runId, host.settings, promptDigest);
-  });
+  const result = await nativeDevelopment(host, ledger, { prompt, promptDigest, slot });
   ledger.finish('dev', slot, result);
   return ok(feedback(result));
 }
@@ -127,126 +109,6 @@ function select(ledger) {
     chosen,
     sawAlternative: alternatives.length > 0 || proposals.some(row => row.digest !== baselineDigest),
   };
-}
-
-async function observeSide(call, ledger, side, runId, bundle, promptDigest, checkpoint, binding) {
-  const request = { runId, bundleDigest: bundle.bundleDigest, promptDigest, ...binding };
-  const existing = ledger.rows(side)[0];
-  if (existing) {
-    assert.deepEqual(existing.request, request);
-  } else {
-    assert.equal(ledger.reserve(side, request), 1);
-  }
-  await fork(call, 'acceptance-prefix', checkpoint, runId, bundle, binding);
-  return async settings => {
-    const result = await evaluateFork(call, runId, settings, promptDigest);
-    if (!existing?.result) ledger.finish(side, 1, result);
-    else assert.deepEqual(result, existing.result);
-    return result;
-  };
-}
-
-async function acceptance(host, ledger, chosen) {
-  const { holdout } = host.workloads;
-  const proposedPrompt = chosen.request.prompt;
-  const baseline = buildWorkflow(holdout.digest, host.settings, baselinePrompt);
-  const proposed = buildWorkflow(holdout.digest, host.settings, proposedPrompt);
-  assert.notEqual(baseline.bundleDigest, proposed.bundleDigest);
-  const proposal = {
-    proposalId: 'compiler-prompt',
-    baselineBundleDigest: baseline.bundleDigest,
-    proposedBundleDigest: proposed.bundleDigest,
-    evalSpecDigest: holdout.digest,
-    targetChangeSummary: 'Change only step C Prompt asset',
-    evidenceRunIds: [chosen.result.runId],
-  };
-
-  const result = await withDriver(host, [baseline, proposed], async call => {
-    await upload(call, holdout, [baselinePrompt, proposedPrompt]);
-    const checkpoint = await checkpointB(call, 'acceptance-prefix', baseline);
-    const proposalDigest = await put(call, canonicalJson(proposal));
-    const spec = {
-      experimentId: proposal.proposalId,
-      sourceRunId: 'acceptance-prefix',
-      sourceCheckpointId: checkpoint.checkpointId,
-      sourceEventSeq: checkpoint.sourceEventSeq,
-      sourceBundleDigest: checkpoint.sourceBundleDigest,
-      targetLoopPath: [],
-      targetLoopNodeId: 'search',
-      evalSpecManifestDigest: holdout.digest,
-      permissionPolicyDigest: computeCanonicalDigest({ trustedExecution: true }),
-      generatorPermissionPolicyDigest: computeCanonicalDigest(generatorPermissions(host.settings)),
-      reportSelectionPolicy: 'final_incumbent_fresh_only',
-      proposalRef: { proposalId: proposal.proposalId, blobDigest: proposalDigest },
-      evalGateSpec: {
-        gateId: 'speedup',
-        evalSpecDigest: holdout.digest,
-        objectiveMetric: metric,
-        direction: 'maximize',
-        requireBaselineHardGatePass: true,
-        minImprovement,
-      },
-    };
-    const experimentSpecDigest = await put(call, canonicalJson(spec));
-    const params = {
-      experimentSpecDigest,
-      baselineRunId: 'acceptance-baseline',
-      proposedRunId: 'acceptance-proposed',
-    };
-    ledger.freeze('acceptance', { proposalDigest, params });
-    const left = await observeSide(
-      call,
-      ledger,
-      'baseline',
-      params.baselineRunId,
-      baseline,
-      digest(baselinePrompt),
-      checkpoint,
-      { experimentSpecDigest },
-    );
-    const right = await observeSide(
-      call,
-      ledger,
-      'proposed',
-      params.proposedRunId,
-      proposed,
-      digest(proposedPrompt),
-      checkpoint,
-      { experimentSpecDigest, proposalId: proposal.proposalId },
-    );
-    // Reserve and fork both sides, but run serially so their timing workloads do not contend.
-    const before = await left(host.settings);
-    const after = await right(host.settings);
-    const comparison = await call('compare', params);
-    const evidence = { proposalDigest, params, before, after, comparison };
-    if (host.mode === 'offline') {
-      const differentSpec = {
-        ...spec,
-        evalGateSpec: { ...spec.evalGateSpec, minImprovement: 0.06 },
-      };
-      const wrongDigest = await put(call, canonicalJson(differentSpec));
-      evidence.mismatchParams = { ...params, experimentSpecDigest: wrongDigest };
-      assert.notEqual(wrongDigest, experimentSpecDigest);
-      evidence.mismatch = await call('compare', evidence.mismatchParams);
-    }
-    return evidence;
-  });
-
-  await withDriver(host, [], async call => {
-    // Reopen the Driver before replaying the exact existing comparison and verifying the bytes.
-    assert.deepEqual(await call('compare', result.params), result.comparison);
-    if (result.mismatchParams) {
-      assert.deepEqual(await call('compare', result.mismatchParams), result.mismatch);
-    }
-    assert.equal((await get(call, result.proposalDigest)).toString(), canonicalJson(proposal));
-    await verifyCAS(call, [
-      result.before.candidateDigest,
-      result.before.reportDigest,
-      result.after.candidateDigest,
-      result.after.reportDigest,
-    ]);
-  });
-  return { ...result, proposal, restartVerified: true };
 }
 
 function correctness(side) {
@@ -317,6 +179,8 @@ function devEvidence(row) {
 async function execute(host, ledger) {
   const frozen = ledger.freeze('controls', {
     revision: 2,
+    acceptanceBackend: 'native-prompt-pair/v1',
+    developmentBackend: 'native-prompt-cohort/v1',
     mode: host.mode,
     settings: host.settings,
     manifests: {
@@ -352,7 +216,7 @@ async function execute(host, ledger) {
       baseline && !sawAlternative && gepa.stop === 'finished' ? 'no_change' : 'search_incomplete';
     return { ...common, status, budgetSpent: ledger.spent() };
   }
-  const result = await acceptance(host, ledger, chosen);
+  const result = await nativeAcceptance(host, ledger, chosen);
   const before = sideEvidence(result.before, host.mode);
   const after = sideEvidence(result.after, host.mode);
   if (before.timingMs && after.timingMs) {

@@ -92,7 +92,29 @@ export function applyEvents(
   let facts = base;
   for (const event of events) {
     const sequence = { eventSeq: event.eventSeq, idSeq: event.idSeqAfter };
-    if (event.kind === 'RunInitialized') {
+    if (
+      event.kind === 'RunInitialized' ||
+      event.kind === 'RunInitializedLangGraphV1' ||
+      event.kind === 'RunInitializedLangGraphBridgeV1' ||
+      event.kind === 'RunInitializedLangGraphCallV1' ||
+      event.kind === 'RunInitializedLangGraphLoopV1' ||
+      event.kind === 'RunInitializedLangGraphForkV1' ||
+      event.kind === 'RunInitializedLangGraphAttributedLoopV1' ||
+      event.kind === 'RunInitializedLangGraphScoredForkV1'
+    ) {
+      if (
+        event.kind === 'RunInitializedLangGraphV1' ||
+        event.kind === 'RunInitializedLangGraphBridgeV1' ||
+        event.kind === 'RunInitializedLangGraphCallV1' ||
+        event.kind === 'RunInitializedLangGraphLoopV1' ||
+        event.kind === 'RunInitializedLangGraphForkV1' ||
+        event.kind === 'RunInitializedLangGraphAttributedLoopV1' ||
+        event.kind === 'RunInitializedLangGraphScoredForkV1'
+          ? event.baseline.orchestration !== 'langgraph-v1'
+          : event.baseline.orchestration !== undefined
+      ) {
+        throw new Error('Initialization event and orchestration backend disagree');
+      }
       if (facts) {
         throw new Error('Duplicate initialization');
       }
@@ -291,6 +313,7 @@ export function resolveGraphOutputs(
   facts: RunFactsProjection,
   frameInstanceId: string,
   outcome: string,
+  proposedOutputs: Readonly<Record<string, ArtifactRef>> = {},
 ):
   | { readonly ok: true; readonly outputs: Readonly<Record<string, ArtifactRef>> }
   | {
@@ -304,7 +327,7 @@ export function resolveGraphOutputs(
   if (!outcomeDefinition) {
     return { ok: false, code: 'invalid_outcome', message: 'Unknown frame or outcome' };
   }
-  const available = effectiveArtifacts(facts, frameInstanceId);
+  const available = { ...effectiveArtifacts(facts, frameInstanceId), ...proposedOutputs };
   const pairs: [string, ArtifactRef][] = [];
   for (const [port, spec] of entries(outcomeDefinition.outputs)) {
     const ref = own(available, port);

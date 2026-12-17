@@ -6,14 +6,11 @@ export {
   computeGraphDigest,
   normalizeJsonValue,
 } from './digest.js';
-export { advance, initRun } from './engine.js';
-export { initFork } from './fork.js';
 export {
   applyEvents,
   projectTrajectory,
   resolveGraphOutputs,
 } from './reducer.js';
-export { projectWaitingReasons } from './transaction.js';
 export * from './types.js';
 export {
   computeBindingDigest,

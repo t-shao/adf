@@ -6,6 +6,7 @@ import {
   type CompiledEnvelope,
   canonicalJson,
   computeCanonicalDigest,
+  type ExecStepNode,
   type RunFactsProjection,
   validateBundle,
   type WorkflowBundle,
@@ -41,6 +42,22 @@ export type PolicyProvider = (
   nodeId: string,
   blobs?: BlobStore,
 ) => CompilePolicy;
+
+/**
+ * A single trusted execution request. It carries execution ports and bindings,
+ * not a graph or a next-node decision. The host builds it after admission.
+ */
+type StepCompilation = Pick<CompileIntent, 'runner' | 'config' | 'bindings' | 'bindingDigest'>;
+
+export interface ExecutionCompileRequest {
+  readonly nodeId: string;
+  readonly step: StepCompilation;
+  readonly node: Pick<ExecStepNode, 'outputs' | 'outcomes' | 'writeScope'>;
+  readonly baseline: Pick<
+    RunFactsProjection['baseline'],
+    'runMode' | 'parameters' | 'repositories'
+  >;
+}
 
 /**
  * Isolation facts frozen into a Debug envelope. `isolationLimits` states what the
@@ -195,14 +212,22 @@ export class Compiler {
     if (node?.kind !== 'exec') {
       throw new Error('Compile intent without exec node');
     }
-    for (const binding of intent.bindings) {
+    return this.compileExecution(
+      { nodeId: attempt.nodeId, step: intent, node, baseline: facts.baseline },
+      () => this.policy(facts, attempt.nodeId, this.blobs),
+    );
+  }
+
+  /** Shared compilation for admitted legacy and native steps. Policy is supplied by the host. */
+  compileExecution(
+    { nodeId, step, node, baseline }: ExecutionCompileRequest,
+    admittedPolicy: CompilePolicy | (() => CompilePolicy),
+  ): CompiledEnvelope {
+    for (const binding of step.bindings) {
       this.verifyArtifact(binding.ref);
     }
-    const { logicalWorkspaceSpec, permissionPolicy, frozenToolchainFacts } = this.policy(
-      facts,
-      attempt.nodeId,
-      this.blobs,
-    );
+    const { logicalWorkspaceSpec, permissionPolicy, frozenToolchainFacts } =
+      typeof admittedPolicy === 'function' ? admittedPolicy() : admittedPolicy;
     const policy: CompilePolicy = {
       ...(logicalWorkspaceSpec === undefined
         ? {}
@@ -217,45 +242,43 @@ export class Compiler {
         : { frozenToolchainFacts: structuredClone(frozenToolchainFacts) }),
     };
     const input: PluginCompileInput = {
-      runMode: facts.baseline.runMode,
-      nodeId: attempt.nodeId,
-      runner: intent.runner,
-      config: intent.config,
-      parameters: facts.baseline.parameters,
-      bindings: intent.bindings,
-      bindingDigest: intent.bindingDigest,
+      runMode: baseline.runMode,
+      nodeId,
+      runner: step.runner,
+      config: step.config,
+      parameters: baseline.parameters,
+      bindings: step.bindings,
+      bindingDigest: step.bindingDigest,
       outputsSpec: node.outputs,
       outcomes: node.outcomes,
       ...(node.writeScope === undefined ? {} : { writeScope: node.writeScope }),
-      ...(facts.baseline.repositories === undefined
-        ? {}
-        : { repositories: facts.baseline.repositories }),
-      resolvedAssets: { ...this.resolveAssets(intent.config), ...this.resolveAssets(policy) },
+      ...(baseline.repositories === undefined ? {} : { repositories: baseline.repositories }),
+      resolvedAssets: { ...this.resolveAssets(step.config), ...this.resolveAssets(policy) },
       ...(policy.logicalWorkspaceSpec === undefined
         ? {}
         : { logicalWorkspaceSpec: policy.logicalWorkspaceSpec }),
       ...(policy.permissionPolicy === undefined
         ? {}
         : { permissionPolicy: policy.permissionPolicy }),
-      ...(intent.runner.id === 'codex'
+      ...(step.runner.id === 'codex'
         ? {
             frozenToolchainFacts: {
               ...policy.frozenToolchainFacts,
-              ...(facts.baseline.runMode === 'debug' ? agentIsolationFacts() : {}),
+              ...(baseline.runMode === 'debug' ? agentIsolationFacts() : {}),
               ...probeCodex(
-                this.trustedCodexExecutables.resolve(intent.config.executable),
-                facts.baseline.runMode === 'debug',
+                this.trustedCodexExecutables.resolve(step.config.executable),
+                baseline.runMode === 'debug',
               ),
             },
           }
-        : intent.runner.id === 'agy'
+        : step.runner.id === 'agy'
           ? {
               frozenToolchainFacts: {
                 ...policy.frozenToolchainFacts,
-                ...(facts.baseline.runMode === 'debug' ? agentIsolationFacts() : {}),
+                ...(baseline.runMode === 'debug' ? agentIsolationFacts() : {}),
                 ...this.agyVersionProbe.probe(
-                  this.trustedAgyExecutables.resolve(intent.config.executable),
-                  facts.baseline.runMode === 'debug',
+                  this.trustedAgyExecutables.resolve(step.config.executable),
+                  baseline.runMode === 'debug',
                 ),
                 agyReadRoots: JSON.stringify(this.agyReadRoots),
               },
@@ -265,8 +288,8 @@ export class Compiler {
             : { frozenToolchainFacts: policy.frozenToolchainFacts }),
     };
     const manifest =
-      intent.runner.id === 'shell-evaluator'
-        ? verifyEvalManifest(this.blobs, String(intent.config.evalSpecDigest))
+      step.runner.id === 'shell-evaluator'
+        ? verifyEvalManifest(this.blobs, String(step.config.evalSpecDigest))
         : undefined;
     const compiledInput = manifest
       ? {
@@ -280,13 +303,11 @@ export class Compiler {
           },
         }
       : input;
-    const envelope = this.registry
-      .get(intent.runner)
-      .compile(freeze(structuredClone(compiledInput)));
+    const envelope = this.registry.get(step.runner).compile(freeze(structuredClone(compiledInput)));
     if (
       !validCompiledEnvelope(envelope) ||
-      computeCanonicalDigest(envelope.plugin) !== computeCanonicalDigest(intent.runner) ||
-      computeBindingDigest(envelope.inputs) !== intent.bindingDigest ||
+      computeCanonicalDigest(envelope.plugin) !== computeCanonicalDigest(step.runner) ||
+      computeBindingDigest(envelope.inputs) !== step.bindingDigest ||
       computeEnvelopeDigest(envelope) !== envelope.envelopeDigest
     ) {
       throw new Error('Invalid compiled envelope');

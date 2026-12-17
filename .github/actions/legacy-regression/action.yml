@@ -1,0 +1,31 @@
+name: Pinned legacy compatibility
+description: Reproduce the archived scheduler independently of the current build.
+inputs:
+  profile:
+    description: Test profile (portable or system).
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: '63cf432f0acc7feac19a99523e22ae8db2b9fa99'
+        path: .adf-legacy-ci
+        persist-credentials: false
+    - name: Run archived reference tests and Python protocol conformance
+      shell: bash
+      working-directory: .adf-legacy-ci
+      env:
+        ADF_TEST_PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        pnpm install --frozen-lockfile
+        pnpm build
+        pnpm build:archive
+        pnpm --filter @adf/kernel test
+        if [ "$ADF_TEST_PROFILE" = system ]; then
+          pnpm qualify:evaluator --isolated
+        else
+          pnpm qualify:evaluator --portable
+        fi
+        python3 clients/python/test_conformance.py

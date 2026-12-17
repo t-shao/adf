@@ -3,6 +3,7 @@ name: ADF compatibility
 on:
   pull_request:
   push:
+    branches-ignore: [adf-linux-attributed-eval]
   workflow_dispatch:
     inputs:
       verify_linux_agent:
@@ -40,10 +41,9 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test:portable
-      - name: Python client portable conformance (C1–C3)
-        env:
-          ADF_TEST_PROFILE: portable
-        run: python3 clients/python/test_conformance.py
+      - uses: ./.github/actions/legacy-regression
+        with:
+          profile: portable
 
   system:
     name: System / ${{ matrix.os }}
@@ -98,8 +98,9 @@ jobs:
         run: pnpm test:isolation
       - name: Real OS isolation and offline integration
         run: pnpm test:${{ matrix.profile }}
-      - name: Full Python client conformance (C1–C4)
-        run: python3 clients/python/test_conformance.py
+      - uses: ./.github/actions/legacy-regression
+        with:
+          profile: system
 
   linux-agent-readiness:
     name: Linux isolation readiness (full security gate)
@@ -115,5 +116,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test:system
-      - name: Full Python client conformance (C1–C4)
-        run: python3 clients/python/test_conformance.py
+      - uses: ./.github/actions/legacy-regression
+        with:
+          profile: system

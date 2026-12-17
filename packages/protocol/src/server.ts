@@ -22,6 +22,8 @@ export type SpillOversizedResponse = (serializedJson: string) => Promise<{
 
 export interface RpcMethodHandler {
   readonly spillOversizedResponse?: SpillOversizedResponse;
+  /** Extensions are explicit per owner transport; disabled on the legacy driver. */
+  readonly extensionMethods?: Readonly<Record<string, 'read' | 'write'>>;
   handle(
     method: string,
     params: Readonly<Record<string, unknown>>,
@@ -95,10 +97,13 @@ export class RpcServer {
         throw new RpcFault('invalid_request');
       }
       const notification = !Object.hasOwn(value, 'id');
-      if (notification && mutations.has(value.method)) {
+      const extension = this.handler.extensionMethods;
+      const mode =
+        extension && Object.hasOwn(extension, value.method) ? extension[value.method] : undefined;
+      if (notification && (mutations.has(value.method) || mode === 'write')) {
         throw new RpcFault('invalid_request');
       }
-      if (!methods.has(value.method)) {
+      if (!methods.has(value.method) && !mode) {
         throw new RpcFault('method_not_found');
       }
       if (value.params !== undefined && !isRecord(value.params)) {

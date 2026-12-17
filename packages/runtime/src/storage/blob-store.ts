@@ -113,11 +113,15 @@ export class BlobStore {
   private readonly persistedDirtyShardDirs = new Set<string>();
   private readonly roots: readonly string[];
 
-  constructor(dataDir: string, allowReadRoots: readonly string[] = []) {
-    ensureDirectory(resolve(dataDir));
+  constructor(dataDir: string, allowReadRoots: readonly string[] = [], readOnly = false) {
+    if (!readOnly) ensureDirectory(resolve(dataDir));
     this.dataDir = realpathSync(dataDir);
-    chmodSync(this.dataDir, 0o700);
     this.stagingDir = join(this.dataDir, 'staging');
+    if (readOnly) {
+      this.roots = [];
+      return;
+    }
+    chmodSync(this.dataDir, 0o700);
     for (const path of [
       this.stagingDir,
       join(this.dataDir, 'tmp'),

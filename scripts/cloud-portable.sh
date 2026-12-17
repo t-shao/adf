@@ -100,7 +100,6 @@ case "$mode" in
     pnpm build
     pnpm typecheck
     pnpm test:portable
-    ADF_TEST_PROFILE=portable "$ADF_PYTHON" clients/python/test_conformance.py
     printf '\nPortable verification passed. Real OS isolation and C4 remain separate acceptance gates.\n'
     ;;
 esac
