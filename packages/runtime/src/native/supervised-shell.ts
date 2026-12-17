@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import {
   type ArtifactRef,
+  canonicalJson,
   computeCanonicalDigest,
   type ExecStepNode,
   normalizeJsonValue,
@@ -8,6 +9,7 @@ import {
 import type { Compiler } from '../compiler.js';
 import type { ExecutionContext } from '../execution/capabilities.js';
 import { ExternalExecution, type StartIntent } from '../execution/external.js';
+import { candidateIsolationBackend } from '../execution/isolation.js';
 import type { HostPolicy } from '../policy.js';
 import { validateStepOutputs } from '../run-state.js';
 import type { BlobStore } from '../storage/blob-store.js';
@@ -27,7 +29,7 @@ interface ShellRequest {
 /**
  * Embedded proof of the native worker boundary: use the stock shell plugin
  * and its supervisor, never a second graph or a raw command execution hook.
- * Only a host-approved non-Git deterministic shell node is in this slice.
+ * Only owner-approved non-Git shell nodes and managed candidate evaluators are supported.
  */
 export class NativeSupervisedShell {
   private readonly external: ExternalExecution;
@@ -51,16 +53,22 @@ export class NativeSupervisedShell {
   }
 
   async executeStep(request: ShellRequest) {
+    const { node } = request;
+    const evaluating = node.runner.id === 'shell-evaluator';
     if (
-      request.node.runner.id !== 'shell-exec' ||
-      request.node.runner.version !== 1 ||
-      [...Object.values(request.node.inputs), ...Object.values(request.node.outputs)].some(
+      (node.runner.id !== 'shell-exec' && !evaluating) ||
+      node.runner.version !== 1 ||
+      Object.values(node.inputs).some(
         port => port.kind === 'git-ref' || port.kind === 'eval-report',
       ) ||
-      request.node.writeScope !== undefined
-    ) {
+      Object.values(node.outputs).some(
+        port => port.kind === 'git-ref' || (!evaluating && port.kind === 'eval-report'),
+      ) ||
+      node.writeScope !== undefined
+    )
       throw new Error('Unsupported native shell worker node');
-    }
+    if (evaluating && candidateIsolationBackend() === 'none')
+      throw new Error('Native evaluator requires managed OS candidate isolation');
     if (!request.runId || !request.key || !/^[a-f0-9]{64}$/.test(request.manifestDigest)) {
       throw new Error('Native shell requires a bound owner request');
     }
@@ -94,11 +102,13 @@ export class NativeSupervisedShell {
     };
     const attemptId = `attempt-${identity}`;
     const intent: StartIntent = { id: identity, kind: 'start', attemptId, envelope };
+    const attributions = this.candidateAttributions(request);
     const claim = this.store.claimProcess(binding, {
       runId: request.runId,
       attemptId,
       intentId: intent.id,
       envelopeDigest: envelope.envelopeDigest,
+      runner: envelope.plugin,
     });
     if (claim.state === 'completed') {
       const saved = claim.result as {
@@ -120,6 +130,7 @@ export class NativeSupervisedShell {
     const facts: ExecutionContext = {
       runId: request.runId,
       baseline,
+      inheritedAttemptAttributions: attributions,
       attempts: {
         [attemptId]: {
           createdSeq: row.execution_seq,
@@ -157,6 +168,46 @@ export class NativeSupervisedShell {
       envelopeDigest: envelope.envelopeDigest,
       outcome: normalized.outcome,
       outputs: normalized.outputs,
+    };
+  }
+
+  private candidateAttributions(
+    request: ShellRequest,
+  ): NonNullable<ExecutionContext['inheritedAttemptAttributions']> {
+    if (request.node.runner.id !== 'shell-evaluator') return {};
+    const port = request.node.config.candidatePort;
+    const candidate =
+      typeof port === 'string' && Object.hasOwn(request.inputs, port)
+        ? request.inputs[port]
+        : undefined;
+    const attempt = candidate?.producerAttemptId;
+    const row = attempt ? this.store.execution(request.runId, attempt) : undefined;
+    if (
+      !candidate ||
+      !attempt ||
+      row?.phase !== 'succeeded' ||
+      row.runner_id !== 'shell-exec' ||
+      row.runner_version !== 1 ||
+      !row.staged_result_json
+    ) {
+      throw new Error('Native candidate has no committed generator in this run');
+    }
+    const result = JSON.parse(row.staged_result_json) as {
+      status: string;
+      outputs?: Record<string, ArtifactRef>;
+    };
+    if (
+      result.status !== 'succeeded' ||
+      !result.outputs ||
+      !Object.values(result.outputs).some(ref => canonicalJson(ref) === canonicalJson(candidate))
+    ) {
+      throw new Error('Native candidate is not a committed generator output');
+    }
+    return {
+      [attempt]: {
+        runner: { id: row.runner_id, version: row.runner_version },
+        envelopeDigest: row.envelope_digest,
+      },
     };
   }
 }

@@ -19,6 +19,8 @@ type DecisionRow = { binding: string; outcome: string };
 export type NativeProcessRow = ExecutionRow & {
   readonly execution_seq: number;
   readonly envelope_digest: string;
+  readonly runner_id: string;
+  readonly runner_version: number;
   readonly external_unknown: number;
 };
 
@@ -51,12 +53,27 @@ export class NativeReceipts implements ExternalExecutionStore {
         execution_seq INTEGER PRIMARY KEY,
         run_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
         start_intent_id TEXT NOT NULL, envelope_digest TEXT NOT NULL,
+        runner_id TEXT NOT NULL DEFAULT 'shell-exec', runner_version INTEGER NOT NULL DEFAULT 1,
         execution_kind TEXT NOT NULL CHECK(execution_kind = 'process_group'),
         phase TEXT NOT NULL, stop_fence INTEGER NOT NULL DEFAULT 0,
         launch_token TEXT NOT NULL UNIQUE, workspace_path TEXT, supervisor_marker TEXT,
         pgid INTEGER, supervisor_pid INTEGER, staged_result_json TEXT,
         external_unknown INTEGER NOT NULL DEFAULT 0,
         UNIQUE(run_id,attempt_id));`);
+    this.#atomic(() => {
+      const columns = this.#db.prepare('PRAGMA table_info(native_process_receipts)').all();
+      // Earlier native receipts supported only shell-exec@1.
+      if (!columns.some(column => column.name === 'runner_id')) {
+        this.#db.exec(
+          "ALTER TABLE native_process_receipts ADD COLUMN runner_id TEXT NOT NULL DEFAULT 'shell-exec'",
+        );
+      }
+      if (!columns.some(column => column.name === 'runner_version')) {
+        this.#db.exec(
+          'ALTER TABLE native_process_receipts ADD COLUMN runner_version INTEGER NOT NULL DEFAULT 1',
+        );
+      }
+    });
   }
 
   close(): void {
@@ -106,7 +123,13 @@ export class NativeReceipts implements ExternalExecutionStore {
    */
   claimProcess(
     binding: NativeReceiptBinding,
-    process: { runId: string; attemptId: string; intentId: string; envelopeDigest: string },
+    process: {
+      runId: string;
+      attemptId: string;
+      intentId: string;
+      envelopeDigest: string;
+      runner: { id: string; version: number };
+    },
   ): NativeTaskReceipt {
     return this.#atomic(() => {
       const existing = this.#task(binding);
@@ -115,7 +138,9 @@ export class NativeReceipts implements ExternalExecutionStore {
         if (
           !row ||
           row.envelope_digest !== process.envelopeDigest ||
-          row.start_intent_id !== process.intentId
+          row.start_intent_id !== process.intentId ||
+          row.runner_id !== process.runner.id ||
+          row.runner_version !== process.runner.version
         ) {
           throw new Error('Native process binding conflict');
         }
@@ -128,13 +153,15 @@ export class NativeReceipts implements ExternalExecutionStore {
         .run(binding.key, digest(binding));
       this.#db
         .prepare(`INSERT INTO native_process_receipts
-        (run_id,attempt_id,start_intent_id,envelope_digest,execution_kind,phase,launch_token)
-        VALUES (?,?,?,?,'process_group','preparing',?)`)
+        (run_id,attempt_id,start_intent_id,envelope_digest,runner_id,runner_version,execution_kind,phase,launch_token)
+        VALUES (?,?,?,?,?,?,'process_group','preparing',?)`)
         .run(
           process.runId,
           process.attemptId,
           process.intentId,
           process.envelopeDigest,
+          process.runner.id,
+          process.runner.version,
           randomUUID(),
         );
       return { state: 'new', id: binding.key };

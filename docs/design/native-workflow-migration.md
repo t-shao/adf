@@ -37,6 +37,12 @@ the owner after the first fix process completed but before its result receipt.
 A fresh owner collects that same process result, preserves its launch token,
 passes the rejected candidate to the next iteration, and verifies the fix.
 This is not an exposed production CLI or proof of agent/evaluator OS isolation.
+The compiler-opt qualification additionally routes a real fixed-score C++
+candidate through the existing shell-evaluator and managed candidate runner.
+Only the qualified Linux job can establish isolation; a host without it must
+return an infrastructure failure and commit no evaluator result. Same-run
+producer receipts must hold the exact candidate artifact and frozen envelope.
+This does not enable Codex, Git or a general native RPC entry.
 
 ## Admission and recovery before cutover
 

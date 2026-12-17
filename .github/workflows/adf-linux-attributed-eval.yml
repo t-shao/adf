@@ -51,6 +51,7 @@ jobs:
           node benchmarks/workflow-ticket-import/langgraph/test-parallel.mjs
           node benchmarks/workflow-ticket-import/langgraph/test-template-durability.mjs
           node benchmarks/workflow-ticket-import/langgraph/test-stock-bug-triage.mjs
+          node benchmarks/workflow-ticket-import/langgraph/test-stock-compiler-opt.mjs --isolated
       - name: Check native template semantics and stock execution admission
         env:
           ADF_TEST_PROFILE: portable
