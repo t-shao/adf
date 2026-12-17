@@ -17,6 +17,7 @@ import type { BlobStore } from '../storage/blob-store.js';
 import { FileLock } from '../storage/owner-lock.js';
 import { compileNativeStep } from './compile-step.js';
 import type { NativeReceipts } from './receipts.js';
+import { traceNative } from './tracing.js';
 
 interface ShellRequest {
   readonly runId: string;
@@ -82,13 +83,15 @@ export class NativeSupervisedShell {
     if (!request.runId || !request.key || !/^[a-f0-9]{64}$/.test(request.manifestDigest)) {
       throw new Error('Native shell requires a bound owner request');
     }
-    const lock = FileLock.tryAcquire(join(this.blobs.dataDir, 'native-worker.lock'));
-    if (!lock) throw new Error('Native shell worker is already active');
-    try {
-      return await this.executeLocked(request);
-    } finally {
-      lock.release();
-    }
+    return traceNative('executor', node.runner.id, async span => {
+      const lock = FileLock.tryAcquire(join(this.blobs.dataDir, 'native-worker.lock'));
+      if (!lock) throw new Error('Native shell worker is already active');
+      try {
+        return await this.executeLocked(request, state => span.setAttribute('adf.receipt', state));
+      } finally {
+        lock.release();
+      }
+    });
   }
 
   previewEnvelopeDigest(request: ShellRequest): string {
@@ -108,7 +111,7 @@ export class NativeSupervisedShell {
     };
   }
 
-  private async executeLocked(request: ShellRequest) {
+  private async executeLocked(request: ShellRequest, observeReceipt: (state: string) => void) {
     const { baseline, envelope, bindings } = this.compile(request);
     if (
       request.expectedEnvelopeDigest !== undefined &&
@@ -136,6 +139,7 @@ export class NativeSupervisedShell {
       envelopeDigest: envelope.envelopeDigest,
       runner: envelope.plugin,
     });
+    observeReceipt(claim.state);
     if (claim.state === 'completed') {
       const saved = claim.result as {
         status: 'succeeded';
