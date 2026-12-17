@@ -8,8 +8,9 @@ import {
 } from '@adf/kernel';
 import type { Compiler } from '../compiler.js';
 import type { ExecutionContext } from '../execution/capabilities.js';
+import { requireCodexDebugCredentials } from '../execution/codex-toolchain.js';
 import { ExternalExecution, type StartIntent } from '../execution/external.js';
-import { candidateIsolationBackend } from '../execution/isolation.js';
+import { candidateIsolationBackend, requireAgentIsolation } from '../execution/isolation.js';
 import type { HostPolicy } from '../policy.js';
 import { validateStepOutputs } from '../run-state.js';
 import type { BlobStore } from '../storage/blob-store.js';
@@ -29,7 +30,7 @@ interface ShellRequest {
 /**
  * Embedded proof of the native worker boundary: use the stock shell plugin
  * and its supervisor, never a second graph or a raw command execution hook.
- * Only owner-approved non-Git shell nodes and managed candidate evaluators are supported.
+ * Owner-approved built-ins only. Agent admission is disabled for public entry points.
  */
 export class NativeSupervisedShell {
   private readonly external: ExternalExecution;
@@ -39,6 +40,7 @@ export class NativeSupervisedShell {
     private readonly policy: HostPolicy,
     private readonly blobs: BlobStore,
     private readonly store: NativeReceipts,
+    private readonly embeddedCodex = false,
   ) {
     const refuseGit = () => {
       throw new Error('Native shell slice has no Git write capability');
@@ -49,14 +51,16 @@ export class NativeSupervisedShell {
       blobs,
       { checkout: refuseGit, snapshot: refuseGit },
       1000,
+      embeddedCodex ? policy.debugCredentials : {},
     );
   }
 
   async executeStep(request: ShellRequest) {
     const { node } = request;
     const evaluating = node.runner.id === 'shell-evaluator';
+    const codex = this.embeddedCodex && node.runner.id === 'codex';
     if (
-      (node.runner.id !== 'shell-exec' && !evaluating) ||
+      (node.runner.id !== 'shell-exec' && !evaluating && !codex) ||
       node.runner.version !== 1 ||
       Object.values(node.inputs).some(
         port => port.kind === 'git-ref' || port.kind === 'eval-report',
@@ -69,6 +73,11 @@ export class NativeSupervisedShell {
       throw new Error('Unsupported native shell worker node');
     if (evaluating && candidateIsolationBackend() === 'none')
       throw new Error('Native evaluator requires managed OS candidate isolation');
+    if (codex) {
+      if (requireAgentIsolation() === 'none')
+        throw new Error('Native Codex requires managed OS Agent isolation');
+      requireCodexDebugCredentials(this.policy.debugCredentials.codex ?? {});
+    }
     if (!request.runId || !request.key || !/^[a-f0-9]{64}$/.test(request.manifestDigest)) {
       throw new Error('Native shell requires a bound owner request');
     }
@@ -186,7 +195,7 @@ export class NativeSupervisedShell {
       !candidate ||
       !attempt ||
       row?.phase !== 'succeeded' ||
-      row.runner_id !== 'shell-exec' ||
+      (row.runner_id !== 'shell-exec' && !(this.embeddedCodex && row.runner_id === 'codex')) ||
       row.runner_version !== 1 ||
       !row.staged_result_json
     ) {

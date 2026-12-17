@@ -105,3 +105,14 @@ a lost reply. This entry is not registered on the legacy Driver or Web service.
 A task whose response was not durably recorded may require reconciliation;
 the request is not repeated automatically. See the clients README for the
 capability check and supported named methods.
+
+### Embedded Codex adapter qualification
+
+The embedded worker can opt in to the stock `codex@1` adapter with the
+existing host policy, explicitly allowed executable, debug credential
+configuration and a real Agent OS sandbox. The Linux test uses a local
+offline fixture and synthetic credential contents; it verifies output,
+host path isolation, cleanup and receipt reuse. It does not contact a
+model or prove a live account. Opt-in is not wired to the public native CLI,
+stdio registry or Web. The managed evaluator still requires a same-run
+committed generator output with exact provenance.
