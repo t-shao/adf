@@ -1,0 +1,34 @@
+name: Preserve the retired ADF driver
+on:
+  push:
+    branches: [adf-linux-attributed-eval]
+    paths: [.github/workflows/adf-archive-tag-once.yml]
+permissions: {}
+jobs:
+  archive-tag:
+    if: github.repository == 't-shao/adf'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARCHIVE_SHA: 63cf432f0acc7feac19a99523e22ae8db2b9fa99
+    steps:
+      - name: Create and verify the fixed lightweight archive tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint='https://api.github.com/repos/t-shao/adf/git'
+          tag='legacy-driver-archive'
+          request() {
+            curl --silent --show-error --fail-with-body --max-time 20 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" "$@"
+          }
+          if ! result=$(request "$endpoint/ref/tags/$tag"); then
+            payload=$(jq -nc --arg ref "refs/tags/$tag" --arg sha "$ARCHIVE_SHA" '{ref:$ref, sha:$sha}')
+            result=$(request -X POST -H 'Content-Type: application/json' --data "$payload" "$endpoint/refs")
+          fi
+          jq -e --arg sha "$ARCHIVE_SHA" --arg ref "refs/tags/$tag" \
+            '.ref == $ref and .object.type == "commit" and .object.sha == $sha' <<<"$result"
