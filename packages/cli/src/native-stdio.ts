@@ -20,10 +20,18 @@ import {
 } from '@adf/protocol';
 import { BlobStore } from '@adf/runtime';
 import { FileLock, NativeReceipts } from '@adf/runtime/native-owner';
-import { executeNativeOwner, nativeOutputs } from './native-workflow.js';
+import {
+  executeNativeOwner,
+  nativeExecutableFingerprint,
+  nativeOutputs,
+} from './native-workflow.js';
 
 type Params = Readonly<Record<string, unknown>>;
-type Profile = { readonly config: string; readonly policyPath: string };
+type Profile = {
+  readonly config: string;
+  readonly policyPath: string;
+  readonly codexExecutable?: string;
+};
 const extensions = {
   'native.submit': 'write',
   'native.decide': 'write',
@@ -54,12 +62,17 @@ function ownerProfiles(file: string): ReadonlyMap<string, Profile> {
     Object.entries(body).map(([name, value]) => {
       if (!/^[a-zA-Z0-9_-]{1,60}$/.test(name)) throw new Error('Invalid owner profile name');
       const profile = asObject(value);
-      only(profile, ['config', 'policy']);
+      only(profile, ['config', 'policy', 'codexExecutable']);
       return [
         name,
         {
           config: resolve(root, text(profile, 'config')),
           policyPath: resolve(root, text(profile, 'policy')),
+          ...(profile.codexExecutable === undefined
+            ? {}
+            : {
+                codexExecutable: resolve(root, text(profile, 'codexExecutable')),
+              }),
         },
       ];
     }),
@@ -92,7 +105,8 @@ class NativeStdioOwner implements RpcMethodHandler {
     if (!existsSync(ref)) throw new RpcFault('run_not_found');
     const registered = readFileSync(ref, 'utf8');
     const profile = this.registered(registered);
-    return { dataDir, policyPath: profile.policyPath };
+    const { policyPath, codexExecutable } = profile;
+    return { dataDir, policyPath, ...(codexExecutable ? { codexExecutable } : {}) };
   }
   async handle(method: string, params: Params, context: RpcContext) {
     if (method === 'initialize') {
@@ -126,6 +140,9 @@ class NativeStdioOwner implements RpcMethodHandler {
         manifestDigest: digest([
           readFileSync(profile.config, 'utf8'),
           readFileSync(profile.policyPath, 'utf8'),
+          ...(profile.codexExecutable
+            ? [profile.codexExecutable, nativeExecutableFingerprint(profile.codexExecutable)]
+            : []),
         ]),
       };
       const claim = this.claim(binding);
@@ -179,9 +196,13 @@ class NativeStdioOwner implements RpcMethodHandler {
     const sha = text(params, 'digest');
     if (!/^[0-9a-f]{64}$/.test(sha)) throw new RpcFault('invalid_params');
     const status = await executeNativeOwner({ action: 'status', ...owner });
-    if (!nativeOutputs(status).some(output => output.ref.digest === sha))
+    const diagnosis = 'approval' in status ? status.approval?.diagnosis : undefined;
+    if (
+      diagnosis?.digest !== sha &&
+      !nativeOutputs(status).some(output => output.ref.digest === sha)
+    )
       throw new RpcFault('blob_not_found', 'Artifact is not a published output of this native run');
-    const blob = new BlobStore(owner.dataDir).read(sha, 64 * 1024);
+    const blob = new BlobStore(owner.dataDir, [], true).read(sha, 64 * 1024);
     const result = {
       digest: sha,
       byteLength: blob.byteLength,

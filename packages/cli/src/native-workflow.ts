@@ -132,21 +132,26 @@ function localWorker(
     async executeStep(request) {
       if (!runner) throw new Error('Native status cannot execute steps');
       if (request.node.runner.id === 'codex') {
-        const prompt = request.node.config.promptRef;
+        const { promptRef, memories, executable, model, sandbox } = request.node.config;
+        const asset = (ref: unknown) => {
+          if (
+            !ref ||
+            typeof ref !== 'object' ||
+            !('digest' in ref) ||
+            typeof ref.digest !== 'string'
+          )
+            throw new Error('Missing Codex approval asset');
+          return blobs.read(ref.digest, 64 * 1024).toString('utf8');
+        };
         const requestReview = {
           kind: 'codex_execution',
           step: request.role,
-          executable: request.node.config.executable,
-          model: request.node.config.model ?? 'Codex default',
-          permissions: request.node.config.sandbox,
+          executable,
+          model: model ?? 'Codex default',
+          permissions: sandbox,
           inputs: Object.keys(request.inputs),
-          prompt:
-            prompt &&
-            typeof prompt === 'object' &&
-            'digest' in prompt &&
-            typeof prompt.digest === 'string'
-              ? blobs.read(prompt.digest, 64 * 1024).toString('utf8')
-              : '',
+          prompt: asset(promptRef),
+          memories: Array.isArray(memories) ? memories.map(asset) : [],
           binding: digest([manifestDigest, request]),
         };
         const response: unknown = interrupt(requestReview);
@@ -426,7 +431,7 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
   const codex = executable
     ? {
         path: executable,
-        digest: createHash('sha256').update(readFileSync(executable)).digest('hex'),
+        digest: nativeExecutableFingerprint(executable),
       }
     : undefined;
   const policyDigest = digest(readFileSync(policyPath, 'utf8'));
@@ -553,6 +558,10 @@ export async function executeNativeOwner(request: NativeOwnerRequest) {
   } finally {
     lock?.release();
   }
+}
+
+export function nativeExecutableFingerprint(path: string) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
 export type NativeOwnerStatus = Awaited<ReturnType<typeof executeNativeOwner>>;

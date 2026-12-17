@@ -114,9 +114,34 @@ function renderReview(pending) {
   review.hidden = !pending;
   actions.replaceChildren();
   if (!pending) return;
-  status.textContent = 'Diagnosis ready for review.';
-  actions.append(downloadButton(pending.diagnosis, 'Download diagnosis', 'diagnosis.txt'));
-  for (const [decision, label] of [['approve', 'Approve and continue'], ['reject', 'Reject diagnosis']]) {
+  const heading = document.querySelector('#review-heading');
+  const summary = document.querySelector('#review-summary');
+  const preview = document.querySelector('#review-preview');
+  preview.replaceChildren();
+  if (pending.codex) {
+    const { step, model, permissions, inputs, prompt, memories } = pending.codex;
+    heading.textContent = 'Review Codex task';
+    status.textContent = 'Codex is waiting for your approval.';
+    summary.textContent = `${stageLabels[step] ?? step} · ${model} · ${permissions}`;
+    const inputList = document.createElement('p');
+    inputList.textContent = inputs.length ? `Inputs: ${inputs.join(', ')}` : 'No task inputs.';
+    preview.append(inputList);
+    for (const [label, content] of [['Prompt', prompt], ...memories.map((memory, index) => [`Memory ${index + 1}`, memory])]) {
+      const title = document.createElement('h3');
+      title.textContent = label;
+      const body = document.createElement('pre');
+      body.textContent = content;
+      preview.append(title, body);
+    }
+  } else {
+    heading.textContent = 'Review diagnosis';
+    summary.textContent = 'Read the diagnosis before deciding whether to continue to the fix.';
+    status.textContent = 'Diagnosis ready for review.';
+    actions.append(downloadButton(pending.diagnosis, 'Download diagnosis', 'diagnosis.txt'));
+  }
+  const buttons = pending.codex ? [['approve', 'Approve and run Codex'], ['reject', 'Do not run']]
+    : [['approve', 'Approve and continue'], ['reject', 'Reject diagnosis']];
+  for (const [decision, label] of buttons) {
     const button = document.createElement('button');
     button.textContent = label;
     if (decision === 'reject') button.className = 'secondary';

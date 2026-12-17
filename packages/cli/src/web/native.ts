@@ -29,9 +29,34 @@ export function nativeSnapshot(status: NativeOwnerStatus) {
 type ReviewDecision = 'approve' | 'reject';
 
 function availableApproval(status: NativeOwnerStatus) {
-  return 'approval' in status && status.approval?.id && status.approval.diagnosis
-    ? { ...status.approval, diagnosis: status.approval.diagnosis }
-    : undefined;
+  if (!('approval' in status) || !status.approval?.id) return undefined;
+  const { id, diagnosis, value } = status.approval;
+  if (diagnosis) return { approval: id, diagnosis: diagnosis.digest };
+  if (!value || typeof value !== 'object' || !('kind' in value) || value.kind !== 'codex_execution')
+    return undefined;
+  const preview = value as Record<string, unknown>;
+  if (
+    typeof preview.step !== 'string' ||
+    typeof preview.model !== 'string' ||
+    typeof preview.permissions !== 'string' ||
+    typeof preview.prompt !== 'string' ||
+    !Array.isArray(preview.inputs) ||
+    !preview.inputs.every(item => typeof item === 'string') ||
+    !Array.isArray(preview.memories) ||
+    !preview.memories.every(item => typeof item === 'string')
+  )
+    return undefined;
+  return {
+    approval: id,
+    codex: {
+      step: preview.step,
+      model: preview.model,
+      permissions: preview.permissions,
+      prompt: preview.prompt,
+      inputs: preview.inputs as string[],
+      memories: preview.memories as string[],
+    },
+  };
 }
 
 async function readDecision(request: IncomingMessage) {
@@ -87,6 +112,9 @@ export async function nativeWebRequest(
     }
     if (!input) return send(response, 400, 'Invalid decision');
     try {
+      const pending = availableApproval(await options.status());
+      if (pending?.approval !== input.approval)
+        return send(response, 409, 'The pending approval changed. Refresh status.');
       const status = await options.decide(input.approval, input.decision);
       return send(response, 200, JSON.stringify(nativeSnapshot(status)), 'application/json');
     } catch {
@@ -107,16 +135,11 @@ export async function nativeWebRequest(
     if (!sha) {
       const snapshot = {
         ...nativeSnapshot(status),
-        ...(approval
-          ? { review: { approval: approval.id, diagnosis: approval.diagnosis.digest } }
-          : {}),
+        ...(approval ? { review: approval } : {}),
       };
       return send(response, 200, JSON.stringify(snapshot), 'application/json');
     }
-    if (
-      approval?.diagnosis.digest !== sha &&
-      !nativeOutputs(status).some(({ ref }) => ref.digest === sha)
-    )
+    if (approval?.diagnosis !== sha && !nativeOutputs(status).some(({ ref }) => ref.digest === sha))
       return send(response, 404, 'Not found');
     const output = options.artifact(sha);
     if (output.byteLength > maxDownloadBytes)
@@ -137,12 +160,13 @@ export async function executeNativeWeb(args: readonly string[]) {
       port: { type: 'string' },
       open: { type: 'boolean' },
       'allow-decisions': { type: 'boolean' },
+      'codex-executable': { type: 'string' },
       help: { type: 'boolean' },
     },
   });
   if (values.help) {
     process.stdout.write(
-      'adf native web --data-dir DIR --policy FILE [--port N] [--open] [--allow-decisions]\n',
+      'adf native web --data-dir DIR --policy FILE [--port N] [--open] [--allow-decisions] [--codex-executable ABSOLUTE_PATH]\n',
     );
     return 0;
   }
@@ -151,8 +175,13 @@ export async function executeNativeWeb(args: readonly string[]) {
   const directory = realpathSync(values['data-dir']);
   const marker = lstatSync(join(directory, 'native-owner.json'));
   if (!marker.isFile()) throw new Error('Not a native workflow directory');
-  const policyPath = values.policy;
-  const readStatus = () => executeNativeOwner({ action: 'status', policyPath, dataDir: directory });
+  const codexExecutable = values['codex-executable'];
+  const owner = {
+    policyPath: values.policy,
+    dataDir: directory,
+    ...(codexExecutable ? { codexExecutable } : {}),
+  };
+  const readStatus = () => executeNativeOwner({ action: 'status', ...owner });
   await readStatus();
   const port = Number(values.port ?? 0);
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535)
@@ -169,8 +198,7 @@ export async function executeNativeWeb(args: readonly string[]) {
             decide: (approval: string, decision: ReviewDecision) =>
               executeNativeOwner({
                 action: 'decide',
-                policyPath,
-                dataDir: directory,
+                ...owner,
                 approval,
                 decision,
               }),

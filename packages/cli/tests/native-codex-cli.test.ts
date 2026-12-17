@@ -1,7 +1,9 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDigest } from '@adf/kernel';
@@ -12,7 +14,62 @@ import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 
 const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 
-it('[os-agent] binds each native Codex dispatch to a distinct owner approval', () => {
+async function approveInInspector(state: string, executable: string, policy: string, gate: string) {
+  const viewer = spawn(
+    process.execPath,
+    [
+      cli,
+      'native',
+      'web',
+      '--data-dir',
+      state,
+      '--policy',
+      policy,
+      '--codex-executable',
+      executable,
+      '--allow-decisions',
+    ],
+    { stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  const exited = once(viewer, 'exit');
+  const lines = createInterface({ input: viewer.stderr });
+  try {
+    const first = await lines[Symbol.asyncIterator]().next();
+    if (first.done || !first.value.startsWith('http://127.0.0.1:'))
+      throw new Error('Inspector did not start');
+    const address = new URL(first.value);
+    const token = new URLSearchParams(address.hash.slice(1)).get('token')!;
+    const headers = { 'x-adf-session-token': token, 'content-type': 'application/json' };
+    const read = await fetch(`${address.origin}/api/native/status`, { headers });
+    const snapshot = await read.json();
+    expect(snapshot.review).toEqual({
+      approval: gate,
+      codex: {
+        step: 'diagnose',
+        model: 'Codex default',
+        permissions: 'workspace-write',
+        inputs: ['reproduction'],
+        prompt: 'Read reproduction and write diagnosis.',
+        memories: ['Use only the fixture input.'],
+      },
+    });
+    const submit = (origin: string) =>
+      fetch(`${address.origin}/api/native/decide`, {
+        method: 'POST',
+        headers: { ...headers, origin },
+        body: JSON.stringify({ approval: gate, decision: 'approve' }),
+      });
+    expect((await submit('http://elsewhere.invalid')).status).toBe(403);
+    expect((await submit(address.origin)).status).toBe(200);
+    expect((await submit(address.origin)).status).toBe(409);
+  } finally {
+    lines.close();
+    viewer.kill('SIGTERM');
+    await exited;
+  }
+}
+
+it('[os-agent] binds each native Codex dispatch across CLI, Inspector and stdio', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'adf-native-codex-cli-'));
   try {
     const executable = join(dir, 'codex-fixture');
@@ -39,7 +96,12 @@ if test -f diagnosis; then printf fixed > candidate; else printf diagnosis > dia
         'from pathlib import Path; import sys; Path(sys.argv[1]).write_text("bad")',
         ['{{output.reproduction}}'],
       ),
-      diagnose: { runner: 'codex', executable, prompt: 'Read reproduction and write diagnosis.' },
+      diagnose: {
+        runner: 'codex',
+        executable,
+        prompt: 'Read reproduction and write diagnosis.',
+        memories: ['Use only the fixture input.'],
+      },
       fix: { runner: 'codex', executable, prompt: 'Read diagnosis and write candidate.' },
       verify: shell(
         'from pathlib import Path; import sys; sys.exit(Path(sys.argv[1]).read_text()!="fixed")',
@@ -94,7 +156,8 @@ if test -f diagnosis; then printf fixed > candidate; else printf diagnosis > dia
     writeFileSync(executable, `${script}# modified\n`, { mode: 0o700 });
     expect(run(state, 'resume', '--codex-executable', executable).status).not.toBe(0);
     writeFileSync(executable, script, { mode: 0o700 });
-    const review = decide(state, diagnosis.approval.id, 'approve');
+    await approveInInspector(state, executable, policy, diagnosis.approval.id);
+    const review = checked(state, 'status');
     expect(countCodex(state)).toBe(1);
     expect(review.approval.value.diagnosis).toBeTruthy();
     const fix = decide(state, review.approval.id, 'approve');
@@ -120,6 +183,23 @@ if test -f diagnosis; then printf fixed > candidate; else printf diagnosis > dia
     const rejected = checked(rejectState, 'run', '--config', config);
     expect(decide(rejectState, rejected.approval.id, 'reject').status).toBe('rejected');
     expect(countCodex(rejectState)).toBe(0);
+    const registry = join(dir, 'profiles.json');
+    const service = join(dir, 'service');
+    writeFileSync(
+      registry,
+      JSON.stringify({ triage: { config, policy, codexExecutable: executable } }),
+    );
+    const client = fileURLToPath(
+      new URL('../../../clients/conformance/native_codex.py', import.meta.url),
+    );
+    const rpc = spawnSync(python, [client, process.execPath, cli, registry, service], {
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    expect(rpc.status, rpc.stderr).toBe(0);
+    const receipt = JSON.parse(rpc.stdout);
+    expect(receipt.approved).toBe(true);
+    expect(countCodex(join(service, 'runs', receipt.runId))).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

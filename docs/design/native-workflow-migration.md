@@ -125,8 +125,12 @@ model, permissions, prompt and input ports. Review it, then use
 `adf native decide --approval ID --outcome approve|reject`. Approving a
 diagnosis does not approve a later fix. A rejected execution ends the run
 without dispatch, and a stale decision cannot advance a different step.
-The trusted stock supervisor and OS isolation remain mandatory. This opt-in
-is CLI only; native Web and stdio do not accept Codex-enabled owner policy.
+The trusted stock supervisor and OS isolation remain mandatory. The local Inspector accepts the same
+`--codex-executable` flag; add `--allow-decisions` for browser approval.
+The browser sees the step, model, permissions, input names, prompt and
+memories, not policy or credential paths. For native stdio, an owner profile
+can set `codexExecutable`. Client requests cannot supply an executable.
+All three surfaces use the same run-bound approval and supervisor.
 The managed evaluator still requires a same-run committed generator output
 with exact provenance.
 
@@ -157,7 +161,7 @@ or be explicitly archived. Verify these surfaces before changing defaults:
 | --- | --- | --- |
 | CLI and template entry | `adf native` for owner-admitted, credential-free `bug-triage` and `compiler-opt`; separate ticket-import pilot | Inventory in-use profiles and callers. Validate their inputs, outputs, approval behavior and recovery on the native path, or explicitly retire unused commands and profiles. |
 | RPC and Inspector | Owner-local native stdio; loopback Inspector with opt-in pending diagnosis review | Account for clients that use the legacy RPC, multi-run inspection, event cursors, preview/compare, manual submit/retry, cancel, and recheck-recovery. Do not claim parity from a similarly named operation. |
-| Agent and repository effects | Offline stock Codex adapter passed Linux isolation; native owner CLI has explicit Codex opt-in; other surfaces remain credential-free | For each in-use credentialed adapter, exercise real activation approval, credential cleanup and effect recovery in an approved environment. Leave unsupported adapters on their original entry until migrated or explicitly retired. |
+| Agent and repository effects | Offline stock Codex adapter passed Linux isolation; native owner CLI, local Inspector and stdio profile support explicit Codex opt-in | For each in-use credentialed adapter, exercise real activation approval, credential cleanup and effect recovery in an approved environment. Leave unsupported adapters on their original entry until migrated or explicitly retired. |
 | Recovery | Local stock supervisor recovery and committed receipt replay validated | For each in-use external executor, prove that a dropped receipt does not dispatch again and that an unresolved outcome stays blocked. Verify cancel behavior if the executor is expected to support it. |
 | Experiments | Scored native template and constrained fork pilots | Check which callers use generic preview, fork, compare or RSI publication; migrate their evidence contracts before removing those entry points. |
 
