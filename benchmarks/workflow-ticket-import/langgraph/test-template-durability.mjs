@@ -8,9 +8,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from '@langchain/langgraph';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
-import { createBugTriageGraph } from '../../../packages/runtime/dist/native/bug-triage.js';
-import { createCompilerOptGraph } from '../../../packages/runtime/dist/native/compiler-opt.js';
-import { NativeReceipts } from '../../../packages/runtime/dist/native/receipts.js';
+import { createBugTriageGraph } from '../../../packages/runtime/dist/workflow/bug-triage.js';
+import { createCompilerOptGraph } from '../../../packages/runtime/dist/workflow/compiler-opt.js';
+import { ReceiptStore } from '../../../packages/runtime/dist/storage/receipt-store.js';
 
 const [mode, root] = process.argv.slice(2);
 const reviewThread = 'bug-triage-fixture';
@@ -46,7 +46,7 @@ if (!mode) {
   }
 } else {
   const sqlite = join(root, 'receipts.sqlite');
-  const ledger = new NativeReceipts(sqlite);
+  const ledger = new ReceiptStore(sqlite);
   const saver = SqliteSaver.fromConnString(join(root, 'graph.sqlite'));
   const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   const binding = (key, input, workflow) => ({
@@ -58,7 +58,7 @@ if (!mode) {
     const connection = new DatabaseSync(sqlite, { readOnly: true });
     try {
       return connection
-        .prepare('SELECT id, state, result FROM native_task_receipts ORDER BY id')
+        .prepare('SELECT id, state, result FROM task_receipts ORDER BY id')
         .all()
         .filter((row) => JSON.parse(row.id)[0] === workflow);
     } finally {
@@ -167,6 +167,7 @@ if (!mode) {
             candidate: input.candidate.ref,
             candidateAttemptId: input.candidate.attemptId,
             generatorEnvelopeDigest: input.candidate.envelopeDigest,
+            evaluator: { id: 'fixture', version: 1, envelopeDigest: 'f'.repeat(64) },
             evalSpecDigest: input.spec.evalSpecDigest,
             hardPassed: true,
             metrics: { score: 10 },

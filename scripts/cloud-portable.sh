@@ -100,6 +100,6 @@ case "$mode" in
     pnpm build
     pnpm typecheck
     pnpm test:portable
-    printf '\nPortable verification passed. Real OS isolation and C4 remain separate acceptance gates.\n'
+    printf '\nPortable verification passed. Real OS isolation and archived compatibility require separate verification.\n'
     ;;
 esac

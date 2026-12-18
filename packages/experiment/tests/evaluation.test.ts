@@ -17,13 +17,20 @@ const evalSpec: EvalGateSpec = {
 };
 
 describe('Evaluation and workflow experiment', () => {
-  test('T-03: EvalGate all seven reason codes and priority', () => {
+  test('T-03: EvalGate reason codes and priority', () => {
     const candidate = artifact('C');
     const secondRef = report('b', candidate, null, null, 1);
     const proposed = report('p', candidate, null, null, 2);
     const verdict = (baseline: ArtifactRef, proposed: ArtifactRef) =>
       evaluateEvalGate(evalSpec, baseline, proposed).reasonCode;
     expect(verdict(candidate, proposed)).toBe('invalid_report');
+    const evaluator = proposed.evalReport!.evaluator;
+    for (const changed of [{ id: 'other' }, { version: evaluator.version + 1 }]) {
+      const different = report('p', candidate, null, null, 2, true, {
+        evaluator: { ...evaluator, ...changed },
+      });
+      expect(verdict(secondRef, different)).toBe('eval_spec_mismatch');
+    }
     expect(
       verdict(
         secondRef,

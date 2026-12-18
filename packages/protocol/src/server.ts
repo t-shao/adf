@@ -176,11 +176,7 @@ export class RpcServer {
     if (this.initialized) {
       throw new RpcFault('invalid_request', 'already_initialized');
     }
-    if (
-      params.protocolVersion !== PROTOCOL_VERSION ||
-      !Array.isArray(params.irVersions) ||
-      !params.irVersions.includes('wf.ir/v1')
-    ) {
+    if (params.protocolVersion !== PROTOCOL_VERSION) {
       throw new RpcFault('incompatible_version');
     }
     if (

@@ -4,14 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RpcFault } from '@adf/protocol';
+import type { AgentIsolationRequest, IsolationCapability } from './isolation-contract.js';
 import { linuxAgentCapability, linuxAgentCommand } from './linux-agent-isolation.js';
-
-export type IsolationCapability<
-  Backend extends string = 'seatbelt' | 'bubblewrap' | 'bubblewrap-landlock' | 'none',
-> =
-  | { readonly available: true; readonly backend: Backend }
-  | { readonly available: false; readonly reason: string };
-
 export const candidateRunner = fileURLToPath(
   new URL('../../dist/candidate-runner', import.meta.url),
 );
@@ -87,25 +81,6 @@ export function requireAgentIsolation(): AgentBackend {
 /** Machine-readable statement of what a backend does not provide. */
 export function agentIsolationLimits(backend: AgentBackend): readonly string[] {
   return backend === 'none' ? ['no-os-isolation', 'no-filesystem-boundary'] : [];
-}
-
-/**
- * Platform-neutral Agent filesystem contract. Only the backend knows how a
- * system read root, writable workspace, or protected prefix is represented.
- */
-export interface AgentIsolationRequest {
-  readonly executable: string;
-  readonly args: readonly string[];
-  readonly workspace: string;
-  readonly additionalReadRoots?: readonly string[];
-  readonly additionalReadFiles?: readonly string[];
-  readonly protectedPrefixes: readonly string[];
-  readonly readOnlyFiles?: readonly string[];
-  readonly denyNetwork?: boolean;
-  /** Host-only managed roots must never be mounted as Agent read roots. */
-  readonly privateReadRoots?: readonly string[];
-  /** The supervisor supplies a lifetime sentinel descriptor only for actual execution. */
-  readonly supervised?: boolean;
 }
 
 /** Host-only inputs supplied by ExternalExecution, not the workflow. */

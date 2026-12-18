@@ -1,6 +1,6 @@
 import type { ArtifactRef } from '../../packages/kernel/src/index.js';
-import type { CompilerOptExecutor, CompilerArtifact } from '../../packages/runtime/src/native/compiler-opt.js';
-import type { CompilerPromptPairPlan } from '../../packages/runtime/src/native/compiler-prompt-pair.js';
+import type { CompilerOptExecutor, CompilerArtifact } from '../../packages/runtime/src/workflow/compiler-opt.js';
+import type { CompilerPromptPairPlan } from '../../packages/runtime/src/workflow/compiler-prompt-pair.js';
 import type { freezeWorkloads } from './workflow.mjs';
 
 type Host = {
@@ -10,7 +10,7 @@ type Host = {
   settings: { model: string; executable: string; codexVersion: string; isolation: string };
   workloads: ReturnType<typeof freezeWorkloads>;
   verifierDigest: string;
-  nativeAcceptance: {
+  acceptance: {
     identity: string;
     source(digest: string): Promise<CompilerArtifact>;
     open(path: string, input: {
@@ -19,7 +19,7 @@ type Host = {
       plan: CompilerPromptPairPlan;
       prompts?: { baseline: string; proposed: string };
     }): Promise<{
-      saver: Parameters<typeof import('../../packages/runtime/src/native/compiler-prompt-pair.js').createCompilerPromptPair>[1];
+      saver: Parameters<typeof import('../../packages/runtime/src/workflow/compiler-prompt-pair.js').createCompilerPromptPair>[1];
       controls: {
         prepare: CompilerOptExecutor['prepare'];
         arm(label: 'baseline' | 'proposed', promptDigest: string): Omit<CompilerOptExecutor, 'prepare'>;

@@ -1,4 +1,5 @@
 import type { ExecStepNode } from '@adf/kernel';
+import { commandRunner, generatorIds, generatorOptions } from '@adf/runtime/host';
 import type { TemplateAssets } from './assets.js';
 import { choice, object, positiveInteger, string, strings } from './validation.js';
 
@@ -16,7 +17,7 @@ export function commandNode(
   const command = object(raw, path, ['executable', 'args', 'timeoutMs']);
   return {
     kind: 'exec',
-    runner: { id: 'shell-exec', version: 1 },
+    runner: commandRunner,
     inputs: { [input]: requiredFile, ...extraInputs },
     outputs: output ? { [output]: file } : {},
     outcomes: output ? ['ok'] : ['pass', 'reject'],
@@ -57,8 +58,8 @@ export function generatorNode(
   extraInputs: ExecStepNode['inputs'] = {},
 ): ExecStepNode {
   const config = object(raw, nodeId);
-  const runner = choice(config.runner, `${nodeId}.runner`, ['codex', 'agy', 'shell-exec']);
-  if (runner === 'shell-exec') {
+  const runner = choice(config.runner, `${nodeId}.runner`, generatorIds);
+  if (runner === commandRunner.id) {
     object(config, nodeId, ['runner', 'command']);
     return commandNode(config.command, `${nodeId}.command`, input, output, extraInputs);
   }
@@ -81,12 +82,10 @@ export function generatorNode(
     `${nodeId}.permissions`,
     ['workspace-write', 'read-only'],
   );
-  if (runner === 'agy' && permissions !== 'workspace-write') {
-    throw new Error(`${nodeId}.permissions: agy supports workspace-write only`);
-  }
+  const { runner: agent, sandbox, outputSpec } = generatorOptions(runner, permissions, output);
   return {
     kind: 'exec',
-    runner: { id: runner, version: 1 },
+    runner: agent,
     activationMode: 'explicit',
     inputs: { [input]: requiredFile, ...extraInputs },
     outputs: { [output]: file },
@@ -96,7 +95,7 @@ export function generatorNode(
       memories: memories.map((memory, index) =>
         assets.asset(`${nodeId}-memory-${index + 1}`, 'memory', memory),
       ),
-      sandbox: runner === 'codex' ? permissions : true,
+      sandbox,
       ...(config.executable === undefined
         ? {}
         : { executable: string(config.executable, `${nodeId}.executable`) }),
@@ -110,11 +109,7 @@ export function generatorNode(
       outputSpecs: {
         [output]: {
           kind: 'file',
-          ...(permissions === 'workspace-write'
-            ? { relativePath: output }
-            : runner === 'codex'
-              ? { fromLastMessage: true }
-              : { fromResponse: true }),
+          ...outputSpec,
         },
       },
       successOutcome: 'ok',

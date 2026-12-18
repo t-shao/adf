@@ -1,4 +1,9 @@
-export { type CompilePolicy, Compiler, type PolicyProvider } from './compiler.js';
+export {
+  type CompilePolicy,
+  Compiler,
+  type CompilerOptions,
+  type PolicyProvider,
+} from './compiler.js';
 export {
   hostCompiler,
   hostPython,
@@ -19,15 +24,15 @@ export {
   type UnisolatedSelection,
   unisolatedSelection,
 } from './execution/isolation.js';
+export type { AdapterDebugCredentials } from './plugins/agent-adapters.js';
 export { agyPlugin } from './plugins/agy.js';
 export { codexPlugin } from './plugins/codex.js';
+export { createEvaluatorPlugin } from './plugins/evaluator.js';
 export { PluginRegistry } from './plugins/registry.js';
 export { routerPlugin } from './plugins/router.js';
 export { shellEvaluatorPlugin } from './plugins/shell-evaluator.js';
 export { shellExecPlugin } from './plugins/shell-exec.js';
 export {
-  type AdapterDebugCredentials,
-  type DebugCredentials,
   type Deployment,
   deploymentOf,
   type HostPolicy,

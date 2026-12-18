@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { executeCli } from './native-entry.js';
+import { executeCli } from './entry.js';
 
 executeCli(process.argv.slice(2)).then(
   code => {

@@ -17,8 +17,6 @@ export const entries = <T>(sourceRecord: Readonly<Record<string, T>>) =>
   Object.entries(sourceRecord).sort(([left], [right]) => cmp(left, right));
 export const record = <T>(pairs: Iterable<readonly [string, T]> = []): Record<string, T> =>
   Object.fromEntries(pairs);
-export const samePointer = (left: ArtifactPointer, right: ArtifactPointer) =>
-  left.id === right.id && left.version === right.version && left.digest === right.digest;
 export const compatible = (actual: PortSpec, expected: PortSpec) =>
   actual.kind === expected.kind &&
   (expected.schemaRef === undefined || actual.schemaRef === expected.schemaRef);

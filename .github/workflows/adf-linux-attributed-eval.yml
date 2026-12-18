@@ -42,7 +42,7 @@ jobs:
           test ! -e packages/cli/dist/legacy-entry.js
           test ! -e packages/cli/dist/web/server.js
           test ! -e packages/cli/dist/web/static/app.js
-      - name: Verify GEPA native development and holdout with offline fixtures
+      - name: Verify GEPA development and holdout with offline fixtures
         env:
           ADF_TEST_PROFILE: portable
         run: |
@@ -52,8 +52,8 @@ jobs:
           test ! -e packages/cli/dist-archive
           node benchmarks/gepa-compiler-prompt/run.mjs --run-offline --python "$ADF_GEPA_PYTHON" --out "$RUNNER_TEMP/adf-gepa-offline"
           test "$(find "$RUNNER_TEMP/adf-gepa-offline" -name '*.json' | wc -l)" -eq 4
-      - name: Verify native GEPA with stock OS-isolated workers
-        run: ADF_GEPA_PYTHON="$RUNNER_TEMP/adf-gepa/bin/python" node benchmarks/gepa-compiler-prompt/test-native-stock.mjs
+      - name: Verify GEPA with stock OS-isolated workers
+        run: ADF_GEPA_PYTHON="$RUNNER_TEMP/adf-gepa/bin/python" node benchmarks/gepa-compiler-prompt/test-stock.mjs
       - run: pnpm -r typecheck
       - name: Require existing agent and candidate isolation
         run: pnpm isolation --require all
@@ -72,16 +72,16 @@ jobs:
           node benchmarks/workflow-ticket-import/langgraph/test-stock-bug-triage.mjs
           node benchmarks/workflow-ticket-import/langgraph/test-stock-compiler-opt.mjs --isolated
           node benchmarks/workflow-ticket-import/langgraph/test-compiler-prompt-pair.mjs
-      - name: Check native template semantics and stock execution admission
+      - name: Check template semantics and stock execution admission
         env:
           ADF_TEST_PROFILE: portable
-        run: pnpm --filter @adf/runtime exec vitest run tests/native-bug-triage.test.ts tests/native-compiler-opt.test.ts tests/native-compile-step.test.ts tests/native-worker-operations.test.ts tests/native-receipts.test.ts tests/native-supervised-shell.test.ts
+        run: pnpm --filter @adf/runtime exec vitest run tests/bug-triage.test.ts tests/compiler-opt.test.ts tests/compile-step.test.ts tests/worker-operations.test.ts tests/receipt-store.test.ts tests/local-backend.test.ts
       - name: Check RPC method registration and compatibility
         run: pnpm --filter @adf/protocol exec vitest run tests/protocol.test.ts
-      - name: Check native CLI, YAML and Inspector
+      - name: Check CLI, YAML and Inspector
         env:
           ADF_TEST_PROFILE: portable
-        run: pnpm --filter @adf/cli exec vitest run tests/native-workflow-cli.test.ts tests/native-web.test.ts tests/native-codex-cli.test.ts
+        run: pnpm --filter @adf/cli exec vitest run tests/workflow-cli.test.ts tests/inspector.test.ts tests/codex-cli.test.ts
       - uses: ./.github/actions/legacy-regression
         with:
           profile: system

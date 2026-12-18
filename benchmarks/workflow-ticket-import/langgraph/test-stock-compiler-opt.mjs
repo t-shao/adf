@@ -21,10 +21,10 @@ import {
   loadHostPolicy,
   PluginRegistry,
 } from '../../../packages/runtime/dist/index.js';
-import { createCompilerOptGraph } from '../../../packages/runtime/dist/native/compiler-opt.js';
-import { NativeReceipts } from '../../../packages/runtime/dist/native/receipts.js';
-import { NativeSupervisedShell } from '../../../packages/runtime/dist/native/supervised-shell.js';
-import { compilerOptWorkerOperations } from '../../../packages/runtime/dist/native/worker-operations.js';
+import { createCompilerOptGraph } from '../../../packages/runtime/dist/workflow/compiler-opt.js';
+import { ReceiptStore } from '../../../packages/runtime/dist/storage/receipt-store.js';
+import { createLocalWorker } from '../../../packages/runtime/dist/worker/local-backend.js';
+import { compilerOptWorkerOperations } from '../../../packages/runtime/dist/workflow/worker-operations.js';
 
 // Real isolated C++ compilation and execution, with deterministic scores. Not a performance benchmark.
 const verifier = `import json,os,subprocess,sys
@@ -48,7 +48,7 @@ assert.equal(capabilities.candidate.available, isolated, capabilities.candidate.
 
 const dir = mkdtempSync(join(tmpdir(), 'adf-stock-compiler-'));
 const database = join(dir, 'receipts.sqlite');
-const store = new NativeReceipts(database);
+const store = new ReceiptStore(database);
 try {
   const blobs = new BlobStore(dir);
   const save = async (value) =>
@@ -60,7 +60,7 @@ try {
     verifierDigest,
     testSetDigest: await save({ compiler: hostCompiler() }),
     referenceOutputDigest: await save('7'),
-    toolchain: { version: 'native-supervisor-fixture', verifierExecutable: python },
+    toolchain: { version: 'supervisor-fixture', verifierExecutable: python },
     compilerArgs: [],
     metric: 'score',
     direction: 'maximize',
@@ -132,7 +132,7 @@ Path(sys.argv[1]).write_text('#include <cstdio>' + chr(10) + 'int main(){std::pr
     }),
     { flag: 'wx' },
   );
-  const worker = new NativeSupervisedShell(
+  const worker = createLocalWorker(
     new Compiler(new PluginRegistry(), blobs),
     loadHostPolicy(policyFile),
     blobs,
@@ -191,7 +191,7 @@ Path(sys.argv[1]).write_text('#include <cstdio>' + chr(10) + 'int main(){std::pr
     try {
       return db
         .prepare(
-          'SELECT runner_id,phase,envelope_digest,supervisor_marker,staged_result_json FROM native_process_receipts ORDER BY execution_seq',
+          'SELECT runner_id,phase,envelope_digest,supervisor_marker,staged_result_json FROM process_receipts ORDER BY execution_seq',
         )
         .all();
     } finally {
@@ -262,7 +262,7 @@ Path(sys.argv[1]).write_text('#include <cstdio>' + chr(10) + 'int main(){std::pr
         direction: 'maximize',
         aggregation: 'single',
         verifierExecutable: python,
-        toolchainVersion: 'native-supervisor-fixture',
+        toolchainVersion: 'supervisor-fixture',
         compilerArgs: [],
         verifier: { text: verifier },
         testSet: { text: canonicalJson({ compiler: hostCompiler() }) },
@@ -300,7 +300,7 @@ Path(sys.argv[1]).write_text('#include <cstdio>' + chr(10) + 'int main(){std::pr
     assert.deepEqual(cliCall('resume'), caller);
     console.log(
       JSON.stringify({
-        nativeOwnerCli: 'compiler-opt',
+        workflowHostCli: 'compiler-opt',
         winner: caller.winner.score,
         resumeUnchanged: true,
       }),

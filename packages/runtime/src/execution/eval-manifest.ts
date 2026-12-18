@@ -21,6 +21,7 @@ export function verifyEvalManifest(blobs: BlobStore, digest: string): VerifiedEv
     !manifest.toolchain.version.trim() ||
     !Object.values(manifest.toolchain).every(value => typeof value === 'string') ||
     typeof manifest.metric !== 'string' ||
+    !manifest.metric.trim() ||
     !['minimize', 'maximize'].includes(manifest.direction) ||
     typeof manifest.aggregation !== 'string' ||
     (manifest.verifiedBaselines !== undefined &&

@@ -1,1 +1,1 @@
-export { executeCli } from './native-entry.js';
+export { executeCli } from './entry.js';

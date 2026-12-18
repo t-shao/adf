@@ -1,4 +1,5 @@
 import { canonicalJson } from '@adf/kernel';
+import { evaluationRunner } from '@adf/runtime/host';
 import type { TemplateAssets } from './assets.js';
 import { type Config, choice, finiteNumber, object, string, strings } from './validation.js';
 import { copyNode, file, generatorNode, report, requiredFile } from './workflow.js';
@@ -48,7 +49,7 @@ export function compilerOptExecution(config: Config, assets: TemplateAssets) {
     }),
     evaluate: {
       kind: 'exec' as const,
-      runner: { id: 'shell-evaluator', version: 1 },
+      runner: evaluationRunner,
       inputs: { candidate: requiredFile },
       outputs: { report },
       outcomes: ['pass', 'reject'],

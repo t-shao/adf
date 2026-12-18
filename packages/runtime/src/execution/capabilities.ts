@@ -1,14 +1,4 @@
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { type ArtifactRef, computeCanonicalDigest, type RunFactsProjection } from '@adf/kernel';
 import type {
@@ -17,7 +7,7 @@ import type {
   ManagedProcessSpec,
 } from '@adf/plugin-sdk';
 import type { BlobStore } from '../storage/blob-store.js';
-import { openedPath, within } from '../storage/paths.js';
+import { within } from '../storage/paths.js';
 import { verifyEvalManifest } from './eval-manifest.js';
 import type { Workspace } from './workspace.js';
 
@@ -48,19 +38,6 @@ export function workspaceFile(workspace: string, name: string, mkdir = false): s
     throw new Error('Workspace symlink denied');
   }
   return path;
-}
-
-export function readWorkspaceFile(workspace: string, name: string): Buffer {
-  const path = workspaceFile(workspace, name);
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    if (!fstatSync(fd).isFile() || openedPath(fd) !== path) {
-      throw new Error('Invalid workspace output');
-    }
-    return readFileSync(fd);
-  } finally {
-    closeSync(fd);
-  }
 }
 
 /** Execution evidence is independent of a graph's runtime state or topology. */

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
-import { linkNativeRun, traceNative, traceNativeDevelopment } from '../../packages/runtime/dist/native/owner-api.js';
+import { linkWorkflowRun, traceOperation, traceDevelopment } from '../../packages/runtime/dist/host/index.js';
 import { digest } from '../digest.mjs';
 import { runOptimizer } from './bridge.mjs';
 import { Ledger, limits, lockDirectory } from './ledger.mjs';
-import { nativeAcceptance, nativeDevelopment } from './native-acceptance.mjs';
+import { acceptance, measureDevelopment } from './acceptance.mjs';
 import {
   baselinePrompt,
   checkPrompt,
@@ -45,8 +45,8 @@ async function development(host, ledger, prompt) {
   const slot = ledger.reserve('dev', { prompt, promptDigest });
   if (slot === undefined) return budget;
 
-  return traceNativeDevelopment(slot, async span => {
-    const result = await nativeDevelopment(host, ledger, { prompt, promptDigest, slot });
+  return traceDevelopment(slot, async span => {
+    const result = await measureDevelopment(host, ledger, { prompt, promptDigest, slot });
     ledger.finish('dev', slot, result);
     span.setAttribute('adf.outcome', result.hardGatePassed ? 'passed' : 'hard_gate_failed');
     return ok({ ...feedback(result), attemptSlot: slot });
@@ -62,7 +62,7 @@ async function reflection(host, ledger, modelInput, sourceAttempt) {
     ...(attempt === undefined ? {} : { sourceAttempt: attempt }),
   });
   if (slot === undefined) return budget;
-  return traceNative('reflection', 'gepa', async span => {
+  return traceOperation('reflection', 'gepa', async span => {
     span.setAttribute('adf.reflection.slot', slot);
     if (attempt !== undefined) span.setAttribute('adf.development.attempt', attempt);
     try {
@@ -200,8 +200,8 @@ function devEvidence(row) {
 async function execute(host, ledger) {
   const frozen = ledger.freeze('controls', {
     revision: 2,
-    acceptanceBackend: 'native-prompt-pair/v1',
-    developmentBackend: 'native-prompt-cohort/v1',
+    acceptanceBackend: 'prompt-pair/v1',
+    developmentBackend: 'prompt-cohort/v1',
     mode: host.mode,
     settings: host.settings,
     manifests: {
@@ -237,7 +237,7 @@ async function execute(host, ledger) {
       baseline && !sawAlternative && gepa.stop === 'finished' ? 'no_change' : 'search_incomplete';
     return { ...common, status, budgetSpent: ledger.spent() };
   }
-  const result = await nativeAcceptance(host, ledger, chosen);
+  const result = await acceptance(host, ledger, chosen);
   const before = sideEvidence(result.before, host.mode);
   const after = sideEvidence(result.after, host.mode);
   if (before.timingMs && after.timingMs) {
@@ -257,11 +257,18 @@ async function execute(host, ledger) {
 
 export async function runExperiment(host) {
   mkdirSync(host.directory, { mode: 0o700, recursive: true });
+  const format = join(host.directory, 'experiment-format');
+  const version = 'adf.gepa/v1';
+  const budget = join(host.directory, 'budget.sqlite');
+  const resume = existsSync(format);
+  if (resume !== existsSync(budget) || (resume && readFileSync(format, 'utf8') !== version))
+    throw new Error('Unsupported experiment state. Use a new state directory.');
   const unlock = lockDirectory(host.directory);
   try {
-    return await traceNative('workflow', 'gepa-compiler-prompt', async () => {
-      linkNativeRun(host.directory, 'gepa-compiler-prompt');
-      const ledger = new Ledger(join(host.directory, 'budget.sqlite'));
+    if (!existsSync(format)) writeFileSync(format, version, { flag: 'wx', mode: 0o600, flush: true });
+    return await traceOperation('workflow', 'gepa-compiler-prompt', async () => {
+      linkWorkflowRun(host.directory, 'gepa-compiler-prompt');
+      const ledger = new Ledger(budget);
       try {
         return await execute(host, ledger);
       } finally {

@@ -32,7 +32,7 @@
 # Environment setup：工具链前置检查 + 安装锁定依赖
 bash scripts/cloud-portable.sh prepare
 
-# 日常开发验证（包括Python C1–C3）
+# 日常开发验证（含Python stdio 回归）
 bash scripts/cloud-portable.sh verify
 ```
 
@@ -65,9 +65,6 @@ prepare 会明确报错，不能把缺失工具或系统隔离能力算作测试
 PR 未合并时，可使用其 feature 分支进行验证；合并后使用 main。
 本任务中已成功验证的当前实例不代表已发布新环境版本。
 
-## 真实系统测试仍为独立门禁
+## 真实系统测试
 
-`pnpm test:portable` 的真实隔离探测仅作诊断，明确排除 12 项系统用例。
-Python conformance 的 C4 也依赖真实 Candidate 隔离，不属于本 profile。
-在具备真实隔离能力的宿主执行 `pnpm test:system` 与Python 完整 conformance；
-不将 Portable 结果或本云环境的不可用探测视为真实隔离通过。
+`pnpm test:portable` 排除 OS 用例。具备真实隔离的宿主另跑 `pnpm test:system`。历史 C1–C4 见[固定归档](legacy-archive.md)。
