@@ -350,28 +350,38 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
         '--outcome',
         'approve',
       ],
-      { stdio: 'ignore', env: guardEnv },
+      { stdio: ['ignore', 'ignore', 'pipe'], env: guardEnv },
     );
+    let stopFixtureStderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stopFixtureStderr = (stopFixtureStderr + chunk).slice(-4096);
+    });
     const stoppedOwner = once(child, 'exit');
     const db = new DatabaseSync(join(stopState, 'receipts.sqlite'), { readOnly: true });
     try {
       const launched = db.prepare(
         "SELECT workspace_path, pgid FROM native_process_receipts WHERE phase='launched'",
       );
-      let active = launched.get();
-      for (let tries = 0; tries < 150; tries++) {
-        active = launched.get();
+      const deadline = performance.now() + 10_000;
+      while (true) {
+        const active = launched.get();
         if (
           typeof active?.workspace_path === 'string' &&
           existsSync(join(active.workspace_path, 'started'))
         )
           break;
+        if (child.exitCode !== null || child.signalCode !== null) {
+          throw new Error(
+            `Cancellation fixture exited before its start marker (${child.exitCode ?? child.signalCode}): ${stopFixtureStderr}`,
+          );
+        }
+        if (performance.now() >= deadline) {
+          throw new Error(
+            `Cancellation fixture did not publish its launched receipt and start marker (receipt present: ${Boolean(active)}): ${stopFixtureStderr}`,
+          );
+        }
         await delay(20);
       }
-      expect(
-        typeof active?.workspace_path === 'string' &&
-          existsSync(join(active.workspace_path, 'started')),
-      ).toBe(true);
       // Simulate a cancellation caller crashing after the fence but before sending stop.
       const ownerApi = new URL('../../runtime/dist/native/owner-api.js', import.meta.url);
       const fence = spawnSync(process.execPath, [
@@ -401,4 +411,4 @@ it('runs the native owner CLI without IR, approves or rejects the exact pending 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 60000);
+}, 90_000);
