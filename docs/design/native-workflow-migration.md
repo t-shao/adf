@@ -1,5 +1,8 @@
 # Native workflow migration
 
+> 本文记录迁移各阶段。前面的实验限制对应当时的实现，不代表当前版本的入口状态。
+> 当前分层见[原生工作流架构](../architecture/native-workflow.md)，实用入口见[本机原生 CLI](#local-owner-cli)。
+
 New graphs use LangGraph to define, compile, advance, and checkpoint topology.
 ADF continues to admit the individual steps, compile the existing plugin
 envelopes, validate artifact lineage, and enforce host policy. A graph never

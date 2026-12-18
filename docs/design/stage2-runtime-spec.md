@@ -1,5 +1,8 @@
 # ADF（Agent Driver Framework）Stage 2 运行时、插件与跨语言协议详细设计规格
 
+> 历史设计：以下说明记录旧 Driver 时代的方案，不作为当前运行时或接口规格。
+> 当前行为见[原生工作流架构](../architecture/native-workflow.md)；旧版本复现见[固定归档](../engineering/legacy-archive.md)。
+
 > **文档状态**：`Stage 2 Detailed Specification (v1.1 · Council-Reviewed & Converged)`  
 > **适用范围**：`@adf/plugin-sdk`、`@adf/protocol`、`@adf/runtime`、`@adf/cli`（含本地 `127.0.0.1` Web 调试视图）及 Stage 1 前置微步（`InitForkInput.runMode` 与只读投影导出）。  
 > **上游基准**：[产品蓝图](../prd/agent-driver-v1.md) · [架构概设](../architecture/agent-driver-v1.md) · [Stage 1 Pure Kernel 详细规格](./stage1-kernel-spec.md) · [编码与可读性规范](../engineering/coding-standards.md)

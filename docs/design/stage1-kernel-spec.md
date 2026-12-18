@@ -1,5 +1,8 @@
 # Stage 1 · Pure Agent Driver Kernel（`@adf/kernel`）详细设计与契约规格
 
+> 历史设计：以下说明记录旧 Driver 时代的方案，不作为当前运行时或接口规格。
+> 当前行为见[原生工作流架构](../architecture/native-workflow.md)；旧版本复现见[固定归档](../engineering/legacy-archive.md)。
+
 > **文档状态**：`Stage 1 Design Specification (v2.0-final · 已通过 Codex 评审团精审并合入全部修订)`  
 > **目标包**：`packages/kernel`（严格零运行时第三方依赖，纯 TypeScript）  
 > **关联文档**：[Agent Driver v1 产品蓝图](../prd/agent-driver-v1.md) · [Agent Driver v1 架构基准](../architecture/agent-driver-v1.md)

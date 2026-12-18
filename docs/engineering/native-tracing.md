@@ -28,11 +28,21 @@ errors. The executor marks known launch/result failures as `execution_failed`
 and ambiguous receipts as `reconciliation_required` in `adf.failure.kind`.
 Use the ADF verifier report for the actual failed assertion, not the trace.
 
+For the GEPA compiler benchmark, `adf.approval` measures a fresh interactive
+Codex launch decision, not queue time or an approval reused from the receipt.
+`adf.reflection` records the outcome of a GEPA call; a timeout has
+`adf.failure.kind=timeout`. Within the same run, `adf.development.attempt`
+identifies the durable development ledger slot used by generation, evaluation,
+and reflection. These spans do not record the approval text, prompts, replies,
+source, or the independently held-out evidence.
+
 Without `ADF_OTEL_ENDPOINT`, the CLI does not initialize or contact a backend,
 even if a standard OTLP endpoint is already set in the environment. An unavailable
 backend does not alter task or evaluation results. The CLI does not export Prompt
 texts, source, stdout/stderr, approval contents, raw exceptions, or artifact IDs.
-Use a trusted receiver; this is not a mechanism for approving data export.
+Use a trusted receiver. The OTLP SDK can inherit standard OTLP headers and
+client TLS credentials from the process environment; do not reuse another
+collector's credentials with the ADF endpoint. Tracing does not authorize data export.
 
 The ticket benchmark's separate process, Web, stdio, model transcripts,
 and system logs/metrics are outside this first slice. Templates, checkpoints,
