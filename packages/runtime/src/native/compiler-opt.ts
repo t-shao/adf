@@ -1,5 +1,6 @@
 import { Annotation, type BaseCheckpointSaver, END, START, StateGraph } from '@langchain/langgraph';
 import { NativeExecutionDeclined } from './review.js';
+import { traceNode } from './tracing.js';
 
 export interface CompilerArtifact {
   readonly id: string;
@@ -98,95 +99,120 @@ export function createCompilerOptGraph(
   } = {},
 ) {
   return new StateGraph(State)
-    .addNode('prepare', async ({ spec }) => {
-      if (
-        !spec.runId ||
-        !spec.metric ||
-        !/^[a-f0-9]{64}$/.test(spec.evalSpecDigest) ||
-        !Number.isSafeInteger(spec.maxIterations) ||
-        spec.maxIterations < 1 ||
-        (spec.direction !== 'minimize' && spec.direction !== 'maximize') ||
-        (spec.routerThreshold !== undefined && !Number.isFinite(spec.routerThreshold))
-      ) {
-        throw new Error('Invalid compiler optimization specification');
-      }
-      return {
-        baseline: await executor.prepare(operation(spec, 'prepare', 0)),
-        iteration: 0,
-        incumbent: null,
-        endReason: null,
-      };
-    })
-    .addNode('generate', async ({ spec, iteration, baseline, incumbent }) => {
-      const nextIteration = iteration + 1;
-      try {
-        const candidate = await executor.generate({
-          ...operation(spec, 'generate', nextIteration),
-          iteration: nextIteration,
-          baseline,
-          ...(incumbent ? { incumbent: incumbent.candidate.ref } : {}),
-        });
-        return { candidate, iteration: nextIteration };
-      } catch (error) {
-        if (error instanceof NativeExecutionDeclined) return { endReason: 'rejected' as const };
-        throw error;
-      }
-    })
-    .addNode('evaluate', async ({ spec, iteration, candidate }) => {
-      const evaluation = await executor.evaluate({
-        ...operation(spec, 'evaluate', iteration),
-        iteration,
-        candidate,
-      });
-      if (
-        !candidate.attemptId ||
-        !evaluation.attemptId ||
-        evaluation.attemptId === candidate.attemptId ||
-        !matches(evaluation.candidate, candidate.ref) ||
-        evaluation.candidateAttemptId !== candidate.attemptId ||
-        evaluation.generatorEnvelopeDigest !== candidate.envelopeDigest ||
-        evaluation.evalSpecDigest !== spec.evalSpecDigest
-      ) {
-        throw new Error('Compiler evaluation attribution mismatch');
-      }
-      return { evaluation };
-    })
-    .addNode('select', ({ spec, iteration, candidate, evaluation, incumbent }) => {
-      const score = Object.hasOwn(evaluation.metrics, spec.metric)
-        ? evaluation.metrics[spec.metric]
-        : undefined;
-      const eligible =
-        evaluation.hardPassed === true && score !== undefined && Number.isFinite(score);
-      const best =
-        eligible &&
-        (!incumbent || (score !== incumbent.score && atLeast(spec, score, incumbent.score)))
-          ? { candidate, evaluation, score }
-          : incumbent;
-      if (
-        eligible &&
-        spec.routerThreshold !== undefined &&
-        atLeast(spec, score, spec.routerThreshold)
-      ) {
-        return { incumbent: best, endReason: 'target_met' as const };
-      }
-      if (iteration === spec.maxIterations) {
+    .addNode(
+      'prepare',
+      traceNode('prepare', async ({ spec }: typeof State.State) => {
+        if (
+          !spec.runId ||
+          !spec.metric ||
+          !/^[a-f0-9]{64}$/.test(spec.evalSpecDigest) ||
+          !Number.isSafeInteger(spec.maxIterations) ||
+          spec.maxIterations < 1 ||
+          (spec.direction !== 'minimize' && spec.direction !== 'maximize') ||
+          (spec.routerThreshold !== undefined && !Number.isFinite(spec.routerThreshold))
+        ) {
+          throw new Error('Invalid compiler optimization specification');
+        }
         return {
-          incumbent: best,
-          endReason: best ? ('budget_exhausted' as const) : ('no_valid_candidate' as const),
+          baseline: await executor.prepare(operation(spec, 'prepare', 0)),
+          iteration: 0,
+          incumbent: null,
+          endReason: null,
         };
-      }
-      return { incumbent: best };
-    })
-    .addNode('consume', async ({ spec, iteration, incumbent }) => {
-      if (!incumbent) throw new Error('Compiler optimization has no winner');
-      const consumed = await executor.consume({
-        ...operation(spec, 'consume', iteration),
-        winner: incumbent,
-      });
-      if (consumed.digest !== incumbent.candidate.ref.digest)
-        throw new Error('Consumed compiler winner mismatch');
-      return { consumed };
-    })
+      }),
+    )
+    .addNode(
+      'generate',
+      traceNode(
+        'generate',
+        async ({ spec, iteration, baseline, incumbent }: typeof State.State, span) => {
+          const nextIteration = iteration + 1;
+          try {
+            const candidate = await executor.generate({
+              ...operation(spec, 'generate', nextIteration),
+              iteration: nextIteration,
+              baseline,
+              ...(incumbent ? { incumbent: incumbent.candidate.ref } : {}),
+            });
+            return { candidate, iteration: nextIteration };
+          } catch (error) {
+            if (error instanceof NativeExecutionDeclined) {
+              span.setAttribute('adf.outcome', 'approval_rejected');
+              return { endReason: 'rejected' as const };
+            }
+            throw error;
+          }
+        },
+      ),
+    )
+    .addNode(
+      'evaluate',
+      traceNode('evaluate', async ({ spec, iteration, candidate }: typeof State.State, span) => {
+        const evaluation = await executor.evaluate({
+          ...operation(spec, 'evaluate', iteration),
+          iteration,
+          candidate,
+        });
+        if (
+          !candidate.attemptId ||
+          !evaluation.attemptId ||
+          evaluation.attemptId === candidate.attemptId ||
+          !matches(evaluation.candidate, candidate.ref) ||
+          evaluation.candidateAttemptId !== candidate.attemptId ||
+          evaluation.generatorEnvelopeDigest !== candidate.envelopeDigest ||
+          evaluation.evalSpecDigest !== spec.evalSpecDigest
+        ) {
+          throw new Error('Compiler evaluation attribution mismatch');
+        }
+        span.setAttribute('adf.outcome', evaluation.hardPassed ? 'passed' : 'hard_gate_failed');
+        return { evaluation };
+      }),
+    )
+    .addNode(
+      'select',
+      traceNode(
+        'select',
+        ({ spec, iteration, candidate, evaluation, incumbent }: typeof State.State) => {
+          const score = Object.hasOwn(evaluation.metrics, spec.metric)
+            ? evaluation.metrics[spec.metric]
+            : undefined;
+          const eligible =
+            evaluation.hardPassed === true && score !== undefined && Number.isFinite(score);
+          const best =
+            eligible &&
+            (!incumbent || (score !== incumbent.score && atLeast(spec, score, incumbent.score)))
+              ? { candidate, evaluation, score }
+              : incumbent;
+          if (
+            eligible &&
+            spec.routerThreshold !== undefined &&
+            atLeast(spec, score, spec.routerThreshold)
+          ) {
+            return { incumbent: best, endReason: 'target_met' as const };
+          }
+          if (iteration === spec.maxIterations) {
+            return {
+              incumbent: best,
+              endReason: best ? ('budget_exhausted' as const) : ('no_valid_candidate' as const),
+            };
+          }
+          return { incumbent: best };
+        },
+      ),
+    )
+    .addNode(
+      'consume',
+      traceNode('consume', async ({ spec, iteration, incumbent }: typeof State.State) => {
+        if (!incumbent) throw new Error('Compiler optimization has no winner');
+        const consumed = await executor.consume({
+          ...operation(spec, 'consume', iteration),
+          winner: incumbent,
+        });
+        if (consumed.digest !== incumbent.candidate.ref.digest)
+          throw new Error('Consumed compiler winner mismatch');
+        return { consumed };
+      }),
+    )
     .addEdge(START, 'prepare')
     .addEdge('prepare', 'generate')
     .addConditionalEdges('generate', ({ endReason }) => (endReason ? END : 'evaluate'), [

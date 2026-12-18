@@ -1,5 +1,8 @@
 # ADF（Agent Driver Framework）v1 架构概设与核心契约
 
+> 历史设计：以下说明记录旧 Driver 时代的方案，不作为当前运行时或接口规格。
+> 当前行为见[原生工作流架构](native-workflow.md)；旧版本复现见[固定归档](../engineering/legacy-archive.md)。
+
 > **文档状态**：`Architecture Concept & Core Contract Baseline (v1.0)`  
 > **适用范围**：ADF 仓库 单人单机、可嵌入的 Agent Driver 架构基准。
 > **关联文档**：[产品蓝图](../prd/agent-driver-v1.md) · [Stage 1 Pure Kernel 详细规格](../design/stage1-kernel-spec.md)

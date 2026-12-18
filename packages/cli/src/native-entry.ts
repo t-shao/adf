@@ -60,5 +60,10 @@ export async function executeCli(args: readonly string[]): Promise<number> {
     return executeNativeWeb(args.slice(1));
   }
   const { executeNativeCli } = await import('./native-workflow.js');
+  const action = args[0];
+  if (action === 'run' || action === 'resume' || action === 'decide') {
+    const { traceNative, withNativeOtel } = await import('@adf/runtime/native-owner');
+    return withNativeOtel(() => traceNative('workflow', action, () => executeNativeCli(args)));
+  }
   return executeNativeCli(args);
 }

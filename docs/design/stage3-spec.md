@@ -1,5 +1,8 @@
 # ADF（Agent Driver Framework）Stage 3 多语言互操作、双适配器与本地 Web Inspector 详细设计规格
 
+> 历史设计：以下说明记录旧 Driver 时代的方案，不作为当前运行时或接口规格。
+> 当前行为见[原生工作流架构](../architecture/native-workflow.md)；旧版本复现见[固定归档](../engineering/legacy-archive.md)。
+
 > **文档状态**：`Stage 3 Detailed Specification (v1.0 · Route B · Council-Reviewed & User-Confirmed)`  
 > **适用范围**：`clients/python/` 与 `clients/conformance/`、`@adf/runtime`（主机策略入口、`agy@1`、受控 `compare` 增强）、`@adf/cli`（YAML 模板层、人类可读 CLI、零构建本地 Web Inspector）与 `benchmarks/`（标杆 A & B 端到端验收）；验收全通过后正式冻结 **ADF v1 跨语言协议与插件/评测契约**。
 > **上游基准**：[产品蓝图](../prd/agent-driver-v1.md) · [架构概设](../architecture/agent-driver-v1.md) · [Stage 1 Pure Kernel 规格](./stage1-kernel-spec.md) · [Stage 2 运行时规格](./stage2-runtime-spec.md) · [编码与可读性规范](../engineering/coding-standards.md)

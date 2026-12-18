@@ -1,8 +1,11 @@
+import { once } from 'node:events';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ArtifactRef } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
+import { traceNativeApproval, withNativeOtel } from '@adf/runtime/native-owner';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { expect, it, vi } from 'vitest';
 import { digest } from '../../../benchmarks/digest.mjs';
@@ -59,7 +62,7 @@ printf '0.1.4\\n'
   }
 });
 
-it('[os-agent] stages only the selected Codex login for GEPA reflection', () => {
+it('[os-agent] stages only the selected Codex login for GEPA reflection', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-login-fixture-'));
   try {
     const auth = join(directory, 'auth.json');
@@ -90,9 +93,9 @@ printf 'fixture proposal' > "$2"
     );
     writeFileSync(join(home, 'config.toml'), 'host config excluded', { mode: 0o600 });
     expect(checkCodexLogin(executable, home)).toBe(true);
-    expect(reflectWithCodex(executable, home, 'fixed-reflector', 'development-feedback-only')).toBe(
-      'fixture proposal',
-    );
+    await expect(
+      reflectWithCodex(executable, home, 'fixed-reflector', 'development-feedback-only'),
+    ).resolves.toBe('fixture proposal');
     expect(readFileSync(auth, 'utf8')).toBe('synthetic-login');
     chmodSync(auth, 0o644);
     expect(() => codexLoginHome(home)).toThrow('owner-only auth.json');
@@ -139,7 +142,11 @@ const scenarios = [
 
 type NativeAcceptanceFixture = NonNullable<Parameters<typeof runExperiment>[0]['nativeAcceptance']>;
 
-function nativeAcceptanceFixture(directory: string, launches: string[]): NativeAcceptanceFixture {
+function nativeAcceptanceFixture(
+  directory: string,
+  launches: string[],
+  traceApprovals = false,
+): NativeAcceptanceFixture {
   const ref = (id: string) => ({ id, version: 1, digest: digest(id) });
   return {
     identity: 'synthetic-native-gepa-test',
@@ -168,6 +175,7 @@ function nativeAcceptanceFixture(directory: string, launches: string[]): NativeA
               generate: async ({ baseline, spec }) => {
                 assertWritable();
                 expect(baseline.id).toBe('shared-draft');
+                if (traceApprovals) expect(await traceNativeApproval(async () => true)).toBe(true);
                 record(`${label}:generate`);
                 return {
                   ref: ref(`${spec.runId}-candidate`),
@@ -302,6 +310,117 @@ it.skipIf(!python).each(scenarios)(
   },
 );
 
+it.skipIf(!python)(
+  'traces a GEPA run and its holdout without rerunning either arm',
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-otel-'));
+    const payloads: string[] = [];
+    const receiver = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      payloads.push(Buffer.concat(chunks).toString('utf8'));
+      response.end('{}');
+    });
+    receiver.listen(0, '127.0.0.1');
+    try {
+      await once(receiver, 'listening');
+      const address = receiver.address();
+      if (!address || typeof address === 'string') throw new Error('No local trace receiver');
+      vi.stubEnv('ADF_OTEL_ENDPOINT', `http://127.0.0.1:${address.port}/v1/traces`);
+      vi.stubEnv('OTEL_TRACES_SAMPLER', 'always_on');
+      const host = defineHost(directory, python!, slot => (slot === 1 ? improve : regress));
+      const launches: string[] = [];
+      const configured = {
+        ...host,
+        nativeAcceptance: nativeAcceptanceFixture(directory, launches, true),
+      };
+      await withNativeOtel(async () => {
+        expect(await traceNativeApproval(async () => false)).toBe(false);
+        const result = await runExperiment(configured);
+        expect(result).toMatchObject({
+          acceptance: { comparison: { verdict: { decision: 'accept' } } },
+        });
+        const beforeRestart = [...launches];
+        expect(await runExperiment(configured)).toEqual(result);
+        expect(launches).toEqual(beforeRestart);
+
+        const failed = join(directory, 'timed-out');
+        mkdirSync(failed, { mode: 0o700 });
+        const timedOut = defineHost(failed, python!, () => {
+          throw Object.assign(new Error('private-reflection-timeout-diagnostic'), {
+            code: 'ETIMEDOUT',
+          });
+        });
+        await expect(
+          runExperiment({
+            ...timedOut,
+            nativeAcceptance: nativeAcceptanceFixture(failed, []),
+          }),
+        ).rejects.toThrow('private-reflection-timeout-diagnostic');
+      });
+      const encoded = payloads.join('');
+      const id = readFileSync(join(directory, 'native-trace-id'), 'utf8');
+      expect(encoded.split(id)).toHaveLength(3);
+      expect(encoded).toContain('adf.eval_gate');
+      type WireSpan = {
+        name: string;
+        traceId: string;
+        startTimeUnixNano: string;
+        endTimeUnixNano: string;
+        attributes: { key: string; value: Record<string, string> }[];
+      };
+      const spans: WireSpan[] = payloads.flatMap(payload =>
+        JSON.parse(payload).resourceSpans.flatMap(
+          (resource: { scopeSpans: { spans: WireSpan[] }[] }) =>
+            resource.scopeSpans.flatMap(scope => scope.spans),
+        ),
+      );
+      const attr = (span: WireSpan, key: string) =>
+        Object.values(span.attributes.find(entry => entry.key === key)?.value ?? {})[0];
+      const devKey = 'adf.development.attempt';
+      const reflections = spans.filter(span => span.name === 'adf.reflection');
+      expect(reflections).toHaveLength(3);
+      const timedOut = reflections.find(span => attr(span, 'adf.failure.kind') === 'timeout');
+      expect(timedOut && attr(timedOut, 'adf.outcome')).toBe('failed');
+      for (const reflection of reflections) {
+        const attempt = attr(reflection, devKey);
+        expect(attempt).toBeDefined();
+        expect(attr(reflection, 'adf.outcome')).toBe(
+          reflection === timedOut ? 'failed' : 'completed',
+        );
+        for (const stage of ['generate', 'evaluate']) {
+          expect(
+            spans.some(
+              span =>
+                span.traceId === reflection.traceId &&
+                span.name === 'adf.node' &&
+                attr(span, 'adf.stage') === stage &&
+                attr(span, devKey) === attempt,
+            ),
+          ).toBe(true);
+        }
+      }
+      const approvals = spans.filter(span => span.name === 'adf.approval');
+      expect(approvals.filter(span => attr(span, 'adf.outcome') === 'approved')).toHaveLength(
+        launches.filter(launch => launch.endsWith(':generate')).length,
+      );
+      expect(approvals.filter(span => attr(span, 'adf.outcome') === 'rejected')).toHaveLength(1);
+      expect(
+        approvals.every(span => BigInt(span.endTimeUnixNano) >= BigInt(span.startTimeUnixNano)),
+      ).toBe(true);
+
+      expect(encoded).not.toContain(marker);
+      expect(encoded).not.toContain(improve);
+      expect(encoded).not.toContain('private-reflection-timeout-diagnostic');
+    } finally {
+      vi.unstubAllEnvs();
+      receiver.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
 it('charges before launch and never replenishes interrupted slots after reopening', () => {
   const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-ledger-'));
   const path = join(directory, 'budget.sqlite');
@@ -351,13 +470,21 @@ it.skipIf(!python)(
             expect(request.modelInput).toEqual(expect.stringContaining(baselinePrompt));
             expect(request.modelInput).toEqual(expect.stringContaining('score'));
             expect(request.modelInput).not.toEqual(expect.stringContaining(marker));
+            expect(request.sourceAttempt).toBe(1);
+            expect(request.modelInput).not.toEqual(expect.stringContaining('attemptSlot'));
             return { status: 'ok', value: '```\nfixture-improve\n```' };
           }
           if (request.kind === 'proposal') {
             recorded.push(request.prompt);
             return { status: 'ok', value: null };
           }
-          return { status: 'ok', value: { score: request.prompt === improve ? 3 : 2 } };
+          return {
+            status: 'ok',
+            value: {
+              score: request.prompt === improve ? 3 : 2,
+              attemptSlot: request.prompt === improve ? 2 : 1,
+            },
+          };
         },
       });
       expect(recorded).toStrictEqual([improve]);

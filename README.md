@@ -30,130 +30,19 @@ ADF 是一个本地优先、可编程、可调试的 **Agent 引擎**。它不�
 4. **外部交互（A2X）**：Agent 与现有编译器、评测器、业务系统的稳定通信；
 5. **可观测与自我改进（RSI）底座**：事件级 Tracing、版本归因、离线 Replay 与受控对照。
 
-ADF 就是围绕这五项硬诉求设计的，并且刻意去掉了服务端包袱：单机靠 SQLite + 本地内容寻址存储（CAS）落盘，核心调度内核零外部依赖，拉起一个常驻本地进程就能嵌进现有工具链。
+ADF 以本地进程运行。使用 SQLite 保存检查点与回执，使用本地内容寻址存储（CAS）保存可复核的产物。普通运行不需要配置 A/B 实验。
 
----
+## 当前架构
 
-## 核心设计
+| 职责 | 负责组件 |
+| --- | --- |
+| 图定义、编译、节点推进与检查点 | LangGraph JS |
+| 节点准入、隔离执行、任务回执与产物血缘 | ADF 本机运行时 |
+| 评测约束、对照与是否采纳 | ADF 的评测契约与 EvalGate |
+| 基于开发证据生成提案 | 外部优化器，例如 GEPA |
+| 时间线、执行状态与排障 | 可选 OpenTelemetry，默认关闭 |
 
-### 1. 三层单向解耦：纯函数内核 + 插件层 + 本地运行时
-
-ADF 把「调度决策」和「外部世界」切得很干净：
-
-- **Layer 1 · `@adf/kernel`（纯内核）与 `@adf/experiment`**：`@adf/kernel` 的 `dependencies` 为空，不碰文件、网络、系统时间、随机数，也不解释任意表达式；静态校验、状态推进（`advance`）、事件归约（`applyEvents`）、检查点分叉（`initFork`）和候选选优全是纯函数，只要有历史事件流就能离线重放出一模一样的结果。跨 Run 的 `EvolutionProposal` 与 `EvalGate` 契约则独立收敛在 `@adf/experiment` 中。
-- **Layer 2 · `@adf/plugin-sdk` + 内置插件**：负责把节点配置和资产编译成实际下发的 `CompiledEnvelope`，并驱动具体执行器。目前已内置 `codex@1`、`agy@1`、`shell-exec@1`、`shell-evaluator@1`，以及进程内零子进程开销的 `builtin:router@1`。
-- **Layer 3 · `@adf/runtime` + `@adf/protocol`（本地运行时与 A2X 协议）**：由 `Driver` 协调内核推进、SQLite 单写者短事务、CAS 不可变存储、每轮干净工作目录与进程组停写，对外暴露基于 stdio 的 JSON-RPC 2.0 协议（`adf.rpc/v1`），并附带零第三方依赖的 **Python** 薄客户端。
-
-```mermaid
-flowchart TB
-    subgraph Entry["A2X 外部实验与人机入口"]
-        Host["外部实验程序 / 优化器\nPython 薄客户端 · GEPA 等"]
-        CLI["adf CLI\nYAML 模板 · 人类可读摘要"]
-        Web["本地 Web Inspector (127.0.0.1)\n零构建原生 HTML/ESM · 观测与轻量控制"]
-    end
-
-    subgraph L3["Local Runtime (@adf/runtime · @adf/protocol)"]
-        RPC["adf.rpc/v1 (stdio NDJSON · 幂等键 · eventSeq 补读 · CAS Spill)"]
-        Driver["Local Driver 协调器\nSQLite 单写者短事务 · CAS 内容库 · Git 快照 Ref"]
-        Sup["隔离执行监管器\n干净工作目录 · 进程组停写 · 重启恢复"]
-    end
-
-    subgraph L2["Plugins (@adf/plugin-sdk)"]
-        Agent["Coding Agent: codex@1 · agy@1"]
-        Eval["确定性脚本/评测: shell-exec@1 · shell-evaluator@1"]
-        Router["进程内纯数据路由: builtin:router@1"]
-    end
-
-    subgraph L1["Pure Kernel & Experiment Contracts (@adf/kernel · @adf/experiment)"]
-        Val["DAG 静态校验与数据流分析"]
-        Eng["确定性状态机 (advance / applyEvents / initFork)"]
-        Opt["LoopNode 迭代帧 · Incumbent 选优 · Trajectory / EvalGate 契约"]
-    end
-
-    Host --> RPC
-    CLI --> RPC
-    Web --> RPC
-    RPC --> Driver
-    Driver --> L1
-    Driver --> Sup
-    Driver --> Router
-    Sup --> Agent
-    Sup --> Eval
-    L2 -.->|"编译信封与结果遵循内核契约"| L1
-```
-
-### 2. 无回边 DAG + 4 种正交节点，同时承接「寻优」和「Workflow」
-
-很多图编排框架允许随意拉回边，流程一复杂，上轮留下的脏文件和上下文很快就会串味，也很难推理和调试。
-
-ADF 规定每张 `GraphDef` 都是无环 DAG，只用 4 种原语组合控制流：
-
-- **`exec`**：执行单步——既可以是探索性的 Coding Agent，也可以是 Lowering 之后沉淀下来的确定性编译/评测脚本或 `builtin:router`。
-- **`gate`**：人工卡口。进入时冻结当前输入并暂停，等你查看后决定放行（`pass`）或驳回（`reject`）。
-- **`call`**：复用子图（按 `graphDigest` 静态去重，禁止递归，嵌套深度 ≤ 3）。
-- **`loop`**：所有需要反复尝试的过程都收进有界 `LoopNode`。每轮都会拿到全新的 `iterationFrameId` 和干净工作目录，彻底隔离上轮残留。
-
-借助 `LoopNode`，**结构化流程与目标寻优可以直接组合**：Workflow 里可以嵌 `LoopNode` 做局部寻优或修复，整条 Workflow 也可以作为 `LoopNode` 的循环体按同一评测口径反复迭代。具体由两种内置归约策略覆盖：
-
-- **目标导向寻优（`best_evaluated`）**：每轮候选都必须过独立硬验证（`hardGatePassed === true`），且在同一评测口径下严格优于当前最优时，才会刷新 `Incumbent`。下面就是编译器寻优标杆（标杆 A）的真实走法——即便第 2 轮变慢、第 4 轮把代码改到编译报错，也不会污染第 3 轮拿到的 `C3`：
-
-```mermaid
-flowchart LR
-    Init["冻结基线 IR + 评测口径\nBaseline · evalSpecDigest"] --> R1
-
-    subgraph Loop["LoopNode (maxIterations = 4, best_evaluated)"]
-        direction LR
-        R1["第 1 轮 · C1\n硬校验通过 · 1.10x\nIncumbent = C1"]
-        R2["第 2 轮 · C2\n硬校验通过 · 0.95x (退化)\n保留 C1"]
-        R3["第 3 轮 · C3\n硬校验通过 · 1.35x (新高)\nIncumbent = C3"]
-        R4["第 4 轮 · C4\n编译失败 · hardGatePassed=false\n无分数 · 保留 C3"]
-        R1 --> R2 --> R3 --> R4
-    end
-
-    R4 --> Out["预算耗尽正常收尾\n交付 C3 原始 ArtifactRef 与评测报告\n清理工作区、重启进程后仍可按 digest 取回复验"]
-```
-
-- **结构化研发流（`last_or_early_exit`）**：适合「复现 → 诊断 → 人工确认 → 修复验证」这类日常工作流，验证通过就早停；中途发现思路偏了，也能通过 `abort_iteration` 带上反馈打断当前轮次重来。
-
-运行时还把三类失败拆得很清楚：**信封编译失败**（压根没启动执行器）、**候选本身不达标/编译不过**（记入评测诊断，不动已有 `Incumbent`）、**基础设施故障**（走独立技术重试，不浪费寻优轮次）。
-
-### 3. 为 RSI 铺好底座：调试和自我改进走同一条证据链
-
-大家聊 RSI（Recursive Self-Improvement），很容易一上来就想写一个自动改 Prompt 的 Meta-Agent。但真动手做就会发现，整个 `执行 (a1 → r1, t1) → 提案 (a2) → 验证 (a1 vs a2) → 更新` 闭环里，最先卡住人的往往不是「生成提案」，而是**实验能不能复现、变量控不控得住、改动能不能归因**：
-
-- Prompt、Skill、注入的经验（`memories`）、工具权限、搜索参数甚至 Workflow 拓扑都可能被修改，没版本化就说不清是谁起的作用；
-- 评测脚本或环境悄悄变了，分数涨了也不知道是策略变好还是题变简单了；
-- 改一次策略就从头重跑，成本高，而且前置步骤的随机性会把对照实验搅浑。
-
-所以 ADF 把**日常可调试性**和 **RSI 底座**做成同一套机制：
-
-1. **全资产摘要化 + 免模型 Diff**：Prompt、Skill、经验条目、工具权限全部按 `{ id, version, digest }` 编进 `CompiledEnvelope`。真正调模型前，调用 `preview` 就能看到完整的下发信封和改动前后的字段级 Diff。
-2. **基于事件流的 `Trajectory` 投影**：不另建第二套遥测库，直接从内核事件流纯函数投影出结构化轨迹，清晰记录每轮候选、硬校验失败、人工打断和工具重试——既是排障依据，也是后续从「情景记忆 → 经验条目 → 确定性规则」做反思沉淀的原始素材。
-3. **静止检查点隔离 Fork + 锁死考题的 `EvalGate`**：在任意静止的串行阶段边界（无在途执行时，含 `Loop` 内各轮的步骤边界）都会留存不可变 `RunCheckpoint`。从这里分叉出基线 Fork 和提案 Fork，复用已跑完的前缀（篡改前缀会被直接拦截）、恢复帧栈和剩余预算，在**完全锁定的 `evalSpecDigest`** 下跑完对照，直接给出可追溯的 `accept` 或 `reject`。
-
-一句话总结 ADF 在评测与演化上的铁律：**`generatorEnvelopeDigest` 负责归因，`evalSpecDigest` 负责可比性**。提案永远不能顺手改考题。
-
-```mermaid
-flowchart TB
-    Prefix["已跑完的前缀 (冻结不可篡改)\n例: prepare_baseline 或 Loop 第 1 轮步骤 B 完毕"] --> CP["静止检查点 RunCheckpoint\n恢复帧栈 · 冻结输入 · 剩余预算 · 已有 Incumbent"]
-
-    CP --> Edit["基于 Trajectory 反思，修改未来节点策略\nPrompt · memories[] · 路由阈值\n生成 EvolutionProposal 存入 CAS"]
-    Edit --> Diff["免模型预览 CompiledEnvelope Diff"]
-
-    CP --> Base["基线 Fork (a1)\n原策略 · 锁定 evalSpecDigest"]
-    Diff -->|"确认变更后执行"| Prop["提案 Fork (a2)\n新策略 · 同一 evalSpecDigest"]
-
-    Base --> Gate["EvalGate 受控对照\n核验双侧 bundleDigest 与同一评测基准"]
-    Prop --> Gate
-    Gate --> Result["输出可追溯结论: accept / reject\n原 Run 与原工作区零污染"]
-```
-
-### 4. 几个大家常问的设计取舍
-
-- **为什么不在框架层原生做多 Agent 自由通信（Multi-Agent）？**
-  现在的 Coding Agent Harness（比如 Codex、AGY）内部本身已经支持 Subagent 或树状分解。如果在框架层再叠一层自由对话的 Multi-Agent 拓扑，反而会把状态空间搞失控。ADF 的边界很明确：**框架只管确定性的任务状态机、边界隔离、卡口门禁和产物血缘**，单步内部需要多深度的探索，交给 Agent Harness 自己发挥。
-- **为什么权限不能写在 YAML 或通过浏览器下发？**
-  ADF 坚持**信任边界单向收口于本机宿主**。哪些外部命令可信（`trustedExecution`，按完整节点摘要绑定）、哪些评测脚本可信（`trustedEvaluators`）、允许读取哪些目录（`--allow-read-root`）以及可用的 `codex` / `agy` 路径，全由启动 Driver 时的本机参数和 `--policy` 授予。YAML 模板、提案正文和 Web 请求都无法提权；`codex` 和 `agy` 的凭据也严格按适配器隔离，绝不会漏给 shell 节点。
+判定依据是 ADF 保存的回执、产物和评测报告，不是采样后的 trace。留出集证据不回流到反思。工作流配置、模型提案和 Web 请求都不能扩大本机宿主授予的权限。详见[当前架构](docs/architecture/native-workflow.md)。
 
 ---
 
@@ -205,7 +94,11 @@ node packages/cli/dist/bin.js web --data-dir /tmp/adf-state --policy owner-polic
 - [工单导入对照](benchmarks/workflow-ticket-import/langgraph/README.md)：从同一个检查点比较新旧策略，验证接受、拒绝和重启复核。
 - [编译器 Prompt 演化](benchmarks/gepa-compiler-prompt/README.md)：运行原生 GEPA 离线闭环，不需要 API Key 或旧版产物。
 
-### 4. 从 Python 宿主嵌入调用
+### 4. 查看 OTel 时间线（可选）
+
+按[原生工作流可观测指南](docs/engineering/native-tracing.md)配置本机 OTLP 接收器，例如 Jaeger。当前覆盖原生 CLI 模板及编译器 GEPA 基准。Web Inspector 不是 trace 看板。
+
+### 5. 从 Python 宿主嵌入调用
 
 Python 薄客户端仅依赖标准库。默认 `adf serve-stdio` 使用宿主预先登记的本机流程：
 
@@ -222,16 +115,16 @@ node packages/cli/dist/bin.js serve-stdio --registry profiles.json --data-dir /t
 ```text
 adf/
 ├── packages/
-│   ├── kernel/          # 零依赖纯函数内核（DAG 校验、状态机、Loop/Incumbent、Fork、Trajectory）
+│   ├── kernel/          # 零依赖数据、摘要与执行证据契约
 │   ├── experiment/      # 跨 Run 实验与 RSI 契约（EvolutionProposal、EvalGateSpec、EvalGateVerdict）
 │   ├── plugin-sdk/      # 插件接口与 CompiledEnvelope Diff
-│   ├── protocol/        # adf.rpc/v1 线协议（NDJSON、CAS Spill、错误码、服务端分发）
-│   ├── runtime/         # SQLite 单写者存储、CAS/Git 快照、OS 隔离监管、内置插件（codex/agy/shell/router）
-│   └── cli/             # adf CLI、YAML 模板展开器与零构建本地 Web Inspector
+│   ├── protocol/        # 本机入口共享的协议类型与校验
+│   ├── runtime/         # 原生图适配、隔离执行、回执、CAS、可选 OTel
+│   └── cli/             # adf CLI、原生 YAML 参数、本地 Web Inspector
 ├── clients/             # Python 薄客户端与 conformance 测试矩阵
 ├── fixtures/            # Stage 1 黄金夹具、摘要向量与静态校验负向用例
 ├── benchmarks/          # 原生编译器寻优、GEPA Prompt 演化和工单导入对照
-└── docs/                # 产品蓝图、架构概设、Stage 1~3 详设与编码规范
+└── docs/                # 现行架构、使用指南、历史设计与工程规范
 ```
 
 ---
@@ -248,10 +141,9 @@ v1 刻意把边界收得很紧，先把单机与底座做扎实：
 
 ## 设计文档
 
-- 产品蓝图与验收标杆：[docs/prd/agent-driver-v1.md](docs/prd/agent-driver-v1.md)
-- 架构概设与核心契约：[docs/architecture/agent-driver-v1.md](docs/architecture/agent-driver-v1.md)
-- Stage 1 · Pure Kernel 规格：[docs/design/stage1-kernel-spec.md](docs/design/stage1-kernel-spec.md)
-- Stage 2 · Runtime 与协议规格：[docs/design/stage2-runtime-spec.md](docs/design/stage2-runtime-spec.md)
-- Stage 3 · 客户端、模板与 Web Inspector 规格：[docs/design/stage3-spec.md](docs/design/stage3-spec.md)
+- 当前架构与边界：[原生工作流架构](docs/architecture/native-workflow.md)
+- 本机 CLI、配置与恢复：[原生工作流迁移记录](docs/design/native-workflow-migration.md#local-owner-cli)
+- 可观测性：[原生工作流 OTel 指南](docs/engineering/native-tracing.md)
+- 历史 Driver / IR / RPC：[固定归档与复现方法](docs/engineering/legacy-archive.md)
 - 编码与可读性规范：[docs/engineering/coding-standards.md](docs/engineering/coding-standards.md)
 - Linux 兼容性与隔离说明：[docs/engineering/linux-compatibility.md](docs/engineering/linux-compatibility.md) · [docs/engineering/unisolated-deployment.md](docs/engineering/unisolated-deployment.md)

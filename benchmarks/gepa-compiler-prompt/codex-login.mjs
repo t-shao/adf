@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
@@ -38,31 +38,59 @@ function withIsolatedLogin(executable, home, action) {
     const auth = join(staged, 'auth.json');
     copyFileSync(join(home, 'auth.json'), auth);
     chmodSync(auth, 0o600);
-    const run = (args, options, probe = false) => {
-      const command = isolatedAgentCommand({
-        ...codexIsolationPolicy(executable, args, workspace, undefined, probe),
-        protectedPrefixes: [],
-        privateReadRoots: [join(home, 'auth.json')],
-      });
+    const commandFor = (args, probe = false) => isolatedAgentCommand({
+      ...codexIsolationPolicy(executable, args, workspace, undefined, probe),
+      protectedPrefixes: [],
+      privateReadRoots: [join(home, 'auth.json')],
+    });
+    const options = {
+      cwd: workspace,
+      env: {
+        HOME: workspace,
+        CODEX_HOME: staged,
+        TMPDIR: workspace,
+        XDG_CONFIG_HOME: workspace,
+        PATH: '/usr/bin:/bin:/opt/homebrew/bin',
+        LANG: 'C.UTF-8',
+      },
+    };
+    const run = (args, probeOptions, probe = false) => {
+      const command = commandFor(args, probe);
       return spawnSync(command.executable, command.args, {
-        cwd: workspace,
-        env: {
-          HOME: workspace,
-          CODEX_HOME: staged,
-          TMPDIR: workspace,
-          XDG_CONFIG_HOME: workspace,
-          PATH: '/usr/bin:/bin:/opt/homebrew/bin',
-          LANG: 'C.UTF-8',
-        },
-        encoding: 'utf8',
-        maxBuffer: 16 * 1024,
-        killSignal: 'SIGKILL',
-        ...options,
+        ...options, encoding: 'utf8', maxBuffer: 16 * 1024, killSignal: 'SIGKILL', ...probeOptions,
       });
     };
-    return action(run, workspace);
-  } finally {
+    const runReflection = (args, input) => new Promise((resolve, reject) => {
+      const command = commandFor(args);
+      const child = spawn(command.executable, command.args, {
+        ...options, stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      let timedOut = false;
+      const deadline = setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, 120_000);
+      child.stdin.on('error', () => { /* A closed stdin is checked by the child exit. */ });
+      child.once('error', () => {
+        clearTimeout(deadline);
+        reject(new Error('Codex reflection failed'));
+      });
+      child.once('close', code => {
+        clearTimeout(deadline);
+        if (timedOut) reject(Object.assign(new Error('Codex reflection timed out'), { code: 'ETIMEDOUT' }));
+        else if (code !== 0) reject(new Error('Codex reflection failed'));
+        else resolve();
+      });
+      child.stdin.end(input);
+    });
+    const result = action(run, workspace, runReflection);
+    if (result instanceof Promise)
+      return result.finally(() => rmSync(workspace, { recursive: true, force: true }));
     rmSync(workspace, { recursive: true, force: true });
+    return result;
+  } catch (error) {
+    rmSync(workspace, { recursive: true, force: true });
+    throw error;
   }
 }
 
@@ -78,13 +106,13 @@ export function checkCodexLogin(executable, home) {
 }
 
 export function reflectWithCodex(executable, home, model, input) {
-  return withIsolatedLogin(executable, home, (run, workspace) => {
+  return withIsolatedLogin(executable, home, async (_run, workspace, runReflection) => {
     const output = join(workspace, 'reflection.txt');
     const prompt =
       typeof input === 'string'
         ? input
         : `Follow these ordered GEPA messages and return the requested text.\n${JSON.stringify(input)}`;
-    const result = run(
+    await runReflection(
       [
         '-a',
         'never',
@@ -111,10 +139,8 @@ export function reflectWithCodex(executable, home, model, input) {
         output,
         '-',
       ],
-      { input: prompt, timeout: 120_000, stdio: ['pipe', 'ignore', 'ignore'] },
+      prompt,
     );
-    if (result.error?.code === 'ETIMEDOUT') throw new Error('Codex reflection timed out');
-    if (result.status !== 0) throw new Error('Codex reflection failed');
     const response = lstatSync(output, { throwIfNoEntry: false });
     if (!response?.isFile()) throw new Error('Codex reflection produced no response file');
     if (response.size > 16_384) throw new Error('Codex reflection exceeded 16 KiB');

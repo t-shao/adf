@@ -1,6 +1,6 @@
 type Request =
   | { kind: 'evaluate' | 'proposal'; prompt: string }
-  | { kind: 'reflect'; modelInput: unknown };
+  | { kind: 'reflect'; modelInput: unknown; sourceAttempt?: number | null };
 
 export function readGepaVersion(python: string): string;
 

@@ -12,6 +12,7 @@ import {
   type CompilerOptSpec,
   createCompilerOptGraph,
 } from './compiler-opt.js';
+import { traceNative } from './tracing.js';
 
 /** Owner-internal one-candidate benchmark, not a generic public fork API. */
 export interface CompilerPromptPairPlan {
@@ -231,33 +232,35 @@ export function createCompilerPromptPair(
   }
 
   async function run() {
-    const checkpoint = await cohort.prepareSource();
-    for (const arm of arms)
-      await cohort.runArm(arm, checkpoint, () => controls.arm(arm, plan.prompts[arm]));
-    return read(checkpoint);
+    return traceNative('workflow', 'compiler-prompt-pair', async () => {
+      const checkpoint = await cohort.prepareSource();
+      for (const arm of arms)
+        await cohort.runArm(arm, checkpoint, () => controls.arm(arm, plan.prompts[arm]));
+      return read(checkpoint);
+    });
   }
 
   async function compare(
     expectedCheckpoint: string,
     loadReport: (ref: CompilerArtifact) => Promise<ArtifactRef>,
   ) {
-    const pair = await read(expectedCheckpoint);
-    const [before, after] = await Promise.all(
-      [pair.baseline, pair.proposed].map(arm =>
-        readCompilerPromptReport(arm, plan.spec.evalSpecDigest, loadReport),
-      ),
-    );
-    if (!before || !after) throw new Error('Missing compiler prompt report');
-    if (!before.evalReport.hardGatePassed || !after.evalReport.hardGatePassed)
-      return {
-        comparable: false as const,
-        reason: 'hard_gate_failed',
-        sourceCheckpoint: pair.sourceCheckpoint,
-      };
-    return {
-      comparable: true as const,
-      sourceCheckpoint: pair.sourceCheckpoint,
-      verdict: evaluateEvalGate(
+    return traceNative('eval_gate', 'compiler-prompt-pair', async span => {
+      const pair = await read(expectedCheckpoint);
+      const [before, after] = await Promise.all(
+        [pair.baseline, pair.proposed].map(arm =>
+          readCompilerPromptReport(arm, plan.spec.evalSpecDigest, loadReport),
+        ),
+      );
+      if (!before || !after) throw new Error('Missing compiler prompt report');
+      if (!before.evalReport.hardGatePassed || !after.evalReport.hardGatePassed) {
+        span.setAttribute('adf.outcome', 'hard_gate_failed');
+        return {
+          comparable: false as const,
+          reason: 'hard_gate_failed',
+          sourceCheckpoint: pair.sourceCheckpoint,
+        };
+      }
+      const verdict = evaluateEvalGate(
         {
           gateId: identity,
           evalSpecDigest: plan.spec.evalSpecDigest,
@@ -267,8 +270,10 @@ export function createCompilerPromptPair(
         },
         before,
         after,
-      ),
-    };
+      );
+      span.setAttribute('adf.outcome', verdict.decision);
+      return { comparable: true as const, sourceCheckpoint: pair.sourceCheckpoint, verdict };
+    });
   }
 
   return { run, read, compare };

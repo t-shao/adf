@@ -3,9 +3,9 @@
 本仓库是 **ADF（Agent Driver Framework）** 的 monorepo。所有人类开发者与 AI 编码代理在改动代码前均须遵守以下约束：
 
 ## 1. 核心架构基准
-- 产品蓝图：`docs/prd/agent-driver-v1.md`
-- 架构概设：`docs/architecture/agent-driver-v1.md`
-- Stage 1 内核详设：`docs/design/stage1-kernel-spec.md`
+- 当前架构：`docs/architecture/native-workflow.md`
+- 本机入口兼容约束：`docs/design/native-workflow-migration.md#local-owner-cli`
+- 旧 Driver、IR 和旧协议的历史设计仅用于归档复现，不是当前规格：`docs/engineering/legacy-archive.md`
 - 编码与可读性规范：`docs/engineering/coding-standards.md`
 
 ## 2. 铁律
@@ -18,6 +18,8 @@
 - 用 LangGraph `StateGraph` 作为新工作流的单一流程定义和执行入口。不要为同一条新流程维护第二份 YAML 或 IR，也不要增加第二个调度器。
 - 凡是实际启动任务的节点，复用受信执行器和 ADF 的回执及产物契约。普通运行不要求填写 A/B 参数；受控实验才锁定基线、可改范围、评测与验收条件。
 - 保持原生 YAML、检查点和运行路径兼容。旧 IR 和旧检查点仅在固定归档中复现。不能用动态派发的图并发参数代替设备队列配额。本分支的 LangGraph JS 1.8.1 在 `maxConcurrency: 1` 下可能漏跑 `Send`；未验证修复前拒绝该组合。
+
+- OTel 只记录可观测信号，不参与执行、恢复或验收。完整开发证据保留在宿主持久存储中；留出证据不送入反思。
 
 ## 3. 提交前必须通过的检查命令
 ```bash

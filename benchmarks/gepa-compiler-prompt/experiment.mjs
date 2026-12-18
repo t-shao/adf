@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
+import { linkNativeRun, traceNative, traceNativeDevelopment } from '../../packages/runtime/dist/native/owner-api.js';
 import { digest } from '../digest.mjs';
 import { runOptimizer } from './bridge.mjs';
 import { Ledger, limits, lockDirectory } from './ledger.mjs';
@@ -40,21 +41,41 @@ async function development(host, ledger, prompt) {
   const cached = ledger
     .rows('dev')
     .find(row => row.request.promptDigest === promptDigest && row.result !== undefined);
-  if (cached) return ok(feedback(cached.result));
+  if (cached) return ok({ ...feedback(cached.result), attemptSlot: cached.slot });
   const slot = ledger.reserve('dev', { prompt, promptDigest });
   if (slot === undefined) return budget;
 
-  const result = await nativeDevelopment(host, ledger, { prompt, promptDigest, slot });
-  ledger.finish('dev', slot, result);
-  return ok(feedback(result));
+  return traceNativeDevelopment(slot, async span => {
+    const result = await nativeDevelopment(host, ledger, { prompt, promptDigest, slot });
+    ledger.finish('dev', slot, result);
+    span.setAttribute('adf.outcome', result.hardGatePassed ? 'passed' : 'hard_gate_failed');
+    return ok({ ...feedback(result), attemptSlot: slot });
+  });
 }
 
-async function reflection(host, ledger, modelInput) {
-  const slot = ledger.reserve('reflect', { inputDigest: computeCanonicalDigest(modelInput) });
+async function reflection(host, ledger, modelInput, sourceAttempt) {
+  const attempt = Number.isSafeInteger(sourceAttempt) && ledger.rows('dev').some(
+    row => row.slot === sourceAttempt && row.result !== undefined,
+  ) ? sourceAttempt : undefined;
+  const slot = ledger.reserve('reflect', {
+    inputDigest: computeCanonicalDigest(modelInput),
+    ...(attempt === undefined ? {} : { sourceAttempt: attempt }),
+  });
   if (slot === undefined) return budget;
-  const reply = checkPrompt(await host.reflect(modelInput, slot));
-  ledger.finish('reflect', slot, { replyDigest: digest(reply) });
-  return ok(reply);
+  return traceNative('reflection', 'gepa', async span => {
+    span.setAttribute('adf.reflection.slot', slot);
+    if (attempt !== undefined) span.setAttribute('adf.development.attempt', attempt);
+    try {
+      const reply = checkPrompt(await host.reflect(modelInput, slot));
+      ledger.finish('reflect', slot, { replyDigest: digest(reply) });
+      span.setAttribute('adf.outcome', 'completed');
+      return ok(reply);
+    } catch (error) {
+      if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError')
+        span.setAttribute('adf.failure.kind', 'timeout');
+      throw error;
+    }
+  });
 }
 
 async function search(host, ledger) {
@@ -79,7 +100,7 @@ async function search(host, ledger) {
     transcript: join(host.directory, 'optimizer.ndjson'),
     callback: message => {
       if (message.kind === 'evaluate') return development(host, ledger, message.prompt);
-      if (message.kind === 'reflect') return reflection(host, ledger, message.modelInput);
+      if (message.kind === 'reflect') return reflection(host, ledger, message.modelInput, message.sourceAttempt);
       const prompt = checkPrompt(message.prompt);
       ledger.recordProposal(digest(prompt), prompt);
       return ok(null);
@@ -238,12 +259,15 @@ export async function runExperiment(host) {
   mkdirSync(host.directory, { mode: 0o700, recursive: true });
   const unlock = lockDirectory(host.directory);
   try {
-    const ledger = new Ledger(join(host.directory, 'budget.sqlite'));
-    try {
-      return await execute(host, ledger);
-    } finally {
-      ledger.close();
-    }
+    return await traceNative('workflow', 'gepa-compiler-prompt', async () => {
+      linkNativeRun(host.directory, 'gepa-compiler-prompt');
+      const ledger = new Ledger(join(host.directory, 'budget.sqlite'));
+      try {
+        return await execute(host, ledger);
+      } finally {
+        ledger.close();
+      }
+    });
   } finally {
     unlock();
   }

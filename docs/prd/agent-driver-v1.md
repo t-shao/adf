@@ -1,5 +1,8 @@
 # ADF（Agent Driver Framework）v1 产品蓝图与验收规范
 
+> 历史设计：以下说明记录旧 Driver 时代的方案，不作为当前运行时或接口规格。
+> 当前行为见[原生工作流架构](../architecture/native-workflow.md)；旧版本复现见[固定归档](../engineering/legacy-archive.md)。
+
 > **文档状态**：`Approved Baseline (v1.0 · Refocused on Agent Engine)`  
 > **范围收敛说明**：当前主线聚焦于「本地可编程、可调试的多工作流 Agent 引擎 + 外部演化实验（如 GEPA）底座」。C++/Rust 薄客户端与浏览器端重型工作流编辑/双 Fork 发起向导已从主线裁剪（保留在 Git 历史中），Web 收敛为观测 + 轻量控制（Inspector），客户端聚焦 Python 与 CLI/stdio RPC。  
 > **核心定位**：面向单人单机起步的 **Agent Engine（Capability Driver）**；以「可调试性」与「RSI（自我改进）底座」为双一等公民，统一承载**目标导向优化**与**结构化 Workflow**。  

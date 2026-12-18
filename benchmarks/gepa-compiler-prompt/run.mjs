@@ -12,6 +12,7 @@ import {
   inspectIsolationCapabilities,
   resolveHostTool,
 } from '../../packages/runtime/dist/index.js';
+import { withNativeOtel } from '../../packages/runtime/dist/native/owner-api.js';
 import { digest } from '../digest.mjs';
 import { readGepaVersion } from './bridge.mjs';
 import { checkCodexLogin, codexLoginHome, reflectWithCodex } from './codex-login.mjs';
@@ -203,7 +204,7 @@ async function main(values) {
       } finally { terminal.close(); }
     },
   });
-  return runExperiment({
+  return withNativeOtel(() => runExperiment({
     mode: 'real',
     python,
     directory,
@@ -214,7 +215,7 @@ async function main(values) {
     reflect: reuseLogin
       ? input => reflectWithCodex(executable, authHome, controls.reflectionModel, input)
       : reflectWithApi,
-  });
+  }));
 }
 
 const { values } = parseArgs({ options });
