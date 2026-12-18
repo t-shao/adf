@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { computeCanonicalDigest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
+
 import { expect, it } from 'vitest';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
@@ -168,3 +169,48 @@ it('correlates CLI restarts without exporting inputs or changing receipts', asyn
     rmSync(workspace, { recursive: true, force: true });
   }
 }, 40_000);
+
+it('does not forward ambient collector credentials to the ADF endpoint', async () => {
+  const requests: (string | undefined)[] = [];
+  const receiver = createServer((request, response) => {
+    requests.push(request.headers.authorization);
+    request.resume();
+    response.end('{}');
+  });
+  receiver.listen(0, '127.0.0.1');
+  try {
+    await once(receiver, 'listening');
+    const address = receiver.address();
+    if (!address || typeof address === 'string') throw new Error('No local trace receiver');
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith('OTEL_EXPORTER_OTLP_')),
+    );
+    const program = `
+      import { traceNative, withNativeOtel } from ${JSON.stringify(new URL('../../runtime/dist/native/owner-api.js', import.meta.url).href)};
+      const value = await withNativeOtel(async () => traceNative('workflow', 'test-probe', () => 'unchanged'));
+      console.log(value);
+    `;
+    const run = (specific: Record<string, string> = {}) =>
+      execute(process.execPath, ['--input-type=module', '-e', program], {
+        env: {
+          ...env,
+          ADF_OTEL_ENDPOINT: `http://127.0.0.1:${address.port}/v1/traces`,
+          OTEL_TRACES_SAMPLER: 'always_on',
+          ...specific,
+        },
+      });
+    expect((await run()).stdout.trim()).toBe('unchanged');
+    expect(requests).toEqual([undefined]);
+    for (const prefix of ['OTEL_EXPORTER_OTLP_', 'OTEL_EXPORTER_OTLP_TRACES_']) {
+      for (const setting of ['HEADERS', 'CERTIFICATE', 'CLIENT_CERTIFICATE', 'CLIENT_KEY']) {
+        const result = await run({ [prefix + setting]: 'authorization=do-not-copy' });
+        expect(result.stdout.trim()).toBe('unchanged');
+        expect(result.stderr).toContain('conflicting ambient OTLP');
+        expect(result.stderr).not.toContain('do-not-copy');
+      }
+    }
+    expect(requests).toEqual([undefined]);
+  } finally {
+    receiver.close();
+  }
+}, 30_000);

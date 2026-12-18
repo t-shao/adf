@@ -40,9 +40,12 @@ Without `ADF_OTEL_ENDPOINT`, the CLI does not initialize or contact a backend,
 even if a standard OTLP endpoint is already set in the environment. An unavailable
 backend does not alter task or evaluation results. The CLI does not export Prompt
 texts, source, stdout/stderr, approval contents, raw exceptions, or artifact IDs.
-Use a trusted receiver. The OTLP SDK can inherit standard OTLP headers and
-client TLS credentials from the process environment; do not reuse another
-collector's credentials with the ADF endpoint. Tracing does not authorize data export.
+Use a trusted receiver. The local CLI disables trace export if the process
+also sets generic or trace-specific OTLP headers or TLS certificate/key
+settings. This prevents forwarding credentials intended for another
+collector. The workflow still runs. For authenticated export, use a trusted
+local collector or configure the OTLP provider in an embedding process.
+Tracing does not authorize data export.
 
 The ticket benchmark's separate process, Web, stdio, model transcripts,
 and system logs/metrics are outside this first slice. Templates, checkpoints,
