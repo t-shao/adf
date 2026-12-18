@@ -30,21 +30,25 @@ def request(kind, **payload):
 
 class HostAdapter:
     propose_new_texts = None
+    source_attempt = None
 
     def evaluate(self, batch, candidate, capture_traces=False):
         if batch != [DEVELOPMENT] or set(candidate) != {"prompt"}:
             raise ValueError("Expected one development item and one Prompt component")
-        feedback = request("evaluate", prompt=candidate["prompt"])
+        evaluation = request("evaluate", prompt=candidate["prompt"])
+        feedback = {key: value for key, value in evaluation.items() if key != "attemptSlot"}
         return EvaluationBatch(
             outputs=[feedback],
             scores=[feedback["score"]],
-            trajectories=[feedback] if capture_traces else None,
+            trajectories=[(feedback, evaluation.get("attemptSlot"))] if capture_traces else None,
         )
 
     def make_reflective_dataset(self, candidate, eval_batch, components_to_update):
         if components_to_update != ["prompt"]:
             raise ValueError("Unexpected reflection components")
-        return {"prompt": [{"Feedback": feedback} for feedback in eval_batch.trajectories]}
+        self.source_attempt = None
+        [(feedback, self.source_attempt)] = eval_batch.trajectories
+        return {"prompt": [{"Feedback": feedback}]}
 
 
 class RpcLogger:
@@ -65,11 +69,14 @@ def optimize(config):
     if installed != EXPECTED_VERSION:
         raise RuntimeError(f"Expected gepa=={EXPECTED_VERSION}, got {installed}")
     reflected = 0
+    adapter = HostAdapter()
 
     def reflect(model_input):
         nonlocal reflected
         reflected += 1
-        return request("reflect", modelInput=model_input)
+        source_attempt = adapter.source_attempt
+        adapter.source_attempt = None
+        return request("reflect", modelInput=model_input, sourceAttempt=source_attempt)
 
     def deterministic_proposer(candidate, reflective_dataset, components_to_update):
         if components_to_update != ["prompt"]:
@@ -86,7 +93,7 @@ def optimize(config):
             seed_candidate={"prompt": config["baselinePrompt"]},
             trainset=[DEVELOPMENT],
             valset=[DEVELOPMENT],
-            adapter=HostAdapter(),
+            adapter=adapter,
             callbacks=[ProposalRecorder()],
             logger=RpcLogger(),
             reflection_minibatch_size=1,

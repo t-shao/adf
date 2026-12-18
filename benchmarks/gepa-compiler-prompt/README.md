@@ -91,3 +91,22 @@ the shown prompt, model, permissions and exact compiled envelope. Reopening
 a completed run reads the saved checkpoints and evaluation evidence without
 rerunning either arm. Use a fresh private state directory for the native
 benchmark; old Driver checkpoints are not converted.
+
+### Optional OTel diagnostics
+
+Set `ADF_OTEL_ENDPOINT` to a complete OTLP/HTTP trace endpoint (for example,
+`http://127.0.0.1:4318/v1/traces`). Tracing remains opt-in. The real benchmark
+emits separate `adf.approval` spans for fresh, interactive Codex launch
+decisions and `adf.reflection` spans for charged GEPA reflection calls.
+Reusing a recorded approval does not create a second wait span. Reflection
+distinguishes a completed reply from a failure; timeouts carry the
+`adf.failure.kind=timeout` classification.
+
+Group spans by the root's `adf.run.correlation_id`. Within that run,
+`adf.development.attempt` is the development ledger slot. It is shared by the
+development work and the reflection that used that attempt; it is not a
+global workflow ID. A cached evaluation preserves its original slot without
+re-executing the node. Keep the prompt, visible session transcript, candidate,
+and evaluation evidence in the owner-controlled run records, not in OTel.
+Sampling or collector errors can omit spans. The durable ledger and
+evaluation reports remain authoritative.

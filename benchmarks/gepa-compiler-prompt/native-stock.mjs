@@ -7,7 +7,7 @@ import {
   computeCanonicalDigest,
 } from '../../packages/kernel/dist/index.js';
 import { BlobStore, Compiler, PluginRegistry } from '../../packages/runtime/dist/index.js';
-import { NativeExecutionDeclined, NativeReceipts, NativeSupervisedShell, compilerOptWorkerOperations } from '../../packages/runtime/dist/native/owner-api.js';
+import { NativeExecutionDeclined, NativeReceipts, NativeSupervisedShell, compilerOptWorkerOperations, traceNativeApproval } from '../../packages/runtime/dist/native/owner-api.js';
 import { digest } from '../digest.mjs';
 import { checkPrompt, nativeCompilerNodes, source, sourceDigest } from './workflow.mjs';
 
@@ -105,13 +105,15 @@ export function createNativeStockAdapter({ directory, settings, credentials, app
               };
               let decision = receipts.readDecision(key, 'codex-launch-v1');
               if (decision === undefined) {
-                decision = (await approve({
+                const approval = {
                   step: request.role,
                   model: settings.model,
                   prompt: blobs.read(request.node.config.promptRef.digest, 16_384).toString(),
                   permissions: 'read-only',
                   envelopeDigest: expectedEnvelopeDigest,
-                })) === true ? 'approve' : 'reject';
+                };
+                const approved = await traceNativeApproval(async () => (await approve(approval)) === true);
+                decision = approved ? 'approve' : 'reject';
                 receipts.recordDecision(key, 'codex-launch-v1', decision);
               }
               if (decision !== 'approve') throw new NativeExecutionDeclined();

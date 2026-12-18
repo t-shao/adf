@@ -1,9 +1,34 @@
 import { isGraphInterrupt } from '@langchain/langgraph';
-import { type Span, SpanStatusCode, trace } from '@opentelemetry/api';
+import { context, createContextKey, type Span, SpanStatusCode, trace } from '@opentelemetry/api';
 
 const tracer = trace.getTracer('adf.native');
 
-type TraceKind = 'workflow' | 'node' | 'executor' | 'eval_gate';
+type TraceKind =
+  | 'workflow'
+  | 'node'
+  | 'executor'
+  | 'eval_gate'
+  | 'development'
+  | 'reflection'
+  | 'approval';
+const developmentAttempt = createContextKey('adf.development.attempt');
+
+export function traceNativeDevelopment<Result>(
+  slot: number,
+  operation: (span: Span) => Result,
+): Result {
+  return context.with(context.active().setValue(developmentAttempt, slot), () =>
+    traceNative('development', 'compiler-prompt', operation),
+  );
+}
+
+export function traceNativeApproval(operation: () => Promise<boolean>): Promise<boolean> {
+  return traceNative('approval', 'codex-launch', async span => {
+    const approved = await operation();
+    span.setAttribute('adf.outcome', approved ? 'approved' : 'rejected');
+    return approved;
+  });
+}
 
 /** Use only static, framework-owned stages. Never attach arbitrary arguments or errors. */
 export function traceNative<Result>(
@@ -12,6 +37,9 @@ export function traceNative<Result>(
   operation: (span: Span) => Result,
 ): Result {
   return tracer.startActiveSpan(`adf.${kind}`, { attributes: { 'adf.stage': stage } }, span => {
+    const slot = context.active().getValue(developmentAttempt);
+    if (typeof slot === 'number' && Number.isSafeInteger(slot) && slot > 0)
+      span.setAttribute('adf.development.attempt', slot);
     const fail = (error: unknown) => {
       if (isGraphInterrupt(error)) span.setAttribute('adf.outcome', 'waiting_approval');
       else {

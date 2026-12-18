@@ -13,7 +13,7 @@ export { NativeReceipts } from './receipts.js';
 export { NativeExecutionDeclined } from './review.js';
 export { NativeSupervisedShell } from './supervised-shell.js';
 export { linkNativeRun } from './trace-run.js';
-export { traceNative } from './tracing.js';
+export { traceNative, traceNativeApproval, traceNativeDevelopment } from './tracing.js';
 export {
   bugTriageWorkerOperations,
   compilerOptWorkerOperations,
