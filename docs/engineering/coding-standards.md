@@ -7,10 +7,10 @@
 
 ## 1. 架构与依赖硬边界
 
-1. **`@adf/kernel`（Layer 1）零依赖铁律**：
+1. **`@adf/kernel`零依赖铁律**：
    - `packages/kernel/package.json` 的 `dependencies` 必须保持为空对象 `{}`；
    - `packages/kernel/src/` 内禁止导入任何 Node 内置模块（`node:*`），禁止调用 `Date.now()`、`Math.random()`、全局 `crypto` 或任何外部 IO。
-2. **单向依赖**：`Layer 3 (runtime / protocol / cli / web)` → `Layer 2 (plugins)` → `Layer 1 (@adf/kernel)`，严禁反向依赖。
+2. **单向依赖**：按[工作流架构](../architecture/overview.md)划分职责。LangGraph 是唯一图调度器，插件和执行后端不决定路由，Kernel 不反向依赖宿主。
 3. **规格先行**：任何公开契约、事件结构或调度语义变更必须同步更新 `docs/design/` 中对应规格文档。
 
 ---

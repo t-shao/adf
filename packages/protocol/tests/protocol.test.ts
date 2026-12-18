@@ -29,7 +29,6 @@ const fixtures = JSON.parse(
 };
 const initialized = {
   protocolVersion: 'adf.rpc/v1',
-  irVersion: 'wf.ir/v1',
   driverVersion: '0.1.0',
   dataDir: '/data',
   maxFrameBytes: 1024,
@@ -198,7 +197,7 @@ describe('NDJSON and RPC', () => {
   });
 });
 
-it('keeps native extensions opt-in and never accepts a write notification', async () => {
+it('keeps extensions opt-in and never accepts a write notification', async () => {
   let calls = 0;
   const init = {
     jsonrpc: '2.0',
@@ -207,7 +206,6 @@ it('keeps native extensions opt-in and never accepts a write notification', asyn
     params: {
       clientInfo: { name: 'test', version: '1', language: 'typescript' },
       protocolVersion: 'adf.rpc/v1',
-      irVersions: ['wf.ir/v1'],
       maxFrameBytes: 1024,
     },
   };
@@ -216,11 +214,11 @@ it('keeps native extensions opt-in and never accepts a write notification', asyn
       return initialized;
     },
   });
-  const mutation = { jsonrpc: '2.0', id: 2, method: 'native.submit' };
+  const mutation = { jsonrpc: '2.0', id: 2, method: 'workflow.submit' };
   await old.dispatch(init);
   expect(await old.dispatch(mutation)).toMatchObject({ error: { code: -32601 } });
   const opted = new RpcServer({
-    extensionMethods: { 'native.submit': 'write' },
+    extensionMethods: { 'workflow.submit': 'write' },
     async handle(method) {
       if (method === 'initialize') return initialized;
       calls++;
@@ -229,7 +227,7 @@ it('keeps native extensions opt-in and never accepts a write notification', asyn
   });
   expect(await opted.dispatch(mutation)).toMatchObject({ error: { code: -32001 } });
   await opted.dispatch(init);
-  expect(await opted.dispatch({ jsonrpc: '2.0', method: 'native.submit' })).toMatchObject({
+  expect(await opted.dispatch({ jsonrpc: '2.0', method: 'workflow.submit' })).toMatchObject({
     error: { code: -32600 },
   });
   expect(calls).toBe(0);

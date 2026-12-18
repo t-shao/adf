@@ -3,8 +3,8 @@
 本仓库是 **ADF（Agent Driver Framework）** 的 monorepo。所有人类开发者与 AI 编码代理在改动代码前均须遵守以下约束：
 
 ## 1. 核心架构基准
-- 当前架构：`docs/architecture/native-workflow.md`
-- 本机入口兼容约束：`docs/design/native-workflow-migration.md#local-owner-cli`
+- 当前架构：`docs/architecture/overview.md`
+- 本机入口兼容约束：`docs/design/workflow-host.md#workflow-host-cli`
 - 旧 Driver、IR 和旧协议的历史设计仅用于归档复现，不是当前规格：`docs/engineering/legacy-archive.md`
 - 编码与可读性规范：`docs/engineering/coding-standards.md`
 
@@ -17,7 +17,7 @@
 
 - 用 LangGraph `StateGraph` 作为新工作流的单一流程定义和执行入口。不要为同一条新流程维护第二份 YAML 或 IR，也不要增加第二个调度器。
 - 凡是实际启动任务的节点，复用受信执行器和 ADF 的回执及产物契约。普通运行不要求填写 A/B 参数；受控实验才锁定基线、可改范围、评测与验收条件。
-- 保持原生 YAML、检查点和运行路径兼容。旧 IR 和旧检查点仅在固定归档中复现。不能用动态派发的图并发参数代替设备队列配额。本分支的 LangGraph JS 1.8.1 在 `maxConcurrency: 1` 下可能漏跑 `Send`；未验证修复前拒绝该组合。
+- 保持 YAML 语法及当前格式内的检查点、运行路径与幂等语义稳定。Workflow Host 使用 `adf.workflow-manifest/v1` 和独立版本的回执库。旧格式拒绝加载，禁止自动转换、覆盖或在旧目录重新派发。旧 Driver 与 IR 仅在固定归档中复现。不能用动态派发的图并发参数代替设备队列配额。本分支的 LangGraph JS 1.8.1 在 `maxConcurrency: 1` 下可能漏跑 `Send`；未验证修复前拒绝该组合。
 
 - OTel 只记录可观测信号，不参与执行、恢复或验收。完整开发证据保留在宿主持久存储中；留出证据不送入反思。
 
@@ -38,7 +38,7 @@ pnpm test         # 完整安全门禁 + 全量 Vitest 确定性与回归测试
 - 新增真实系统依赖的测试标记为 `[os-agent]` 或 `[os-candidate]`；纯业务流程不得无理由依赖平台。
 - 工具链、临时目录与平台差异集中管理，禁止在可移植生产代码、测试或 Benchmark 中硬编码个人安装绝对路径。
 - 测试专用 synthetic host 只注册确定性 fixture 数据，使用明显的非 OS 证据标识，不执行 Agent / Candidate / verifier 脚本；生产配置和 RPC 不得选择该夹具。原系统安全断言仍由完整门禁执行。
-- Linux Agent 真实后端为 Bubblewrap；Candidate 为 Bubblewrap + Landlock；任何一层能力预检失败均拒绝。详细宿主条件与 12 项验收见 `docs/engineering/linux-isolation-acceptance.md`。
+- Linux Agent 真实后端为 Bubblewrap；Candidate 为 Bubblewrap + Landlock；任何一层能力预检失败均拒绝。详细宿主条件、原生验收和历史测试矩阵见 `docs/engineering/linux-isolation-acceptance.md`。
 - 上述隔离约定适用于 `standard` 部署与全部验收路径，其中包括不属于任何后端的 `none`。宿主确实无法提供真实隔离时，唯一允许的例外是由 owner 签署
   `consent.json` 后选择的 `unisolated` 部署（见 `docs/engineering/unisolated-deployment.md`）：它是独立部署，不是 `standard` 的降级后端，
   不得冒充或替代 `bubblewrap` / `seatbelt` / `bubblewrap-landlock`，不得作为任何隔离验收证据，也不得与隔离基线比较。

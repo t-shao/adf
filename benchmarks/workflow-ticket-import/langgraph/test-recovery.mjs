@@ -8,7 +8,7 @@ import { workflow } from './workflow.mjs';
 import { taskAdapter } from './task-adapter.mjs';
 const [mode, childDir] = process.argv.slice(2);
 if (!mode) {
-  const dir = mkdtempSync(join(tmpdir(), 'adf-native-recovery-'));
+  const dir = mkdtempSync(join(tmpdir(), 'adf-recovery-'));
   const run = (mode, extra = {}) =>
     spawnSync(process.execPath, [fileURLToPath(import.meta.url), mode, dir], {
       encoding: 'utf8',

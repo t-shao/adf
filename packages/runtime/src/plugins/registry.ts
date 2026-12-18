@@ -1,9 +1,8 @@
 import type { RunnerPlugin } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
-import { agyPlugin } from './agy.js';
-import { codexPlugin } from './codex.js';
+import { agentAdapters } from './agent-adapters.js';
+import { evaluators } from './evaluators.js';
 import { routerPlugin } from './router.js';
-import { shellEvaluatorPlugin } from './shell-evaluator.js';
 import { shellExecPlugin } from './shell-exec.js';
 
 export class PluginRegistry {
@@ -13,9 +12,8 @@ export class PluginRegistry {
     plugins: readonly RunnerPlugin[] = [
       routerPlugin,
       shellExecPlugin,
-      shellEvaluatorPlugin,
-      codexPlugin,
-      agyPlugin,
+      ...evaluators,
+      ...agentAdapters.map(adapter => adapter.plugin),
     ],
   ) {
     for (const plugin of plugins) {

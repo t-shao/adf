@@ -23,7 +23,7 @@ import {
   readBoundedPrivateFile,
 } from '../execution/agy-toolchain.js';
 import { validateAgentBlob } from './agent-output.js';
-import { normalizeSafeRelative, pointers } from './shell-exec.js';
+import { normalizeSafeRelative, pointers } from './process-envelope.js';
 
 export const DEFAULT_AGY_TIMEOUT_MS = 300_000;
 const maxTimeoutMs = 900_000;

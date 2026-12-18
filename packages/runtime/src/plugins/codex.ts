@@ -11,7 +11,7 @@ import {
   type RunnerPlugin,
 } from '@adf/plugin-sdk';
 import { validateAgentBlob } from './agent-output.js';
-import { normalizeSafeRelative, pointers } from './shell-exec.js';
+import { normalizeSafeRelative, pointers } from './process-envelope.js';
 
 export const DEFAULT_CODEX_TIMEOUT_MS = 300_000;
 const lastMessage = 'codex-last-message.txt';

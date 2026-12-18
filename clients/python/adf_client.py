@@ -51,10 +51,11 @@ class Client:
 
     def initialize(self, client_info, max_frame_bytes=DEFAULT_FRAME):
         result = self.call("initialize", {
-            "protocolVersion": "adf.rpc/v1", "irVersions": ["wf.ir/v1"],
+            "protocolVersion": "adf.rpc/v1",
             "clientInfo": client_info, "maxFrameBytes": max_frame_bytes,
         })
         if (result["protocolVersion"] != "adf.rpc/v1"
+                or result.get("capabilities", {}).get("workflow") != "adf.workflow/v1"
                 or not 512 <= result["maxFrameBytes"] <= min(max_frame_bytes, DEFAULT_FRAME)):
             raise ValueError("Incompatible initialization response")
         self.max_frame_bytes = result["maxFrameBytes"]

@@ -70,7 +70,7 @@ function generator(executable, model, prompt) {
   };
 }
 
-export function nativeCompilerNodes(manifest, settings, prompt) {
+export function compilerNodes(manifest, settings, prompt) {
   return {
     prepareBaseline: copy('source', 'baseline'),
     generate: generator(settings.executable, settings.model, prompt),

@@ -32,7 +32,7 @@ export const AGY_RESULT_LIMIT = 4 * 1024 * 1024;
 
 export class TrustedAgyExecutables extends TrustedExecutables {
   constructor(configured: readonly string[] = []) {
-    super('agy', 'AGY', configured);
+    super('agy', 'AGY', configured, true);
   }
 }
 

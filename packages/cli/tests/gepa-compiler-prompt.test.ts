@@ -1,11 +1,19 @@
 import { once } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ArtifactRef } from '@adf/kernel';
+import { type ArtifactRef, computeCanonicalDigest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
-import { traceNativeApproval, withNativeOtel } from '@adf/runtime/native-owner';
+import { traceApproval, withWorkflowOtel } from '@adf/runtime/host';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { expect, it, vi } from 'vitest';
 import { digest } from '../../../benchmarks/digest.mjs';
@@ -140,21 +148,21 @@ const scenarios = [
   { name: 'no-change', prompts: [baselinePrompt, baselinePrompt], chosen: null, score: null },
 ] as const;
 
-type NativeAcceptanceFixture = NonNullable<Parameters<typeof runExperiment>[0]['nativeAcceptance']>;
+type AcceptanceFixture = NonNullable<Parameters<typeof runExperiment>[0]['acceptance']>;
 
-function nativeAcceptanceFixture(
+function acceptanceFixture(
   directory: string,
   launches: string[],
   traceApprovals = false,
-): NativeAcceptanceFixture {
+): AcceptanceFixture {
   const ref = (id: string) => ({ id, version: 1, digest: digest(id) });
   return {
-    identity: 'synthetic-native-gepa-test',
+    identity: 'synthetic-gepa-test',
     source: async checksum => ({ ...ref('source'), digest: checksum }),
     open: async (path, { readOnly, prompts, workload }) => {
       const saver = SqliteSaver.fromConnString(path);
       if (readOnly) saver.db.pragma('query_only=ON');
-      const stage = path.endsWith('native-development.sqlite') ? 'dev' : 'holdout';
+      const stage = path.endsWith('development.sqlite') ? 'dev' : 'holdout';
       expect(workload.testSet.includes(marker)).toBe(stage === 'holdout');
       const record = (value: string) => launches.push(`${stage}:${value}`);
       const assertWritable = () => {
@@ -175,7 +183,10 @@ function nativeAcceptanceFixture(
               generate: async ({ baseline, spec }) => {
                 assertWritable();
                 expect(baseline.id).toBe('shared-draft');
-                if (traceApprovals) expect(await traceNativeApproval(async () => true)).toBe(true);
+                if (traceApprovals)
+                  expect(await traceApproval({ id: 'codex', version: 1 }, async () => true)).toBe(
+                    true,
+                  );
                 record(`${label}:generate`);
                 return {
                   ref: ref(`${spec.runId}-candidate`),
@@ -219,16 +230,21 @@ function nativeAcceptanceFixture(
                     ...(hardPassed ? {} : { failureCategory: 'correctness_failed' }),
                   },
                 };
-                writeFileSync(join(directory, `${report.digest}.json`), JSON.stringify(payload), {
-                  flag: 'wx',
-                });
+                report.digest = computeCanonicalDigest(payload.evalReport);
+                writeFileSync(
+                  join(directory, `${report.digest}.json`),
+                  JSON.stringify({ ...payload, digest: report.digest }),
+                  {
+                    flag: 'wx',
+                  },
+                );
                 return {
                   ref: report,
                   attemptId,
                   candidate: candidate.ref,
                   candidateAttemptId: candidate.attemptId,
                   generatorEnvelopeDigest: candidate.envelopeDigest,
-                  evaluatorEnvelopeDigest,
+                  evaluator: payload.evalReport!.evaluator,
                   evalSpecDigest: workload.digest,
                   hardPassed,
                   metrics: { speedup: score! },
@@ -249,16 +265,34 @@ function nativeAcceptanceFixture(
   };
 }
 
+it('rejects an unversioned experiment before acquiring a lock or running work', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'adf-old-experiment-'));
+  try {
+    const budget = join(directory, 'budget.sqlite');
+    writeFileSync(budget, 'old ledger');
+    const host = defineHost(directory, hostPython(), () => improve);
+    const launches: string[] = [];
+    await expect(
+      runExperiment({ ...host, acceptance: acceptanceFixture(directory, launches) }),
+    ).rejects.toThrow(/new state directory/);
+    expect(launches).toEqual([]);
+    expect(readFileSync(budget, 'utf8')).toBe('old ledger');
+    expect(readdirSync(directory)).toEqual(['budget.sqlite']);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(!python).each(scenarios)(
   'GEPA runs development and holdout without the legacy Driver: $name',
   async scenario => {
-    const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-native-holdout-'));
+    const directory = mkdtempSync(join(tmpdir(), 'adf-gepa-holdout-'));
     try {
       const host = defineHost(directory, python!, slot => scenario.prompts[slot - 1]!);
       const launches: string[] = [];
       const configured = {
         ...host,
-        nativeAcceptance: nativeAcceptanceFixture(directory, launches),
+        acceptance: acceptanceFixture(directory, launches),
       };
       const result = await runExperiment(configured);
       const beforeRestart = [...launches];
@@ -280,8 +314,8 @@ it.skipIf(!python).each(scenarios)(
         return;
       }
       expect(result).toMatchObject({
-        acceptanceBackend: 'native-prompt-pair/v1',
-        developmentBackend: 'native-prompt-cohort/v1',
+        acceptanceBackend: 'prompt-pair/v1',
+        developmentBackend: 'prompt-cohort/v1',
         budgetSpent: { baseline: 1, proposed: 1 },
         acceptance: {
           restartVerified: true,
@@ -332,10 +366,10 @@ it.skipIf(!python)(
       const launches: string[] = [];
       const configured = {
         ...host,
-        nativeAcceptance: nativeAcceptanceFixture(directory, launches, true),
+        acceptance: acceptanceFixture(directory, launches, true),
       };
-      await withNativeOtel(async () => {
-        expect(await traceNativeApproval(async () => false)).toBe(false);
+      await withWorkflowOtel(async () => {
+        expect(await traceApproval({ id: 'codex', version: 1 }, async () => false)).toBe(false);
         const result = await runExperiment(configured);
         expect(result).toMatchObject({
           acceptance: { comparison: { verdict: { decision: 'accept' } } },
@@ -354,12 +388,12 @@ it.skipIf(!python)(
         await expect(
           runExperiment({
             ...timedOut,
-            nativeAcceptance: nativeAcceptanceFixture(failed, []),
+            acceptance: acceptanceFixture(failed, []),
           }),
         ).rejects.toThrow('private-reflection-timeout-diagnostic');
       });
       const encoded = payloads.join('');
-      const id = readFileSync(join(directory, 'native-trace-id'), 'utf8');
+      const id = readFileSync(join(directory, 'trace-id'), 'utf8');
       expect(encoded.split(id)).toHaveLength(3);
       expect(encoded).toContain('adf.eval_gate');
       type WireSpan = {
@@ -401,6 +435,11 @@ it.skipIf(!python)(
         }
       }
       const approvals = spans.filter(span => span.name === 'adf.approval');
+      for (const approval of approvals) {
+        expect(attr(approval, 'adf.stage')).toBe('agent-launch');
+        expect(attr(approval, 'adf.runner.id')).toBe('codex');
+        expect(Number(attr(approval, 'adf.runner.version'))).toBe(1);
+      }
       expect(approvals.filter(span => attr(span, 'adf.outcome') === 'approved')).toHaveLength(
         launches.filter(launch => launch.endsWith(':generate')).length,
       );
@@ -514,7 +553,7 @@ it.skipIf(!python)('keeps an interrupted reflection charge on host restart', asy
       return improve;
     });
     const launches: string[] = [];
-    const configured = { ...host, nativeAcceptance: nativeAcceptanceFixture(directory, launches) };
+    const configured = { ...host, acceptance: acceptanceFixture(directory, launches) };
     await expect(runExperiment(configured)).rejects.toThrow(
       'fixture interruption after durable charge',
     );

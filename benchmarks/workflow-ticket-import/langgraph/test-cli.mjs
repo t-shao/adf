@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { taskAdapter } from './task-adapter.mjs';
 
 const cli = fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url));
-const parent = mkdtempSync(join(tmpdir(), 'adf-native-cli-'));
+const parent = mkdtempSync(join(tmpdir(), 'adf-cli-'));
 const state = join(parent, 'fresh');
 const legacy = join(parent, 'legacy');
 const run = (directory, options = [], testFlags = {}) =>
@@ -42,16 +42,16 @@ try {
     tasks.close();
   }
   mkdirSync(legacy, { mode: 0o700 });
-  const notNative = run(legacy, ['--resume']);
-  assert.notEqual(notNative.status, 0);
-  assert.match(notNative.stderr, /not a native ticket-import run directory/);
-  assert(!existsSync(join(legacy, 'native.lock')));
+  const invalidState = run(legacy, ['--resume']);
+  assert.notEqual(invalidState.status, 0);
+  assert.match(invalidState.stderr, /not a ticket-import run directory/);
+  assert(!existsSync(join(legacy, 'ticket-import.lock')));
   const clean = run(join(parent, 'clean'));
   assert.equal(clean.status, 0, clean.stderr);
   assert.equal(JSON.parse(clean.stdout).hardGatePassed, true);
   console.log(
     JSON.stringify({
-      nativeCli: 'pass',
+      workflowCli: 'pass',
       repeatedAcceptedTask: false,
       terminalReceiptStable: true,
       oldDirectoryUntouched: true,

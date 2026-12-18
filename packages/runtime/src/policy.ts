@@ -6,53 +6,19 @@ import { computeCanonicalDigest, type ExecStepNode, type WorkflowBundle } from '
 import { RpcFault } from '@adf/protocol';
 import type { PolicyProvider } from './compiler.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
+import { type AdapterDebugCredentials, agentAdapters } from './plugins/agent-adapters.js';
+import { isEvaluator } from './plugins/evaluators.js';
 import type { BlobStore } from './storage/blob-store.js';
-
-type Credentials = Readonly<Record<string, string>>;
-
-export interface AdapterDebugCredentials {
-  readonly codex?: Credentials;
-  readonly agy?: Credentials;
-}
-
-export type DebugCredentials = AdapterDebugCredentials | Credentials;
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function credentialName(adapter: 'codex' | 'agy', name: string): boolean {
-  const names =
-    adapter === 'codex'
-      ? ['CODEX_HOME', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY']
-      : ['AGY_HOME', 'GOOGLE_API_KEY', 'GEMINI_API_KEY'];
-  return names.includes(name) || /^ADF_DEBUG_[A-Z0-9_]+$/.test(name);
-}
-
-function scopedCredentials(adapter: 'codex' | 'agy', value: unknown): Credentials {
-  if (!record(value)) {
-    return {};
-  }
-  return Object.fromEntries(
-    Object.entries(value).filter(
-      (entry): entry is [string, string] =>
-        credentialName(adapter, entry[0]) && typeof entry[1] === 'string',
-    ),
+function credentialName(scope: string, name: string): boolean {
+  const adapter = agentAdapters.find(agent => agent.scope === scope);
+  return (
+    !!adapter && (adapter.credentialNames.includes(name) || /^ADF_DEBUG_[A-Z0-9_]+$/.test(name))
   );
-}
-
-export function normalizeDebugCredentials(input?: DebugCredentials): AdapterDebugCredentials {
-  if (!input) {
-    return {};
-  }
-  if (Object.hasOwn(input, 'codex') || Object.hasOwn(input, 'agy')) {
-    return {
-      codex: scopedCredentials('codex', input.codex),
-      agy: scopedCredentials('agy', input.agy),
-    };
-  }
-  // Legacy flat credentials were used by Codex. Never forward them to another adapter.
-  return { codex: scopedCredentials('codex', input) };
 }
 
 interface TrustedNode {
@@ -89,7 +55,7 @@ function readCredentials(value: unknown): AdapterDebugCredentials {
     !record(value) ||
     !Object.entries(value).every(
       ([adapter, credentials]) =>
-        (adapter === 'codex' || adapter === 'agy') &&
+        agentAdapters.some(agent => agent.scope === adapter) &&
         record(credentials) &&
         Object.entries(credentials).every(
           ([name, secret]) => credentialName(adapter, name) && typeof secret === 'string',
@@ -98,7 +64,7 @@ function readCredentials(value: unknown): AdapterDebugCredentials {
   ) {
     throw new Error('Invalid adapter debug credentials');
   }
-  return normalizeDebugCredentials(value as AdapterDebugCredentials);
+  return value as AdapterDebugCredentials;
 }
 
 function trustedNode(node: ExecStepNode, rules: readonly TrustedNode[]): boolean {
@@ -349,7 +315,12 @@ export function loadHostPolicy(path: string): HostPolicy {
   const allowsExecutionNode = (node: ExecStepNode, blobs: BlobStore | undefined): boolean => {
     if (node.runner.id === 'builtin:router' && node.runner.version === 1) return true;
     if (!trustedNode(node, rules)) return false;
-    if (node.runner.id !== 'shell-evaluator' || evaluators === undefined) return true;
+    if (evaluators === undefined) return true;
+    if (
+      !isEvaluator(node.runner) &&
+      !Object.values(node.outputs).some(port => port.kind === 'eval-report')
+    )
+      return true;
     if (!blobs) return false;
     try {
       const manifest = verifyEvalManifest(blobs, String(node.config.evalSpecDigest));

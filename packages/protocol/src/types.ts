@@ -46,7 +46,10 @@ export interface RpcErrorResponse {
 export type RpcResponse<Result = unknown> = RpcSuccessResponse<Result> | RpcErrorResponse;
 export type RpcNotification = Omit<RpcRequest, 'id'>;
 
+export const WORKFLOW_VERSION = 'adf.workflow/v1';
+
 export interface Capabilities {
+  readonly workflow?: typeof WORKFLOW_VERSION;
   readonly blobStaging: boolean;
   readonly preview: boolean;
   readonly durableExecution: boolean;
@@ -55,7 +58,6 @@ export interface Capabilities {
 }
 export interface InitializeParams {
   readonly protocolVersion: string;
-  readonly irVersions: readonly string[];
   readonly clientInfo: {
     readonly name: string;
     readonly version: string;
@@ -65,7 +67,6 @@ export interface InitializeParams {
 }
 export interface InitializeResult {
   readonly protocolVersion: typeof PROTOCOL_VERSION;
-  readonly irVersion: 'wf.ir/v1';
   readonly driverVersion: string;
   readonly dataDir: string;
   readonly maxFrameBytes: number;

@@ -18,16 +18,16 @@ import {
   loadHostPolicy,
   PluginRegistry,
 } from '../../../packages/runtime/dist/index.js';
-import { createBugTriageGraph } from '../../../packages/runtime/dist/native/bug-triage.js';
-import { NativeReceipts } from '../../../packages/runtime/dist/native/receipts.js';
-import { NativeSupervisedShell } from '../../../packages/runtime/dist/native/supervised-shell.js';
-import { bugTriageWorkerOperations } from '../../../packages/runtime/dist/native/worker-operations.js';
+import { createBugTriageGraph } from '../../../packages/runtime/dist/workflow/bug-triage.js';
+import { ReceiptStore } from '../../../packages/runtime/dist/storage/receipt-store.js';
+import { createLocalWorker } from '../../../packages/runtime/dist/worker/local-backend.js';
+import { bugTriageWorkerOperations } from '../../../packages/runtime/dist/workflow/worker-operations.js';
 
 const [mode, dir] = process.argv.slice(2);
 const runId = 'stock-bug-triage';
 const config = { configurable: { thread_id: runId }, recursionLimit: 32, durability: 'sync' };
 if (!mode) {
-  const temp = mkdtempSync(join(tmpdir(), 'adf-stock-native-'));
+  const temp = mkdtempSync(join(tmpdir(), 'adf-stock-'));
   try {
     function invoke(phase, signal = null) {
       const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), phase, temp], {
@@ -112,9 +112,9 @@ if (!mode) {
       { flag: 'wx' },
     );
   const database = join(dir, 'receipts.sqlite');
-  const store = new NativeReceipts(database);
+  const store = new ReceiptStore(database);
   const blobs = new BlobStore(dir);
-  const worker = new NativeSupervisedShell(
+  const worker = createLocalWorker(
     new Compiler(new PluginRegistry(), blobs),
     loadHostPolicy(policyPath),
     blobs,
@@ -142,7 +142,7 @@ if (!mode) {
     try {
       return connection
         .prepare(
-          'SELECT attempt_id,phase,launch_token FROM native_process_receipts ORDER BY execution_seq',
+          'SELECT attempt_id,phase,launch_token FROM process_receipts ORDER BY execution_seq',
         )
         .all();
     } finally {

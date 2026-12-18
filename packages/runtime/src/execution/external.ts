@@ -1,12 +1,4 @@
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import type { ActionIntent, CompiledEnvelope } from '@adf/kernel';
@@ -17,23 +9,19 @@ import {
   type PluginExecuteResult,
 } from '@adf/plugin-sdk';
 import type { Compiler } from '../compiler.js';
-import type { AdapterDebugCredentials } from '../policy.js';
+import {
+  type AdapterDebugCredentials,
+  agentAdapter,
+  agentPrivatePaths,
+} from '../plugins/agent-adapters.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { FileLock } from '../storage/owner-lock.js';
-import {
-  AGY_HOME,
-  AGY_RESULT,
-  AGY_RESULT_LIMIT,
-  isolatedAgyCommand,
-  stageAgyHome,
-} from './agy-toolchain.js';
 import {
   createCapabilities,
   type ExecutionAssets,
   type ExecutionContext,
   workspaceFile,
 } from './capabilities.js';
-import { isolatedCodexCommand, requireCodexDebugCredentials } from './codex-toolchain.js';
 import type { ExecutionRow } from './execution-record.js';
 import {
   candidateIsolationBackend,
@@ -65,7 +53,7 @@ export type StartIntent = Extract<ActionIntent, { kind: 'start' }>;
 function separatedAgentWorkspace(envelope: CompiledEnvelope): boolean {
   const id = envelope.plugin.id;
   const permissions = envelope.toolPermissions?.[id] as { isolation?: unknown } | undefined;
-  return (id === 'codex' || id === 'agy') && permissions?.isolation === 'bubblewrap';
+  return agentAdapter(envelope.plugin) !== undefined && permissions?.isolation === 'bubblewrap';
 }
 
 function agentWorkspaceFromRoot(root: string, envelope: CompiledEnvelope): Workspace {
@@ -245,9 +233,8 @@ export class ExternalExecution {
       throw new Error('Environment variable not permitted');
     }
     const debug = facts.baseline.runMode === 'debug';
-    const codex = envelope.plugin.id === 'codex';
-    const agy = envelope.plugin.id === 'agy';
-    if (debug && (codex || agy)) {
+    const adapter = this.compiler.toolchain(envelope.plugin);
+    if (debug && adapter) {
       const permissions = envelope.toolPermissions?.[envelope.plugin.id] as
         | { isolation?: unknown }
         | undefined;
@@ -255,88 +242,35 @@ export class ExternalExecution {
         throw new Error('Agent isolation changed after confirmation; a new preview is required');
       }
     }
-    const codexCredentials = this.debugCredentials.codex ?? {};
-    const { CODEX_HOME, ...credentials } = codexCredentials;
-    const codexHome = join(workspace.path, '.adf-codex-home');
-    if (debug && codex) {
-      requireCodexDebugCredentials(codexCredentials);
-      mkdirSync(codexHome, { mode: 0o700 });
-      if (CODEX_HOME) {
-        const auth = join(codexHome, 'auth.json');
-        copyFileSync(join(CODEX_HOME, 'auth.json'), auth);
-        chmodSync(auth, 0o600);
-      }
-    }
-    const executable = codex
-      ? this.compiler.trustedCodexExecutables.resolve(spec.executable)
-      : agy
-        ? this.compiler.trustedAgyExecutables.resolve(spec.executable)
-        : spec.executable;
-    if (agy) {
-      const probe = this.compiler.agyVersionProbe.probe(executable, debug);
-      if (
-        probe.agyVersion !== envelope.payload.agyVersion ||
-        executable !== envelope.payload.executable
-      ) {
-        throw new Error('AGY toolchain changed after confirmation');
-      }
-      const frozenRoots = (envelope.toolPermissions?.agy as { readRoots?: unknown } | undefined)
-        ?.readRoots;
-      if (JSON.stringify(frozenRoots) !== JSON.stringify(this.compiler.agyReadRoots)) {
-        throw new Error('AGY read roots changed after confirmation');
-      }
-    }
-    const agyEnvironment = agy
-      ? stageAgyHome(workspace.path, this.debugCredentials.agy ?? {}, debug)
-      : {};
     const control = workspace.managedPath
       ? {
           managedRoot: workspace.managedPath,
-          privateReadRoots: [
-            this.blobs.dataDir,
-            ...[
-              ...(CODEX_HOME ? [join(CODEX_HOME, 'auth.json')] : []),
-              ...(this.debugCredentials.agy?.AGY_HOME ? [this.debugCredentials.agy.AGY_HOME] : []),
-            ]
-              .filter(existsSync)
-              .map(path => realpathSync(path)),
-          ],
+          privateReadRoots: [this.blobs.dataDir, ...agentPrivatePaths(this.debugCredentials)],
         }
       : undefined;
-    const command =
-      debug && agy
-        ? isolatedAgyCommand(
-            executable,
-            spec.args,
-            workspace.path,
-            this.compiler.agyReadRoots,
-            false,
-            control,
-          )
-        : debug && codex
-          ? isolatedCodexCommand(executable, spec.args, workspace.path, control)
-          : { executable, args: spec.args };
+    const command = adapter?.prepare({
+      spec,
+      workspace,
+      envelope,
+      debug,
+      control,
+      credentials: this.debugCredentials[adapter.scope] ?? {},
+    });
     return {
-      ...command,
+      executable: command?.executable ?? spec.executable,
+      args: command?.args ?? spec.args,
       ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
       cwd: spec.cwdRelative ? workspaceFile(workspace.path, spec.cwdRelative) : workspace.path,
       env: {
         ...workspace.env,
         ...this.candidateEnvironment(workspace, spec, debug, envelope),
         ...spec.extraEnv,
-        ...agyEnvironment,
-        ...(debug && codex ? credentials : {}),
-        ...(debug && codex ? { CODEX_HOME: codexHome } : {}),
+        ...command?.env,
       },
       graceMs: this.graceMs,
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
-      ...(agy
-        ? {
-            stdoutPath: join(workspace.managedPath ?? workspace.path, AGY_RESULT),
-            stdoutByteLimit: AGY_RESULT_LIMIT,
-          }
-        : {}),
-      ...(!agy && spec.stdoutRelativePath
+      ...command?.capture,
+      ...(!command?.capture && spec.stdoutRelativePath
         ? { stdoutPath: workspaceFile(workspace.path, spec.stdoutRelativePath, true) }
         : {}),
       ...(spec.stderrRelativePath
@@ -426,11 +360,8 @@ export class ExternalExecution {
     const path = separatedAgentWorkspace(intent.envelope)
       ? agentWorkPath(row.workspace_path)
       : row.workspace_path;
-    if (intent.envelope.plugin.id === 'codex') {
-      rmSync(join(path, '.adf-codex-home'), { recursive: true, force: true });
-    } else if (intent.envelope.plugin.id === 'agy') {
-      rmSync(join(path, AGY_HOME), { recursive: true, force: true });
-    }
+    const adapter = agentAdapter(intent.envelope.plugin);
+    if (adapter) rmSync(join(path, adapter.home), { recursive: true, force: true });
   }
 
   async execute(
@@ -684,10 +615,5 @@ export class ExternalExecution {
     }
     this.clearAdapterCredentials(intent, row);
     return this.recoverStopped(facts, intent, row);
-  }
-
-  isLive(row: ExecutionRow): boolean {
-    const marker = markerOf(row);
-    return !!marker && verifySupervisor(marker);
   }
 }

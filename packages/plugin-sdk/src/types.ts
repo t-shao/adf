@@ -6,6 +6,7 @@ import type {
   AttemptAttribution,
   Binding,
   CompiledEnvelope,
+  EvaluationReportPayload,
   ExecStepNode,
   PortSpec,
   RepoBaseline,
@@ -131,6 +132,8 @@ export interface DryRunExplanation {
 }
 
 export interface RunnerPlugin {
+  /** Host uses this marker to verify the manifest and freeze evaluator-specific tools. */
+  readonly evaluation?: Pick<Evaluator, 'probe'>;
   readonly id: string;
   readonly version: number;
   validateConfig(
@@ -191,3 +194,39 @@ export type PreviewResult =
   | { readonly status: 'no_recorded_envelope'; readonly attemptStatus: Attempt['status'] }
   | { readonly status: 'pending_bindings'; readonly pendingBindings: readonly string[] }
   | { readonly status: 'not_exec' | 'not_awaiting_submit'; readonly message: string };
+
+/** Only observations cross this boundary. The host supplies attribution and report identity. */
+export interface EvaluationMeasurement
+  extends Pick<
+    EvaluationReportPayload,
+    'hardGatePassed' | 'metrics' | 'failureCategory' | 'summary'
+  > {
+  readonly diagnosticsRelativePath?: string;
+}
+
+export interface EvaluationInput {
+  readonly envelope: CompiledEnvelope;
+  readonly manifest: VerifiedEvalManifest;
+  readonly candidate: ArtifactRef;
+}
+
+export type MeasurementReader = Pick<
+  ExecutionCapabilities,
+  'putBlobFromWorkspace' | 'readBlobUtf8'
+>;
+
+/** Trusted, versioned adapter. Recovery may inspect completed output but cannot launch work. */
+export interface Evaluator {
+  probe?(manifest: VerifiedEvalManifest): Readonly<Record<string, string>>;
+  readonly id: string;
+  readonly version: number;
+  measure(
+    input: EvaluationInput,
+    capabilities: ExecutionCapabilities,
+  ): Promise<EvaluationMeasurement>;
+  collect(
+    input: EvaluationInput,
+    result: ManagedProcessResult,
+    reader: MeasurementReader,
+  ): Promise<EvaluationMeasurement>;
+}

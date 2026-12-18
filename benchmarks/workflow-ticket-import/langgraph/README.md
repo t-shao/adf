@@ -56,11 +56,11 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 node benchmarks/workflow-ticket-import/langgraph/test-cli.mjs
 ```
 
-The only named native CLI workflow here is `ticket-import`. It does not load
+The only named CLI workflow here is `ticket-import`. It does not load
 arbitrary JavaScript or convert YAML. A resume uses the same private state
 directory and the same parallel setting; it reuses the persisted LangGraph
-checkpoint and import receipt. `--resume` rejects non-native state without
-opening it as a native graph. Native YAML and stdio use the native owner.
+checkpoint and import receipt. `--resume` rejects non-workflow state without
+opening it as a LangGraph workflow. Template YAML and stdio use the workflow host.
 Legacy runs and their Inspector are available only in the [pinned archive](../../../docs/engineering/legacy-archive.md).
 
 ## Boundaries
@@ -70,7 +70,7 @@ in per-invocation scratch. It is not a way to execute generated candidates,
 and it does not select or waive ADF's production OS isolation. Its wrapper
 binds script/source, resolved Python path/version, fixture inputs, expected
 outputs, metric and receipts; it is not a complete production toolchain,
-environment or compatibility manifest. ADF's native general workflow compare
+environment or compatibility manifest. The historical general workflow compare
 coordinator and live agent adapters were not migrated. The two SQLite stores
 are not a transaction across external operations; the local ticket scripts
 create only isolated, deterministic artifacts. Use a stable external
@@ -116,9 +116,9 @@ rejects this combination before dispatch and refuses to publish an incomplete
 result. A one-slot hardware queue must enforce its own slot count. Do not
 increase resource capacity to work around the restriction.
 
-## Independent native supervisor recovery
+## Independent task supervisor recovery
 
-The SQLite task adapter holds durable acceptance independently of the native
+The SQLite task adapter holds durable acceptance independently of the
 LangGraph checkpointer. Run `node test-recovery.mjs` after the same build and
 npm setup. It runs the actual fixed repository ticket importer in a child,
 kills the owner immediately after the task receipt commits, and proves the

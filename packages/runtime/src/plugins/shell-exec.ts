@@ -1,14 +1,14 @@
-import { isAbsolute, join, posix } from 'node:path';
-import type { ArtifactPointer, ArtifactRef, CompiledEnvelope, PortSpec } from '@adf/kernel';
-import {
-  computeEnvelopeDigest,
-  type ExecutionCapabilities,
-  type ManagedProcessResult,
-  type PluginCompileInput,
-  type PluginDiagnostic,
-  type PluginExecuteResult,
-  type RunnerPlugin,
+import { isAbsolute, join } from 'node:path';
+import type { ArtifactRef, CompiledEnvelope, PortSpec } from '@adf/kernel';
+import type {
+  ExecutionCapabilities,
+  ManagedProcessResult,
+  PluginDiagnostic,
+  PluginExecuteResult,
+  RunnerPlugin,
 } from '@adf/plugin-sdk';
+
+import { compileProcessEnvelope, pointers, safeRelative } from './process-envelope.js';
 
 interface OutputSpec {
   readonly kind: 'text' | 'json' | 'file' | 'git-ref';
@@ -25,52 +25,6 @@ interface ShellConfig {
   readonly outputSpecs: Readonly<Record<string, OutputSpec>>;
   readonly successOutcome: string;
   readonly nonZeroExitOutcome?: string;
-}
-
-export function normalizeSafeRelative(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !value || value.includes('\0')) {
-    return undefined;
-  }
-  const path = value.replace(/\\/g, '/');
-  const normalized = posix.normalize(path).replace(/\/$/, '');
-  if (
-    posix.isAbsolute(path) ||
-    /^[A-Za-z]:/.test(normalized) ||
-    path.split('/').some(part => part === '..' || part.startsWith('.adf-')) ||
-    normalized === '.' ||
-    normalized === '..' ||
-    !normalized
-  ) {
-    return undefined;
-  }
-  return normalized;
-}
-
-export function safeRelative(value: unknown): value is string {
-  return normalizeSafeRelative(value) !== undefined;
-}
-
-export function pointers(envelope: CompiledEnvelope): ArtifactPointer[] {
-  return envelope.inputs.map(({ ref }) => ({
-    id: ref.id,
-    version: ref.version,
-    digest: ref.digest,
-  }));
-}
-
-export function compileShell(input: PluginCompileInput): CompiledEnvelope {
-  const envelope = {
-    plugin: input.runner,
-    inputs: input.bindings,
-    ...(input.logicalWorkspaceSpec ? { workspaceSpec: input.logicalWorkspaceSpec } : {}),
-    ...(input.permissionPolicy ? { toolPermissions: input.permissionPolicy } : {}),
-    payload: {
-      config: input.config,
-      outputsSpec: input.outputsSpec,
-      frozenToolchainFacts: input.frozenToolchainFacts ?? {},
-    },
-  };
-  return { ...envelope, envelopeDigest: computeEnvelopeDigest(envelope) };
 }
 
 function validate(
@@ -203,7 +157,7 @@ export const shellExecPlugin: RunnerPlugin = {
   version: 1,
   validateConfig: (config, { node }) =>
     validate(config as unknown as ShellConfig, node.outputs, node.outcomes, node.inputs),
-  compile: compileShell,
+  compile: compileProcessEnvelope,
   execute,
   collectResult: collect,
 };

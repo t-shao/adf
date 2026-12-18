@@ -1,12 +1,13 @@
+import { computeCanonicalDigest } from '../../../packages/kernel/dist/index.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
-import { createCompilerPromptPair } from '../../../packages/runtime/dist/native/compiler-prompt-pair.js';
+import { createCompilerPromptPair } from '../../../packages/runtime/dist/workflow/compiler-prompt-pair.js';
 
 const ref = (id, digest = 'a'.repeat(64)) => ({ id, version: 1, digest });
-const directory = mkdtempSync(join(tmpdir(), 'adf-native-prompt-pair-'));
+const directory = mkdtempSync(join(tmpdir(), 'adf-prompt-pair-'));
 try {
   for (const [scenario, proposedScore, hardPassed] of [
     ['improve', 3, true],
@@ -15,7 +16,7 @@ try {
   ]) {
     const file = join(directory, scenario + '.sqlite');
     const plan = {
-      pairId: scenario,
+      pairId: scenario, evaluator: { id: 'shell-evaluator', version: 1 },
       spec: {
         source: ref('source'), evalSpecDigest: 'b'.repeat(64), metric: 'score', direction: 'maximize',
       },
@@ -40,10 +41,16 @@ try {
         evaluate: async ({ spec, candidate }) => {
           calls.push(label + ':evaluate');
           assert.equal(spec.evalSpecDigest, plan.spec.evalSpecDigest);
+          const evaluator = { ...plan.evaluator, envelopeDigest: 'f'.repeat(64) };
+          const payload = {
+            candidatePointer: candidate.ref, generatorEnvelopeDigest: candidate.envelopeDigest,
+            evaluator, evalSpecDigest: spec.evalSpecDigest, hardGatePassed: label === 'baseline' || hardPassed,
+            metrics: { score: label === 'baseline' ? 2 : proposedScore },
+          };
           return {
-            ref: ref(label + '-report'), attemptId: spec.runId + '-eval', candidate: candidate.ref,
+            ref: ref(label + '-report', computeCanonicalDigest(payload)), attemptId: spec.runId + '-eval', candidate: candidate.ref,
             candidateAttemptId: candidate.attemptId, generatorEnvelopeDigest: candidate.envelopeDigest,
-            evalSpecDigest: spec.evalSpecDigest, evaluatorEnvelopeDigest: 'f'.repeat(64),
+            evalSpecDigest: spec.evalSpecDigest, evaluator,
             hardPassed: label === 'baseline' || hardPassed,
             metrics: { score: label === 'baseline' ? 2 : proposedScore },
           };
@@ -100,7 +107,7 @@ try {
     assert.equal(calls.includes('proposed:consume'), hardPassed);
     reopened.db.close();
   }
-  console.log('Native compiler prompt pair: three SQLite cases, one prepare per pair, zero work on reopen');
+  console.log('Compiler prompt pair: three SQLite cases, one prepare per pair, zero work on reopen');
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

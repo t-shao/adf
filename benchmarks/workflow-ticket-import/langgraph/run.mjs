@@ -56,15 +56,15 @@ if (phase === 'run' || phase === 'resume') {
   if (phase === 'run') mkdirSync(dir, { mode: 0o700 });
   requirePrivateDirectory();
   if (phase === 'resume') {
-    assert(existsSync(join(dir, 'native.json')), 'not a native ticket-import run directory');
+    assert(existsSync(join(dir, 'ticket-import.json')), 'not a ticket-import run directory. Use a new state directory.');
   }
-  const lock = FileLock.tryAcquire(join(dir, 'native.lock'));
-  assert(lock, 'native state directory already has an active owner');
+  const lock = FileLock.tryAcquire(join(dir, 'ticket-import.lock'));
+  assert(lock, 'state directory already has an active owner');
   try {
-    if (phase === 'run') save('native', { workflow: 'ticket-import', parallel });
+    if (phase === 'run') save('ticket-import', { workflow: 'ticket-import', parallel });
     else {
       assert.deepEqual(
-        load('native'),
+        load('ticket-import'),
         { workflow: 'ticket-import', parallel },
         'resume requires the same workflow and parallel-validation setting',
       );

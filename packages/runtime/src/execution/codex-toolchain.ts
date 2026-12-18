@@ -5,15 +5,15 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { RpcFault } from '@adf/protocol';
 import {
   type AgentControlPaths,
-  type AgentIsolationRequest,
   agentIsolationCapability,
   isolatedAgentCommand,
 } from './isolation.js';
+import type { AgentIsolationRequest } from './isolation-contract.js';
 import { TrustedExecutables } from './trusted-executables.js';
 
 export class TrustedCodexExecutables extends TrustedExecutables {
-  constructor(configured: readonly string[] = [], allowSystem = true) {
-    super('codex', 'Codex', configured, allowSystem);
+  constructor(configured: readonly string[] = []) {
+    super('codex', 'Codex', configured);
   }
 }
 

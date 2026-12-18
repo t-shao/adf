@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
-import type { AgentIsolationRequest, IsolationCapability } from './isolation.js';
+import type { AgentIsolationRequest, IsolationCapability } from './isolation-contract.js';
 
 const bubblewrap = '/usr/bin/bwrap';
 

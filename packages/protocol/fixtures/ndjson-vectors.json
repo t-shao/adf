@@ -14,7 +14,6 @@
         "method": "initialize",
         "params": {
           "protocolVersion": "adf.rpc/v2",
-          "irVersions": ["wf.ir/v1"],
           "clientInfo": { "name": "vector", "version": "1", "language": "python" }
         }
       },
@@ -28,14 +27,12 @@
         "method": "initialize",
         "params": {
           "protocolVersion": "adf.rpc/v1",
-          "irVersions": ["wf.ir/v1"],
           "clientInfo": { "name": "vector", "version": "1", "language": "python" },
           "maxFrameBytes": 1024
         }
       },
       "resultFields": [
         "protocolVersion",
-        "irVersion",
         "driverVersion",
         "dataDir",
         "maxFrameBytes",

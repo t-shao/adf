@@ -1,5 +1,5 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { RpcFault } from '@adf/protocol';
 
 function executableRealpath(path: string): string {
@@ -13,14 +13,13 @@ function executableRealpath(path: string): string {
 
 export class TrustedExecutables {
   private readonly trusted = new Set<string>();
-  private readonly systemExecutable: string | undefined;
   private readonly defaultExecutable: string | undefined;
 
   constructor(
     private readonly name: string,
     private readonly label: string,
     configured: readonly string[] = [],
-    allowSystem = false,
+    defaultToSingle = false,
   ) {
     for (const path of configured) {
       // A missing host configuration is not authority to execute a different path.
@@ -28,25 +27,14 @@ export class TrustedExecutables {
         this.trusted.add(executableRealpath(path));
       } catch {}
     }
-    if (name === 'agy' && this.trusted.size === 1) {
+    if (defaultToSingle && this.trusted.size === 1) {
       this.defaultExecutable = [...this.trusted][0];
-    }
-    if (allowSystem) {
-      for (const path of (process.env.PATH ?? '').split(':').filter(isAbsolute)) {
-        try {
-          this.systemExecutable = executableRealpath(join(path, name));
-          this.trusted.add(this.systemExecutable);
-          break;
-        } catch {}
-      }
     }
   }
 
   resolve(configured: unknown): string {
     const requested =
-      configured === undefined || configured === this.name
-        ? (this.systemExecutable ?? this.defaultExecutable)
-        : configured;
+      configured === undefined || configured === this.name ? this.defaultExecutable : configured;
     try {
       if (typeof requested === 'string' && isAbsolute(requested)) {
         const real = executableRealpath(requested);
@@ -59,8 +47,4 @@ export class TrustedExecutables {
     }
     throw new RpcFault('validation_failed', `Untrusted ${this.label} executable`);
   }
-}
-
-export function requiresConfirmedSubmit(runnerId: string): boolean {
-  return runnerId === 'codex' || runnerId === 'agy';
 }

@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs';
 import {
   type ActionIntent,
   type ArtifactRef,
@@ -19,16 +18,14 @@ import {
   validCompiledEnvelope,
 } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
-import { AgyVersionProbe, TrustedAgyExecutables } from './execution/agy-toolchain.js';
-import { probeCodex, TrustedCodexExecutables } from './execution/codex-toolchain.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
-import { hostPython } from './execution/host-tools.js';
 import {
   agentIsolationLimits,
   candidateIsolationBackend,
   candidateIsolationLimits,
   requireAgentIsolation,
 } from './execution/isolation.js';
+import { bindToolchains, type ToolchainOptions } from './plugins/agent-adapters.js';
 import type { PluginRegistry } from './plugins/registry.js';
 import type { BlobStore } from './storage/blob-store.js';
 
@@ -108,28 +105,25 @@ export function assetRefs(value: unknown): AssetRef[] {
   return Object.values(value).flatMap(assetRefs);
 }
 
+export interface CompilerOptions {
+  readonly policy?: PolicyProvider;
+  readonly gitVerifier?: (ref: ArtifactRef) => void;
+  readonly toolchains?: Readonly<Record<string, ToolchainOptions>>;
+}
+
 export class Compiler {
-  readonly trustedCodexExecutables: TrustedCodexExecutables;
-  readonly trustedAgyExecutables: TrustedAgyExecutables;
-  readonly agyVersionProbe = new AgyVersionProbe();
-  readonly agyReadRoots: readonly string[];
+  readonly toolchain: ReturnType<typeof bindToolchains>;
+  private readonly policy: PolicyProvider;
+  private readonly gitVerifier: CompilerOptions['gitVerifier'];
 
   constructor(
     readonly registry: PluginRegistry,
     private readonly blobs: BlobStore,
-    private readonly policy: PolicyProvider = () => ({}),
-    private readonly gitVerifier?: (ref: ArtifactRef) => void,
-    trustedCodexExecutables?: readonly string[],
-    allowSystemCodex = true,
-    trustedAgyExecutables?: readonly string[],
-    allowReadRoots: readonly string[] = [],
+    options: CompilerOptions = {},
   ) {
-    this.trustedCodexExecutables = new TrustedCodexExecutables(
-      trustedCodexExecutables,
-      allowSystemCodex,
-    );
-    this.trustedAgyExecutables = new TrustedAgyExecutables(trustedAgyExecutables);
-    this.agyReadRoots = allowReadRoots.map(root => realpathSync(root)).sort();
+    this.policy = options.policy ?? (() => ({}));
+    this.gitVerifier = options.gitVerifier;
+    this.toolchain = bindToolchains(options.toolchains);
   }
 
   validateBundle(bundle: WorkflowBundle): void {
@@ -142,14 +136,15 @@ export class Compiler {
     for (const graph of Object.values(bundle.graphs)) {
       for (const node of Object.values(graph.nodes)) {
         if (node.kind === 'exec') {
-          const diagnostics = this.registry.get(node.runner).validateConfig(node.config, { node });
+          const plugin = this.registry.get(node.runner);
+          const diagnostics = plugin.validateConfig(node.config, { node });
           if (diagnostics.length) {
             throw new RpcFault('validation_failed', 'Invalid plugin configuration', {
               diagnostics,
             });
           }
           this.validateAssets(node.config);
-          if (node.runner.id === 'shell-evaluator') {
+          if (plugin.evaluation) {
             try {
               verifyEvalManifest(this.blobs, String(node.config.evalSpecDigest));
             } catch (error) {
@@ -218,7 +213,7 @@ export class Compiler {
     );
   }
 
-  /** Shared compilation for admitted legacy and native steps. Policy is supplied by the host. */
+  /** Compile an admitted step with policy supplied by the host. */
   compileExecution(
     { nodeId, step, node, baseline }: ExecutionCompileRequest,
     admittedPolicy: CompilePolicy | (() => CompilePolicy),
@@ -241,6 +236,15 @@ export class Compiler {
         ? {}
         : { frozenToolchainFacts: structuredClone(frozenToolchainFacts) }),
     };
+    const adapter = this.toolchain(step.runner);
+    const debug = baseline.runMode === 'debug';
+    const toolchain = adapter
+      ? {
+          ...policy.frozenToolchainFacts,
+          ...(debug ? agentIsolationFacts() : {}),
+          ...adapter.probe(step.config.executable, debug),
+        }
+      : policy.frozenToolchainFacts;
     const input: PluginCompileInput = {
       runMode: baseline.runMode,
       nodeId,
@@ -260,50 +264,23 @@ export class Compiler {
       ...(policy.permissionPolicy === undefined
         ? {}
         : { permissionPolicy: policy.permissionPolicy }),
-      ...(step.runner.id === 'codex'
-        ? {
-            frozenToolchainFacts: {
-              ...policy.frozenToolchainFacts,
-              ...(baseline.runMode === 'debug' ? agentIsolationFacts() : {}),
-              ...probeCodex(
-                this.trustedCodexExecutables.resolve(step.config.executable),
-                baseline.runMode === 'debug',
-              ),
-            },
-          }
-        : step.runner.id === 'agy'
-          ? {
-              frozenToolchainFacts: {
-                ...policy.frozenToolchainFacts,
-                ...(baseline.runMode === 'debug' ? agentIsolationFacts() : {}),
-                ...this.agyVersionProbe.probe(
-                  this.trustedAgyExecutables.resolve(step.config.executable),
-                  baseline.runMode === 'debug',
-                ),
-                agyReadRoots: JSON.stringify(this.agyReadRoots),
-              },
-            }
-          : policy.frozenToolchainFacts === undefined
-            ? {}
-            : { frozenToolchainFacts: policy.frozenToolchainFacts }),
+      ...(toolchain === undefined ? {} : { frozenToolchainFacts: toolchain }),
     };
-    const manifest =
-      step.runner.id === 'shell-evaluator'
-        ? verifyEvalManifest(this.blobs, String(step.config.evalSpecDigest))
-        : undefined;
+    const plugin = this.registry.get(step.runner);
+    const manifest = plugin.evaluation
+      ? verifyEvalManifest(this.blobs, String(step.config.evalSpecDigest))
+      : undefined;
     const compiledInput = manifest
       ? {
           ...input,
           frozenToolchainFacts: {
             ...input.frozenToolchainFacts,
+            ...plugin.evaluation?.probe?.(manifest),
             ...candidateIsolationFacts(),
-            ...(manifest.toolchain.verifierExecutable === undefined
-              ? { verifierExecutable: hostPython() }
-              : {}),
           },
         }
       : input;
-    const envelope = this.registry.get(step.runner).compile(freeze(structuredClone(compiledInput)));
+    const envelope = plugin.compile(freeze(structuredClone(compiledInput)));
     if (
       !validCompiledEnvelope(envelope) ||
       computeCanonicalDigest(envelope.plugin) !== computeCanonicalDigest(step.runner) ||

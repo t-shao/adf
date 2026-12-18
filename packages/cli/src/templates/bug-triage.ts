@@ -2,7 +2,7 @@ import type { TemplateAssets } from './assets.js';
 import type { Config } from './validation.js';
 import { commandNode, file, generatorNode, requiredFile } from './workflow.js';
 
-/** Exact worker contracts used by native orchestration. */
+/** Exact worker contracts used by orchestration. */
 export function bugTriageExecutionNodes(config: Config, assets: TemplateAssets) {
   const fix = generatorNode(config.fix, 'fix', 'diagnosis', 'candidate', assets, {
     reproduction: requiredFile,

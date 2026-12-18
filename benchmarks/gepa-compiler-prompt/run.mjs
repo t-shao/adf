@@ -12,12 +12,12 @@ import {
   inspectIsolationCapabilities,
   resolveHostTool,
 } from '../../packages/runtime/dist/index.js';
-import { withNativeOtel } from '../../packages/runtime/dist/native/owner-api.js';
+import { withWorkflowOtel } from '../../packages/runtime/dist/host/index.js';
 import { digest } from '../digest.mjs';
 import { readGepaVersion } from './bridge.mjs';
 import { checkCodexLogin, codexLoginHome, reflectWithCodex } from './codex-login.mjs';
 import { runExperiment } from './experiment.mjs';
-import { createNativeStockAdapter } from './native-stock.mjs';
+import { createStockAdapter } from './stock.mjs';
 import {
   baselinePrompt,
   experimentPath,
@@ -193,8 +193,8 @@ async function main(values) {
   };
   const workloads = freezeWorkloads(settings.toolchain);
   const credentials = reuseLogin ? { CODEX_HOME: authHome } : { OPENAI_API_KEY: process.env.ADF_CODEX_API_KEY };
-  if (!process.stdin.isTTY) throw new Error('Native GEPA requires an interactive owner to approve Codex steps');
-  const nativeAcceptance = createNativeStockAdapter({
+  if (!process.stdin.isTTY) throw new Error('GEPA requires an interactive owner to approve Codex steps');
+  const acceptance = createStockAdapter({
     directory, settings, credentials,
     approve: async ({ step, model, prompt, permissions, envelopeDigest }) => {
       const terminal = createInterface({ input: process.stdin, output: process.stderr });
@@ -204,13 +204,13 @@ async function main(values) {
       } finally { terminal.close(); }
     },
   });
-  return withNativeOtel(() => runExperiment({
+  return withWorkflowOtel(() => runExperiment({
     mode: 'real',
     python,
     directory,
     settings,
     workloads,
-    nativeAcceptance,
+    acceptance,
     verifierDigest: digest(workloads.dev.verifier),
     reflect: reuseLogin
       ? input => reflectWithCodex(executable, authHome, controls.reflectionModel, input)

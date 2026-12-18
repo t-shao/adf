@@ -2,27 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { loadHostPolicy, normalizeDebugCredentials } from '../src/policy.js';
-
-it('normalizes legacy keys only to Codex and keeps structured adapter credentials separate', () => {
-  expect(
-    normalizeDebugCredentials({
-      CODEX_HOME: '/fixture',
-      OPENAI_API_KEY: 'codex',
-      AGY_HOME: '/ignored',
-      PATH: '/ignored',
-    }),
-  ).toStrictEqual({ codex: { CODEX_HOME: '/fixture', OPENAI_API_KEY: 'codex' } });
-  expect(
-    normalizeDebugCredentials({
-      codex: { OPENAI_API_KEY: 'codex', AGY_HOME: '/ignored' },
-      agy: { AGY_HOME: '/agy', GEMINI_API_KEY: 'agy', OPENAI_API_KEY: 'ignored' },
-    }),
-  ).toStrictEqual({
-    codex: { OPENAI_API_KEY: 'codex' },
-    agy: { AGY_HOME: '/agy', GEMINI_API_KEY: 'agy' },
-  });
-});
+import { loadHostPolicy } from '../src/policy.js';
 
 it('rejects malformed or overbroad policy files without printing credential values', () => {
   const directory = mkdtempSync(join(tmpdir(), 'adf-policy-'));
@@ -30,6 +10,8 @@ it('rejects malformed or overbroad policy files without printing credential valu
   try {
     for (const policy of [
       null,
+      { trustedExecution: [], debugCredentials: { agy: { OPENAI_API_KEY: 'secret-fixture' } } },
+      { trustedExecution: [], debugCredentials: { codex: { AGY_HOME: 'secret-fixture' } } },
       { trustedExecution: true },
       { trustedExecution: [{ runner: { id: 'shell-exec', version: 1 }, nodeDigest: '*' }] },
       { trustedExecution: [], trustedEvaluators: ['not-a-digest'] },
@@ -55,7 +37,6 @@ it('rejects malformed or overbroad policy files without printing credential valu
     );
     expect(loadHostPolicy(path).debugCredentials).toStrictEqual({
       codex: { OPENAI_API_KEY: 'fixture' },
-      agy: {},
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });

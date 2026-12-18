@@ -89,8 +89,8 @@ The real benchmark now uses native LangGraph for development and holdout.
 Run it in an interactive terminal: each Codex task requires approval of
 the shown prompt, model, permissions and exact compiled envelope. Reopening
 a completed run reads the saved checkpoints and evaluation evidence without
-rerunning either arm. Use a fresh private state directory for the native
-benchmark; old Driver checkpoints are not converted.
+rerunning either arm. Use a fresh private state directory for this
+benchmark. Older experiment state is not converted.
 
 ### Optional OTel diagnostics
 
