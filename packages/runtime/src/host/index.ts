@@ -26,6 +26,7 @@ export type {
   WorkerPort,
 } from '../worker/worker-port.js';
 export { createBugTriageGraph } from '../workflow/bug-triage.js';
+export { prepareCompilerHoldout } from '../workflow/compiler-holdout.js';
 export { type CompilerOptSpec, createCompilerOptGraph } from '../workflow/compiler-opt.js';
 export {
   bugTriageWorkerOperations,
@@ -33,7 +34,41 @@ export {
   evaluationOperation,
   type WorkflowWorker,
 } from '../workflow/worker-operations.js';
+export {
+  type MemoryActivity,
+  readMemoryActivity,
+  recordMemoryActivity,
+} from './memory/activity.js';
+export type { RecallEvent, SelectionCounts } from './memory/catalog.js';
+export type { MemoryEvent, MemoryObserver } from './memory/events.js';
+export type {
+  DevelopmentExport,
+  FeedbackDocument,
+  MemoryObservation,
+  MemorySelection,
+  StrategyEvidence,
+} from './memory/ledger.js';
+export { type MemoryLimits, type MemoryPolicy, withMemory } from './memory/policy.js';
+export type { ProjectMemory } from './memory/project.js';
+export { type MemoryManifest, MemoryRun, type MemoryRunRequest } from './memory/run.js';
+export {
+  type DevelopmentEvidence,
+  MemoryHost,
+  type MemoryProvider,
+  type MemoryQuery,
+  type MemoryRecord,
+  type MemoryScope,
+} from './memory.js';
 export { ExecutionDeclined } from './review.js';
+export type { AssetChange, Revision, RsiTarget } from './rsi/assets.js';
+export type { FrozenHoldout, Holdout, HoldoutPair } from './rsi/gate.js';
+export type { OwnerDecision, RsiProposal, RsiRelease, RsiReview } from './rsi/journal.js';
+export type { ProjectRsi, RsiRequest } from './rsi/project.js';
+export {
+  assessStrategy,
+  type StrategyRule,
+  type StrategyScope,
+} from './rsi/strategy.js';
 export { admittedAgent, commandRunner, evaluationRunner } from './runner-identities.js';
 export {
   admittedRunner,

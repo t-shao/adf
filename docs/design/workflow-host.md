@@ -33,6 +33,18 @@ CLI 与 Inspector 共用 `--runner-executable ID=绝对路径`。每个 ID 只�
 
 Agent 审批使用 `kind: "agent_execution"`，通过 `runner` 携带 `id` 和 `version`，Inspector 在 `review.agent.runner` 展示同一身份。运行清单固定每个 Runner 的版本、路径和文件摘要。
 
+### 跨运行反馈
+
+在 Codex 的 `generator`、`diagnose` 或 `fix` 中声明 `memory.topics`，同时由 standard 宿主配置项目私有目录与允许的主题。详见[配置、SDK 和恢复说明](workflow-memory.md)。未声明时原有 `memories`、节点摘要与清单保持不变。启用后须授权带 `adfMemory` 输入的节点。清单增加可选 `memory`，状态返回项目内运行身份和各角色的快照摘要、条数与检索方式。审批的 `memories` 追加可读目录和全部可查详情。Codex 启动时只注入目录，详情由会话内工具按 ID 读取。
+
+状态的 `memory.roles` 描述冻结内容，`memoryActivity` 单独汇总筛选、会话、读取、拒绝和本次反馈。后者可缺失，不能用于恢复、审批或验收。默认 Inspector 只展示计数和检索状态。显式开启审批才展示审批所需的正文。
+
+### 选用已发布的 Prompt 和 Skill
+
+Codex 的 `generator`、`diagnose` 或 `fix` 可填写 `release`，值为[项目 RSI](workflow-rsi.md) 返回的完整发布摘要。保留原始节点配置和宿主项目策略。新运行按工作流、角色和原始节点严格核验当前版本，将资产加入运行 CAS，并按解析后的节点重新检查 `trustedExecution`。未声明 `release` 的节点继续使用原始配置，不跟随最新版本。
+
+运行清单的 `workflow.releases` 和状态的 `releases` 记录角色与版本的对应关系。审批会分别显示 Prompt、`skills` 和 `memories`。旧运行按固定清单恢复，回滚不改变在途审批。只有嵌入式受信宿主可以提案、发布或回滚，YAML、Web 和 stdio 没有这些操作。
+
 ### 查看和取消
 
 `adf web --data-dir DIR --policy FILE` 在回环地址启动默认只读的 Inspector（接口前缀 `/api/workflow/`），使用宿主会话令牌。页面展示当前流程、状态、公开产物及最近 20 条进程回执。只允许下载本次运行已发布的摘要。审批视图显示步骤、模型、权限、输入、提示词与经验，隐藏策略和凭据路径。状态读取使用已提交的检查点和回执，不占用执行写锁。未确认回执不能证明进程仍在运行。
@@ -44,5 +56,7 @@ Agent 审批使用 `kind: "agent_execution"`，通过 `runner` 携带 `id` 和 `
 ### 编译器 Prompt 对照
 
 内部对照由宿主构造计划和可信执行适配器。两侧从同一个准备完成后的持久化检查点进入独立线程。读取时核验检查点、已提交的候选与评测信封，硬门禁失败不得作为可比得分。重启只读取结果，不重复执行。此入口不支持任意历史图分叉。
+
+使用动态反馈时，`CompilerPromptPairPlan` 与 `ExperimentPlan` 的 `memoryDigest` 固定同一份生成节点快照，并进入实验身份。受控分支要求只读快照，`EvaluationCandidate.memoryDigest` 应与计划一致。未计划的记忆、缺失快照或两侧摘要不同均拒绝比较。静态 Prompt、Skill 和 `memories` 继续由宿主锁定可变范围与其余控制量。
 
 [GEPA 基准](../../benchmarks/gepa-compiler-prompt/README.md) 分离开发评测和留出对照。真实模式要求逐项审批 Codex 信封，保留预算账本和冻结负载。离线矩阵与 SQLite 夹具验证采纳、拒绝、硬失败和评测器失配。另有真实 OS 隔离下使用本地 Codex 夹具的 C++ 编译测试，两者均不验证真实模型账号。

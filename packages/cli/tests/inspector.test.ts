@@ -26,11 +26,14 @@ async function route(
   url: string,
   headers: Record<string, string> = {},
   duplicateToken = false,
+  run: WorkflowHostStatus = state,
+  allowDecisions = false,
 ) {
   const callbacks = {
     hosts: [host],
     token: 'owner-token',
-    status: vi.fn(async () => state),
+    status: vi.fn(async () => run),
+    ...(allowDecisions ? { decide: vi.fn(async () => run) } : {}),
     artifact: vi.fn(() => Buffer.from('result')),
   };
   const incoming = {
@@ -91,6 +94,40 @@ it('serves only a local read-only projection and hides internal run IDs', async 
   ).toBe(403);
   expect((await route('GET', '/api/workflow/status', { host })).status).toBe(403);
   expect((await route('GET', '/api/workflow/status', headers, true)).status).toBe(403);
+});
+
+it('shows the release pin in read-only status but requires approval access for the actual texts', async () => {
+  const headers = { host, 'x-adf-session-token': 'owner-token' };
+  const pending: WorkflowHostStatus = {
+    workflow: 'bug-triage',
+    status: 'waiting_approval',
+    executions: state.executions,
+    runId: 'private-run',
+    releases: { fix: published },
+    approval: {
+      id: 'owner-approval',
+      value: {
+        kind: 'agent_execution',
+        runner: { id: 'codex', version: 1 },
+        step: 'fix',
+        model: 'fixture',
+        permissions: 'read-only',
+        inputs: ['diagnosis'],
+        prompt: 'private prompt',
+        skills: ['private Skill'],
+        memories: ['private fact'],
+      },
+    },
+  };
+  const status = await route('GET', '/api/workflow/status', headers, false, pending);
+  expect(JSON.parse(status.body).releases).toEqual(pending.releases);
+  expect(status.body).not.toMatch(/private|owner-approval/);
+  const review = await route('GET', '/api/workflow/status', headers, false, pending, true);
+  expect(JSON.parse(review.body).review.agent).toMatchObject({
+    prompt: 'private prompt',
+    skills: ['private Skill'],
+    memories: ['private fact'],
+  });
 });
 
 it('downloads an authenticated published output, not an arbitrary CAS digest', async () => {

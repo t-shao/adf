@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { ArtifactRef, AssetRef } from '@adf/kernel';
+import type { ArtifactRef, AssetRef, ExecStepNode } from '@adf/kernel';
+import type { Revision } from '@adf/runtime/host';
 import { object, string } from './validation.js';
 
 export interface TemplateBlob {
@@ -17,11 +18,13 @@ export interface LocalTemplateFile {
 export interface TemplateOptions {
   /** The caller owns path resolution and authorization. Web must use uploaded bytes. */
   readonly readFile?: (path: string) => Uint8Array;
+  readonly resolveRelease?: (role: string, node: ExecStepNode, id: string) => Revision;
 }
 
 export class TemplateAssets {
   readonly blobs = new Map<string, TemplateBlob>();
   readonly localFiles: LocalTemplateFile[] = [];
+  readonly releases: Record<string, string> = {};
 
   constructor(private readonly options: TemplateOptions) {}
 
@@ -40,6 +43,16 @@ export class TemplateAssets {
 
   text(text: string): string {
     return this.add(Buffer.from(text, 'utf8'));
+  }
+
+  pin(role: string, node: ExecStepNode, id: unknown): ExecStepNode {
+    if (id === undefined) return node;
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id) || !this.options.resolveRelease)
+      throw new Error('Expected an owner-resolved RSI release digest');
+    const revision = this.options.resolveRelease(role, node, id);
+    for (const text of revision.texts) this.text(text);
+    this.releases[role] = id;
+    return revision.node;
   }
 
   input(value: unknown, path: string): string {

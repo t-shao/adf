@@ -8,6 +8,8 @@ type TraceKind =
   | 'workflow'
   | 'node'
   | 'executor'
+  | 'memory'
+  | 'rsi'
   | 'eval_gate'
   | 'development'
   | 'reflection'

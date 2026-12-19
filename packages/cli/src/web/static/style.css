@@ -256,3 +256,36 @@ th {
   padding: 0;
   margin: 0;
 }
+
+#release-list code {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.memory-role + .memory-role {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 8px;
+}
+.memory-role h3 {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.memory-role dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.memory-role dd {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+}

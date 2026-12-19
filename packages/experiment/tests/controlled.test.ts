@@ -145,3 +145,39 @@ it('rejects switched arms, different checkpoints and changed evidence', () => {
     }),
   ).toThrow(/provenance/);
 });
+
+it('binds one frozen memory input for both arms and refuses unplanned memory', () => {
+  const memoryDigest = digest('development snapshot');
+  const experiment = freezeExperiment({ ...plan, memoryDigest });
+  const bind = (input: ExperimentArm) => ({
+    ...input,
+    experimentDigest: experiment.experimentDigest,
+    candidate: { ...input.candidate, memoryDigest },
+  });
+  const before = bind(baseline);
+  const after = bind(proposed);
+  expect(experiment.experimentDigest).not.toBe(baseline.experimentDigest);
+  expect(experiment.compare(before, after)).toMatchObject({
+    comparable: true,
+    verdict: { decision: 'accept' },
+  });
+  for (const candidate of [
+    proposed.candidate,
+    { ...proposed.candidate, memoryDigest: digest('other') },
+  ]) {
+    expect(experiment.compare(before, { ...after, candidate })).toStrictEqual({
+      comparable: false,
+      reason: 'binding_mismatch',
+    });
+  }
+  expect(
+    freezeExperiment(plan).compare(baseline, { ...proposed, candidate: after.candidate }),
+  ).toStrictEqual({
+    comparable: false,
+    reason: 'binding_mismatch',
+  });
+  expect(() => freezeExperiment({ ...plan, memoryDigest: 'invalid' })).toThrow();
+  expect(() =>
+    freezeExperiment({ ...plan, memoryDigest: [memoryDigest] as unknown as string }),
+  ).toThrow();
+});

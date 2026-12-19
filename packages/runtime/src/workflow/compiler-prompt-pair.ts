@@ -17,13 +17,15 @@ export interface CompilerPromptPairPlan {
   readonly spec: Omit<CompilerOptSpec, 'runId' | 'maxIterations' | 'routerThreshold'>;
   /** Owner-computed identity of the frozen policy, verification workload and tools. */
   readonly controlsDigest: string;
+  /** If enabled, every arm must use this same read-only generator snapshot. */
+  readonly memoryDigest?: string;
   readonly minImprovement: number;
   readonly prompts: { readonly baseline: string; readonly proposed: string };
 }
 
 type Arm = keyof CompilerPromptPairPlan['prompts'];
 const arms = ['baseline', 'proposed'] as const;
-const hexDigest = /^[a-f0-9]{64}$/;
+const isDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 function checkpointId(snapshot: { config: { configurable?: Record<string, unknown> } }) {
   const id = snapshot.config.configurable?.checkpoint_id;
   return typeof id === 'string' ? id : undefined;
@@ -35,8 +37,10 @@ export function createCompilerPromptCohort(
   immutableSpec: CompilerPromptPairPlan['spec'],
   saver: BaseCheckpointSaver,
   prepare: CompilerOptExecutor['prepare'],
+  memoryDigest?: string,
 ) {
-  if (!hexDigest.test(identity)) throw new Error('Invalid compiler prompt cohort identity');
+  if (!isDigest(identity) || (memoryDigest !== undefined && !isDigest(memoryDigest)))
+    throw new Error('Invalid compiler prompt cohort identity');
   const sourceSpec = structuredClone(immutableSpec);
   const path = (arm: string) => ({
     configurable: { thread_id: digest([identity, arm]) },
@@ -106,6 +110,7 @@ export function createCompilerPromptCohort(
       iteration !== 1 ||
       snapshot.values.experimentSourceCheckpoint !== original.id ||
       !candidate ||
+      candidate.memoryDigest !== memoryDigest ||
       !evaluation ||
       !endReason ||
       canonicalJson(baseline) !== canonicalJson(original.baseline) ||
@@ -133,7 +138,13 @@ export function createCompilerPromptCohort(
     )
       throw new Error('Compiler prompt branch has changed');
     if (!checkpointId(existing) || existing.next.length) {
-      const graph = armGraph(executor());
+      const operations = executor();
+      if (
+        operations.memory?.digest !== memoryDigest ||
+        (memoryDigest && operations.memory?.readOnly !== true)
+      )
+        throw new Error('Controlled arms require the same read-only memory snapshot');
+      const graph = armGraph(operations);
       if (!checkpointId(existing)) {
         config = await graph.updateState(
           path(arm),
@@ -191,14 +202,15 @@ export function createCompilerPromptPair(
     !plan.pairId ||
     !Number.isFinite(plan.minImprovement) ||
     plan.minImprovement <= 0 ||
-    ![plan.controlsDigest, plan.spec.evalSpecDigest, ...Object.values(plan.prompts)].every(value =>
-      hexDigest.test(value),
+    ![plan.controlsDigest, plan.spec.evalSpecDigest, ...Object.values(plan.prompts)].every(
+      isDigest,
     ) ||
     plan.prompts.baseline === plan.prompts.proposed
   )
     throw new Error('Invalid or unchanged compiler prompt pair');
   const experiment = freezeExperiment({
     controlsDigest: plan.controlsDigest,
+    ...(plan.memoryDigest ? { memoryDigest: plan.memoryDigest } : {}),
     changeScope: 'generator.prompt',
     variants: plan.prompts,
     evaluator: plan.evaluator,
@@ -211,7 +223,13 @@ export function createCompilerPromptPair(
       ...(plan.limits ? { limits: plan.limits } : {}),
     },
   });
-  const cohort = createCompilerPromptCohort(identity, plan.spec, saver, controls.prepare);
+  const cohort = createCompilerPromptCohort(
+    identity,
+    plan.spec,
+    saver,
+    controls.prepare,
+    plan.memoryDigest,
+  );
 
   async function read(expectedCheckpoint?: string) {
     const sourceCheckpoint = await cohort.sourceCheckpoint(expectedCheckpoint);

@@ -105,13 +105,13 @@
   <path d="M620 822v31" class="arrow"/>
   <text x="638" y="845" class="note">可选 · 独立对照</text>
   <rect x="36" y="856" width="1168" height="132" rx="16" fill="#fff" stroke="#c7d7e6" stroke-width="1.5"/>
-  <text x="60" y="900" class="head">受控实验与演化</text>
+  <text x="60" y="900" class="head">受控实验与 RSI</text>
   <text x="60" y="943" class="note">Experiment &amp; Evolution</text>
   <rect x="313" y="879" width="287" height="86" rx="12" stroke="#917ac0" stroke-width="2" stroke-dasharray="7 5" fill="#f7f5ff"/>
-  <text x="457" y="914" text-anchor="middle" class="head purple">外部 GEPA</text>
-  <text x="457" y="945" text-anchor="middle" class="note">仅使用开发证据提出策略</text>
+  <text x="457" y="914" text-anchor="middle" class="head purple">Memory 开发证据</text>
+  <text x="457" y="945" text-anchor="middle" class="note">宿主提名或外部 GEPA 提议</text>
   <path d="M600 923h112" class="arrow"/>
   <text x="656" y="911" text-anchor="middle" class="note">候选策略</text>
   <text x="737" y="916" class="head teal">留出评测　 →　 EvalGate</text>
-  <text x="737" y="949" class="note">冻结基线和评测条件，独立判定是否采纳</text>
+  <text x="737" y="949" class="note">独立验收后，所有者显式发布或回滚</text>
 </svg>

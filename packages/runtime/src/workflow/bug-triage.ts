@@ -25,7 +25,11 @@ export interface BugTriageOperations {
   diagnose(input: Keyed & { readonly reproduction: Ref }): Promise<Ref>;
   fix(input: Keyed & RepairInputs): Promise<Ref>;
   verify(
-    input: Keyed & { readonly candidate: Ref; readonly iteration: number },
+    input: Keyed & {
+      readonly candidate: Ref;
+      readonly diagnosis?: Ref;
+      readonly iteration: number;
+    },
   ): Promise<'pass' | 'reject' | 'abort'>;
 }
 
@@ -147,6 +151,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
         const decision = await ops.verify({
           key: key(state, 'verify', state.iteration),
           candidate: ref(state.candidate),
+          diagnosis: ref(state.diagnosis),
           iteration: state.iteration,
         });
         if (decision === 'pass') return { outcome: 'verified' as const };

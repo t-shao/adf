@@ -5,8 +5,10 @@ import {
   agentAdapter,
   agentAdapters,
 } from '../plugins/agent-adapters.js';
+import { codexWithMemory } from '../plugins/codex.js';
 import { PluginRegistry } from '../plugins/registry.js';
 import type { BlobStore } from '../storage/blob-store.js';
+import type { MemoryRun } from './memory/run.js';
 import { admitted, admittedAgent, commandRunner, evaluationRunner } from './runner-identities.js';
 
 type Runner = ExecStepNode['runner'];
@@ -19,14 +21,17 @@ export function admittedRunner(id: string) {
   return runner;
 }
 
-export function createHostCompiler(blobs: BlobStore, runners: RunnerGrants) {
+export function createHostCompiler(blobs: BlobStore, runners: RunnerGrants, memory?: MemoryRun) {
   const toolchains = Object.fromEntries(
     Object.entries(runners).map(([id, { executable }]) => [
       admittedRunner(id).id,
       { executables: [executable] },
     ]),
   );
-  return new Compiler(new PluginRegistry(), blobs, { toolchains });
+  const registry = memory
+    ? PluginRegistry.withCodex(codexWithMemory(memory, blobs.dataDir))
+    : new PluginRegistry();
+  return new Compiler(registry, blobs, { toolchains });
 }
 
 export function reviewAgent(value: unknown) {

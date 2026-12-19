@@ -4,6 +4,7 @@ import { type EvalGateSpec, evaluateEvalGate, isEvalGateSpec } from './gate.js';
 
 export interface ExperimentPlan {
   readonly controlsDigest: string;
+  readonly memoryDigest?: string;
   readonly changeScope: string;
   readonly variants: { readonly baseline: string; readonly proposed: string };
   readonly evaluator: { readonly id: string; readonly version: number };
@@ -30,9 +31,13 @@ export function freezeExperiment(input: ExperimentPlan) {
     !evaluator.id.trim() ||
     !Number.isSafeInteger(evaluator.version) ||
     evaluator.version < 1 ||
-    ![plan.controlsDigest, gate.evalSpecDigest, variants.baseline, variants.proposed].every(
-      digest => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest),
-    ) ||
+    ![
+      plan.controlsDigest,
+      gate.evalSpecDigest,
+      variants.baseline,
+      variants.proposed,
+      ...(plan.memoryDigest === undefined ? [] : [plan.memoryDigest]),
+    ].every(digest => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest)) ||
     variants.baseline === variants.proposed
   )
     throw new TypeError('Invalid controlled experiment');
@@ -46,6 +51,8 @@ export function freezeExperiment(input: ExperimentPlan) {
       proposed.experimentDigest !== experimentDigest ||
       baseline.variantDigest !== variants.baseline ||
       proposed.variantDigest !== variants.proposed ||
+      baseline.candidate.memoryDigest !== plan.memoryDigest ||
+      proposed.candidate.memoryDigest !== plan.memoryDigest ||
       baseline.evaluation.attemptId === proposed.evaluation.attemptId ||
       baseline.candidate.attemptId === proposed.candidate.attemptId
     )

@@ -17,6 +17,8 @@ export interface EvaluationCandidate {
   readonly ref: ArtifactPointer;
   readonly attemptId: string;
   readonly envelopeDigest: string;
+  /** Digest of the approved generator memory input when present. */
+  readonly memoryDigest?: string;
 }
 
 /** Checkpoint projection, verified against the immutable report on readback. */

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -31,8 +31,15 @@ import {
   FileLock,
   linkWorkflowRun,
   loadHostPolicy,
+  MemoryHost,
+  type MemoryManifest,
+  type MemoryPolicy,
+  MemoryRun,
+  type MemoryRunRequest,
   ReceiptStore,
   type RunnerGrants,
+  readMemoryActivity,
+  recordMemoryActivity,
   resolveRunnerRole,
   reviewAgent,
   validateRunnerCredentials,
@@ -81,7 +88,7 @@ export function runnerBindings(runners: RunnerGrants) {
   );
 }
 
-function readWorkflow(path: string, runners: RunnerGrants) {
+function readWorkflow(path: string, runners: RunnerGrants, owner?: MemoryPolicy) {
   const file = resolve(path);
   const config = parseTemplateYaml(readFileSync(file, 'utf8'));
   validateJson(config);
@@ -107,6 +114,15 @@ function readWorkflow(path: string, runners: RunnerGrants) {
   );
   if (maxIterations > 64) throw new Error('Workflow budget cannot exceed 64 iterations');
   const assets = new TemplateAssets({
+    resolveRelease(role, node, id) {
+      if (!owner) throw new Error('RSI release requires an owner project');
+      const project = MemoryHost.open(owner);
+      try {
+        return project.rsi.resolve({ workflow: kind, role, node }, id);
+      } finally {
+        project.close();
+      }
+    },
     readFile: input => {
       const resolved = resolve(dirname(file), input);
       if (!lstatSync(resolved).isFile()) throw new Error('Template asset must be a regular file');
@@ -128,7 +144,8 @@ function readWorkflow(path: string, runners: RunnerGrants) {
     )
       throw new Error('Unsupported runner or executable missing from the workflow host grant');
   }
-  return { descriptor: { source, maxIterations, steps }, assets };
+  const pins = Object.keys(assets.releases).length ? { releases: assets.releases } : {};
+  return { descriptor: { source, maxIterations, steps, ...pins }, assets };
 }
 type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
 type Steps = Descriptor['steps'];
@@ -136,6 +153,62 @@ function workerNodes(steps: Steps) {
   return steps.kind === 'bug-triage'
     ? Object.values(steps.nodes)
     : [steps.prepareBaseline, steps.generate, steps.evaluate, steps.consumeWinner];
+}
+
+function memoryRequest(descriptor: Descriptor, runId: string): MemoryRunRequest | undefined {
+  const { steps, source } = descriptor;
+  const roles =
+    steps.kind === 'compiler-opt'
+      ? { generate: steps.generate }
+      : { diagnose: steps.nodes.diagnose, fix: steps.nodes.fix };
+  if (!Object.values(roles).some(node => node.config.memory !== undefined)) return;
+  return { runId, workflow: steps.kind, roles, taskDigest: source.digest };
+}
+
+async function freezeMemory(
+  descriptor: Descriptor,
+  owner: MemoryPolicy | undefined,
+  blobs: BlobStore,
+) {
+  const request = memoryRequest(descriptor, randomUUID());
+  if (!request) return;
+  if (!owner) throw new Error('Memory requires an owner policy');
+  const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
+  try {
+    return (await project.freeze(request, blobs)).manifest;
+  } finally {
+    project.close();
+  }
+}
+
+function restoreMemory(
+  descriptor: Descriptor,
+  owner: MemoryPolicy | undefined,
+  pinned: MemoryManifest | undefined,
+  blobs: BlobStore,
+  readOnly: boolean,
+) {
+  const request = memoryRequest(descriptor, pinned?.runId ?? '');
+  if (!request && !pinned) return;
+  if (!request || !pinned || !owner) throw new Error('Missing or unexpected memory manifest');
+  // Approvals, status and retries only consult the immutable run. Open the project on feedback.
+  return new MemoryRun(
+    owner,
+    request,
+    pinned,
+    blobs,
+    readOnly
+      ? undefined
+      : async feedback => {
+          const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
+          try {
+            project.assertFrozen(request, pinned);
+            return await project.observe(feedback);
+          } finally {
+            project.close();
+          }
+        },
+  );
 }
 
 function pointerKey(ref: ArtifactPointer): string {
@@ -148,6 +221,7 @@ function workflowWorker(
   blobs: BlobStore,
   runId: string,
   manifestDigest: string,
+  memory?: MemoryRun,
 ): WorkflowWorker {
   const record = async (artifact: ArtifactRef) => {
     const { digest: descriptor } = await blobs.putBytes(Buffer.from(canonicalJson(artifact)));
@@ -166,7 +240,7 @@ function workflowWorker(
       let expectedEnvelopeDigest: string | undefined;
       const agent = admittedAgent(request.node.runner);
       if (agent) {
-        const { promptRef, memories, executable, model, sandbox } = request.node.config;
+        const { promptRef, skills, memories, executable, model, sandbox } = request.node.config;
         const asset = (ref: unknown) => {
           if (
             !ref ||
@@ -191,7 +265,11 @@ function workflowWorker(
           permissions: sandbox,
           inputs: Object.keys(request.inputs),
           prompt: asset(promptRef),
-          memories: Array.isArray(memories) ? memories.map(asset) : [],
+          ...(Array.isArray(skills) && skills.length ? { skills: skills.map(asset) } : {}),
+          memories: [
+            ...(Array.isArray(memories) ? memories.map(asset) : []),
+            ...(memory && request.node.config.memory ? [memory.preview(request.role)] : []),
+          ],
           envelopeDigest: expectedEnvelopeDigest,
           binding: digest([manifestDigest, request, expectedEnvelopeDigest]),
         };
@@ -277,10 +355,11 @@ async function triage(
   runId: string,
   manifestDigest: string,
   request: ReviewArgs,
+  memory?: MemoryRun,
 ) {
   const { action } = request;
   const graph = createBugTriageGraph(
-    bugTriageWorkerOperations(port, descriptor.steps.nodes),
+    bugTriageWorkerOperations(port, descriptor.steps.nodes, memory ? { memory } : {}),
     saver,
   );
   const config = {
@@ -332,10 +411,14 @@ async function optimize(
   receipts: ReceiptStore,
   manifestDigest: string,
   request: ReviewArgs,
+  memory?: MemoryRun,
 ) {
   const { action } = request;
   const { steps } = descriptor;
-  const graph = createCompilerOptGraph(compilerOptWorkerOperations(port, blobs, steps), saver);
+  const graph = createCompilerOptGraph(
+    compilerOptWorkerOperations(port, blobs, steps, memory ? { memory } : {}),
+    saver,
+  );
   const config = {
     configurable: { thread_id: runId },
     durability: 'sync' as const,
@@ -448,7 +531,10 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
   const policyDigest = digest(readFileSync(policyPath, 'utf8'));
   const requestedId = request.runId ?? 'workflow-run';
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(requestedId)) throw new Error('Invalid run identity');
-  const initial = config ? readWorkflow(config, runners) : undefined;
+  const initial = config ? readWorkflow(config, runners, policy.memory) : undefined;
+  if (initial && !policy.memory && memoryRequest(initial.descriptor, requestedId)) {
+    throw new Error('Memory requires an owner policy');
+  }
   const requestedPath = resolve(dataDir);
   if (action === 'run') {
     if (existsSync(requestedPath))
@@ -482,12 +568,14 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
       ) {
         throw new Error('Workflow contains a node absent from the host policy');
       }
+      const memory = await freezeMemory(initial.descriptor, policy.memory, blobs);
       const manifest = {
         version,
         workflow: initial.descriptor,
         policyDigest,
         runId: requestedId,
         runners: bindings,
+        ...(memory ? { memory } : {}),
       };
       writeFileSync(marker, canonicalJson(manifest), { flag: 'wx', mode: 0o600, flush: true });
     }
@@ -497,6 +585,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
       policyDigest: string;
       runId: string;
       runners: typeof bindings;
+      memory?: MemoryManifest;
     };
     if (
       manifest.version !== version ||
@@ -511,8 +600,23 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
     if (readOnly && !existsSync(graphPath)) throw new Error('Graph has not initialized');
     const receipts = new ReceiptStore(receiptPath, action === 'status');
     try {
+      const memoryKey = digest(['adf.memory-run/v1', runId]);
+      const pinned = manifest.memory || workflow.releases;
+      if (initial && pinned) receipts.recordArtifact(memoryKey, manifestDigest);
+      if (receipts.artifactDescriptor(memoryKey) !== (pinned ? manifestDigest : undefined))
+        throw new Error('Workflow memory manifest changed or release pin invalid');
+      const memory = restoreMemory(workflow, policy.memory, manifest.memory, blobs, readOnly);
+      const memoryStatus = () => ({
+        ...(workflow.releases ? { releases: workflow.releases } : {}),
+        ...(memory
+          ? {
+              memory: { runId: memory.manifest.runId, roles: memory.status() },
+              memoryActivity: readMemoryActivity(dir, memory.manifest),
+            }
+          : {}),
+      });
       const worker = createLocalWorker(
-        createHostCompiler(blobs, runners),
+        createHostCompiler(blobs, runners, memory),
         policy,
         blobs,
         receipts,
@@ -542,6 +646,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
           nextStage: undefined,
           approval: undefined,
           executions: evidence.executions,
+          ...memoryStatus(),
         };
       }
       const saver = SqliteSaver.fromConnString(graphPath);
@@ -557,6 +662,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
           blobs,
           runId,
           manifestDigest,
+          memory,
         );
         const result =
           workflow.steps.kind === 'bug-triage'
@@ -572,6 +678,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
                   ...(approval === undefined ? {} : { approval }),
                   ...(decision === undefined ? {} : { decision }),
                 },
+                memory,
               )
             : await optimize(
                 { ...workflow, steps: workflow.steps },
@@ -586,8 +693,13 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
                   ...(approval === undefined ? {} : { approval }),
                   ...(decision === undefined ? {} : { decision }),
                 },
+                memory,
               );
-        return { ...result, executions: (await worker.queryRun(runId)).executions };
+        return {
+          ...result,
+          ...memoryStatus(),
+          executions: (await worker.queryRun(runId)).executions,
+        };
       } finally {
         saver.db.close();
       }

@@ -1,0 +1,105 @@
+import { computeCanonicalDigest as digest } from '@adf/kernel';
+import type { DevelopmentEvidence, MemoryQuery, MemoryScope } from '../memory.js';
+import type { HindsightOptions } from './policy.js';
+
+function tags(scope: MemoryScope) {
+  return ['development', `workflow-${digest(scope.workflow)}`, `role-${digest(scope.role)}`];
+}
+
+const bank = (scope: MemoryScope) => `adf-${digest(scope.project)}`;
+
+interface RecallResponse {
+  results: { type: string; text: string; document_id: string; source_fact_ids?: string[] }[];
+  source_facts?: Record<string, { document_id: string }>;
+}
+
+/** Retain is asynchronous. A broken connection can still mean the server accepted the write. */
+export function hindsightProvider(options: HindsightOptions) {
+  const baseUrl = options.baseUrl.replace(/\/$/, '');
+  async function request(scope: MemoryScope, operation: string, body?: object) {
+    const apiKey = options.apiKeyEnv && process.env[options.apiKeyEnv];
+    if (options.apiKeyEnv && !apiKey) throw new Error('Missing Hindsight credentials');
+    const response = await fetch(`${baseUrl}/v1/default/banks/${bank(scope)}/${operation}`, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        'content-type': 'application/json',
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(options.timeoutMs ?? 5000),
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw new Error('Hindsight request failed');
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > 1024 * 1024) throw new Error('Oversized Hindsight response');
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString());
+  }
+  return {
+    id: `hindsight-v1-${digest(baseUrl)}`,
+    async retain(
+      evidence: DevelopmentEvidence,
+      documentId: string,
+      workload?: string,
+    ): Promise<string> {
+      // Consolidate only comparable implementations. Recall can still cross workloads.
+      const labels = tags(evidence);
+      if (workload) labels.push(`workload-${workload}`);
+      const result = await request(evidence, 'memories', {
+        items: [
+          {
+            content: evidence.fact,
+            document_id: documentId,
+            metadata: { run: evidence.runId, report: evidence.reportDigest },
+            tags: labels,
+            observation_scopes: 'combined',
+          },
+        ],
+        async: true,
+      });
+      if (
+        result.bank_id !== bank(evidence) ||
+        result.success !== true ||
+        result.items_count !== 1 ||
+        result.async !== true ||
+        typeof result.operation_id !== 'string' ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(result.operation_id)
+      ) {
+        throw new Error('Unconfirmed Hindsight transfer');
+      }
+      return result.operation_id;
+    },
+    async check(scope: MemoryScope, operation: string) {
+      const result = await request(scope, `operations/${encodeURIComponent(operation)}`);
+      if (result.operation_id !== operation) throw new Error('Unconfirmed Hindsight operation');
+      if (result.status === 'completed') return 'completed' as const;
+      if (['failed', 'cancelled', 'not_found'].includes(result.status)) return 'unknown' as const;
+      return 'submitted' as const;
+    },
+    async recall(query: MemoryQuery) {
+      const response: RecallResponse = await request(query, 'memories/recall', {
+        query: query.query,
+        tags: tags(query),
+        tags_match: 'all_strict',
+        include: { source_facts: { max_tokens: 4096 } },
+        budget: 'low',
+      });
+      return response.results.map(item => ({
+        rankOnly: item.type !== 'observation',
+        text: item.text,
+        sources:
+          item.type === 'observation'
+            ? (item.source_fact_ids ?? []).map(id => response.source_facts?.[id]?.document_id ?? '')
+            : [item.document_id],
+        uncertainty: 'unknown' as const,
+      }));
+    },
+  };
+}

@@ -38,6 +38,19 @@ identifies the durable development ledger slot used by generation, evaluation,
 and reflection. These spans do not record the approval text, prompts, replies,
 source, or the independently held-out evidence.
 
+For [project memory](../design/workflow-memory.md), `adf.memory` spans cover
+`observe`, `correct`, `retract`, `retain`, `confirm`, `freeze`, `select` and
+`recall`. Selection includes retrieval mode and aggregate counts, including
+invalid or unverified provider hits. Recall records bytes on success or a
+bounded refusal reason. An SDK observer can keep a private run log independently
+of tracing. Consult that log and the tool audit for run-level usage.
+
+The trusted [RSI host](../design/workflow-rsi.md) emits `adf.rsi` spans for
+assessment, proposal, review, publication, rollback and release resolution.
+Review reports only the decision. Spans omit project names, topics, queries,
+source and report IDs, asset text, scores and owner decisions. The host journal
+and verified reports govern publication even when there are no spans.
+
 Without `ADF_OTEL_ENDPOINT`, the CLI does not initialize or contact a backend,
 even if a standard OTLP endpoint is already set in the environment. An unavailable
 backend does not alter task or evaluation results. The CLI does not export Prompt

@@ -39,6 +39,8 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 - L1 CLI、stdio、Inspector 将请求交给 L2 Workflow Host。JS/TS 嵌入方也可以通过 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 组合组件，此时由嵌入方承担宿主授权和审批责任。
 - L3 工作流通过操作接口请求任务，只看到受限的 `WorkflowWorker`。L4 的 `TaskWorker` 负责核对任务身份、调用编译器、检查回执与产物。它依赖 `ExecutionBackend` 契约，进程监管和工作区管理留在本机后端。
 - L5 共享版本化引用和持久化证据。资产存储在按内容寻址的 CAS 中，运行清单和执行信封绑定输入。流程恢复读取图检查点，外部操作核对回执，受控实验复核产物与报告。
+- [Memory](../design/workflow-memory.md) 自动积累经验证的开发反馈。宿主在运行开始时按角色冻结目录与详情，Agent 按需 Recall。状态与 Inspector 区分选入目录、实际读取、拒绝和反馈写入。
+- [RSI](../design/workflow-rsi.md) 从有效开发记录提名。受控对照固定两侧输入与只读记忆，独立核验报告。通过后由所有者显式发布或回滚节点 Prompt 和 Skill。新运行按发布摘要选用，仍须授权实际节点和信封。
 - `@adf/runtime` 组合图工厂、插件和宿主执行能力。`@adf/plugin-sdk` 定义插件接口，`@adf/experiment` 定义提案与验收规则。二者依赖零运行时依赖的 `@adf/kernel`，后者保留数据、摘要、校验和证据投影。调度已交给 LangGraph。
 - 宿主掌握凭据、权限、隔离和启动许可。图并行度只控制流程推进，设备排队、配额与独占属于执行后端。LangGraph JS 1.8.1 动态 Send 可能在 `maxConcurrency: 1` 下漏派，维持该组合的拒绝规则。
 - [GEPA](../../benchmarks/gepa-compiler-prompt/README.md) 仅用开发证据提出策略，留出评测独立进行。完整开发记录由宿主持久保存。当前基准不默认将整段会话注入反思。[可选 OTel](../engineering/tracing.md) 只输出观测信号，关闭或丢失采样不改变调度、恢复与验收。
