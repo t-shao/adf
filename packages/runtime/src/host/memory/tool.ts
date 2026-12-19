@@ -1,10 +1,18 @@
 import { join } from 'node:path';
 import { type CompiledEnvelope, canonicalJson } from '@adf/kernel';
+import type { AgentMemory } from '../../plugins/agent-memory.js';
 import { appendMemoryLog } from './activity.js';
 import type { MemoryRun } from './run.js';
 import { serveRecall } from './transport.js';
 
-export async function startRecall(
+export function agentMemory(run: MemoryRun, directory: string): AgentMemory {
+  return {
+    authorize: (role, bindings, declaration) => run.authorize(role, bindings, declaration),
+    start: (envelope, attemptId) => startRecall(run, directory, envelope, attemptId),
+  };
+}
+
+async function startRecall(
   run: MemoryRun,
   directory: string,
   envelope: CompiledEnvelope,
@@ -24,6 +32,8 @@ export async function startRecall(
     envelope.inputs,
     (envelope.payload.config as Record<string, unknown>).memory,
   );
+  if (canonicalJson(permission) !== canonicalJson({ role, digest, limits }))
+    throw new Error('Memory grant does not match the approved snapshot');
   if (!catalog) return;
   const audit = (event: object) => {
     const row = {
@@ -55,7 +65,7 @@ export async function startRecall(
   audit({ event: 'start' });
   const server = await serveRecall(tool, session.recall, event => audit({ event }));
   return {
-    config: `mcp_servers.memory={url="${server.url}", required=true}`,
+    url: server.url,
     close() {
       server.close();
       audit({ event: 'closed' });

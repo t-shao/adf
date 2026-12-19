@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { type AssetRef, computeCanonicalDigest as digest, type ExecStepNode } from '@adf/kernel';
-import { fields, memoryName } from '../memory/policy.js';
-import { admittedAgent } from '../runner-identities.js';
-import { isDigest } from './strategy.js';
+import { fields, isDigest, memoryName } from '../feedback/scope.js';
+import { admitsAgentInput } from '../runner-identities.js';
 
 export interface RsiTarget {
   readonly workflow: string;
@@ -35,8 +34,8 @@ export interface RevisionAsset extends AssetRef {
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
 export function targetKey(project: string, { workflow, role, node }: RsiTarget) {
-  if (!memoryName(workflow) || !memoryName(role) || admittedAgent(node.runner)?.id !== 'codex')
-    throw new Error('RSI requires a named Codex role');
+  if (!memoryName(workflow) || !memoryName(role) || !admitsAgentInput(node.runner, 'textAssets'))
+    throw new Error('RSI requires an admitted agent role with text assets');
   return digest([project, workflow, role, node]);
 }
 

@@ -19,7 +19,10 @@ const copy = (input: string, output: string) => ({
   args: [`{{input.${input}}}`, `{{output.${output}}}`],
 });
 
-function fixture(root: string) {
+function fixture(
+  root: string,
+  verify = { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
+) {
   const executable = join(root, 'codex');
   const credentials = join(root, 'login');
   mkdirSync(credentials, { mode: 0o700 });
@@ -48,7 +51,7 @@ fi
     reproduce: copy('source', 'reproduction'),
     diagnose: { ...generator, prompt: 'Diagnose the problem.' },
     fix: { ...generator, prompt: 'Fix the problem.' },
-    verify: { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
+    verify,
   };
   const config = join(root, 'workflow.yaml');
   const policyPath = join(root, 'policy.json');
@@ -336,6 +339,54 @@ it('[os-agent] pins all bug-triage roles across approvals, records verification 
   }
 }, 45000);
 
+it.each([
+  [1, 'budget_exhausted', 1],
+  [2, 'aborted', 0],
+] as const)(
+  '[os-agent] distinguishes rejection from verifier failure on exit %i',
+  async (code, status, feedback) => {
+    const root = mkdtempSync(join(tmpdir(), 'adf-verification-'));
+    try {
+      const { options, policy, config } = fixture(root, {
+        executable: hostPython(),
+        args: ['-c', `raise SystemExit(${code})`, '{{input.candidate}}'],
+      });
+      const scope = { workflow: 'bug-triage', role: 'fix', topics };
+      const project = MemoryHost.open(policy.memory);
+      try {
+        await project.observe({
+          ...scope,
+          partition: 'development',
+          runId: 'previous',
+          reportDigest: digest('prior'),
+          summary: 'prior repair',
+          fact: 'details-only',
+        });
+        let result = await executeWorkflowHost({ ...options, action: 'run', config });
+        for (let index = 0; index < 3; index++) {
+          result = await executeWorkflowHost({
+            ...options,
+            action: 'decide',
+            decision: 'approve',
+            approval: result.approval!.id!,
+          });
+        }
+        expect(result.status).toBe(status);
+        expect(await executeWorkflowHost({ ...options, action: 'resume' })).toEqual(result);
+        expect(project.exportDevelopment(scope).documents).toHaveLength(1 + feedback);
+        expect(project.exportDevelopment({ ...scope, role: 'diagnose' }).documents).toHaveLength(
+          feedback,
+        );
+      } finally {
+        project.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  45000,
+);
+
 it('[os-agent] [os-candidate] freezes compiler inputs across iterations and shares each verified result with new runs', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-memory-compiler-'));
   try {
@@ -446,6 +497,7 @@ result.write_text(json.dumps({
         evalSpecDigest: steps.evalSpec.digest,
       });
       expect(facts.documents[1]?.document.implementation).toBeUndefined();
+      expect(project.inspect(facts.documents[1]!.id).evalSpecDigest).toBe(steps.evalSpec.digest);
     } finally {
       project.close();
     }

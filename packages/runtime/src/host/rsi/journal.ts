@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
-import type { MemorySelection } from '../memory/ledger.js';
+import type { MemorySelection } from '../feedback/evidence.js';
+import type { FeedbackLedger } from '../feedback/ledger.js';
 import type { RevisionAsset } from './assets.js';
 import type { evaluateHoldouts, FrozenHoldout } from './gate.js';
 import type { StrategyRule } from './strategy.js';
@@ -44,7 +45,7 @@ export interface RsiRelease {
 type Entry = RsiProposal | RsiReview | RsiRelease;
 const identity = (entry: Entry) => digest(['adf.rsi/v1', entry]);
 
-export function initializeJournal(db: DatabaseSync) {
+function initializeJournal(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS rsi_events (
       seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL,
@@ -55,42 +56,73 @@ export function initializeJournal(db: DatabaseSync) {
   `);
 }
 
-export function append<T extends Entry>(db: DatabaseSync, entry: T) {
-  const id = identity(entry);
-  const result = db
-    .prepare(`INSERT INTO rsi_events(id,target,kind,at,body) VALUES(?,?,?,?,?)
+/** The same transaction protects the evidence read and the publication decision.
+ * Business logic only receives a read-only evidence source and an append-only journal. */
+export function openRsiStore(
+  ledger: Pick<FeedbackLedger, 'development' | 'assertUnseen' | 'transaction'>,
+) {
+  ledger.transaction(initializeJournal);
+  return {
+    development: ledger.development.bind(ledger),
+    assertUnseen: ledger.assertUnseen.bind(ledger),
+    transaction<T>(body: (journal: Journal) => T, mode: 'read' | 'write' = 'write') {
+      return ledger.transaction(db => body(new Journal(db)), mode);
+    },
+  };
+}
+
+class Journal {
+  constructor(private readonly db: DatabaseSync) {}
+
+  append<T extends Entry>(entry: T) {
+    const id = identity(entry);
+    const result = this.db
+      .prepare(`INSERT INTO rsi_events(id,target,kind,at,body) VALUES(?,?,?,?,?)
     ON CONFLICT DO NOTHING`)
-    .run(id, entry.target, entry.kind, Date.now(), canonicalJson(entry));
-  if (!result.changes) {
-    if (!db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(id))
-      throw new Error('RSI proposal already has a final review');
-    read(db, id);
+      .run(id, entry.target, entry.kind, Date.now(), canonicalJson(entry));
+    if (!result.changes) {
+      if (!this.db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(id))
+        throw new Error('RSI proposal already has a final review');
+      this.read(id);
+    }
+    return { ...entry, id };
   }
-  return { ...entry, id };
-}
 
-export function read(db: DatabaseSync, id: string) {
-  const row = db.prepare('SELECT target,kind,body FROM rsi_events WHERE id=?').get(id);
-  if (!row) throw new Error('Unknown RSI record');
-  const entry: Entry = JSON.parse(String(row.body));
-  if (identity(entry) !== id || entry.kind !== row.kind || entry.target !== row.target)
-    throw new Error('RSI journal integrity mismatch');
-  return { ...entry, id };
-}
+  read(id: string) {
+    const row = this.db.prepare('SELECT target,kind,body FROM rsi_events WHERE id=?').get(id);
+    if (!row) throw new Error('Unknown RSI record');
+    const entry: Entry = JSON.parse(String(row.body));
+    if (identity(entry) !== id || entry.kind !== row.kind || entry.target !== row.target)
+      throw new Error('RSI journal integrity mismatch');
+    return { ...entry, id };
+  }
 
-export function head(db: DatabaseSync, target: string) {
-  const row = db
-    .prepare(`SELECT id FROM rsi_events WHERE target=?
+  head(target: string) {
+    const row = this.db
+      .prepare(`SELECT id FROM rsi_events WHERE target=?
     AND kind IN ('publish','rollback') ORDER BY seq DESC LIMIT 1`)
-    .get(target);
-  if (!row) return;
-  const entry = read(db, String(row.id));
-  if (entry.kind !== 'publish' && entry.kind !== 'rollback') throw new Error('Invalid release');
-  return entry;
-}
+      .get(target);
+    if (!row) return;
+    const entry = this.read(String(row.id));
+    if (entry.kind !== 'publish' && entry.kind !== 'rollback') throw new Error('Invalid release');
+    return entry;
+  }
 
-export function proposal(db: DatabaseSync, id: string, target: string) {
-  const entry = read(db, id);
-  if (entry.kind !== 'proposal' || entry.target !== target) throw new Error('Invalid RSI proposal');
-  return entry;
+  proposal(id: string, target: string) {
+    const entry = this.read(id);
+    if (entry.kind !== 'proposal' || entry.target !== target)
+      throw new Error('Invalid RSI proposal');
+    return entry;
+  }
+
+  activeAssets(release?: RsiRelease) {
+    return release?.active ? this.proposal(release.active, release.target).assets : [];
+  }
+
+  history(target: string) {
+    return this.db
+      .prepare('SELECT id,kind,at FROM rsi_events WHERE target=? ORDER BY seq DESC')
+      .all(target)
+      .map(row => ({ id: String(row.id), kind: String(row.kind), at: Number(row.at) }));
+  }
 }

@@ -1,22 +1,16 @@
 import {
   captureEvaluation,
   type EvaluationCandidate,
-  type EvaluationEvidence,
   type EvaluationObjective,
 } from '@adf/experiment';
-import {
-  type ArtifactPointer,
-  type ArtifactRef,
-  computeCanonicalDigest as digest,
-  type ExecStepNode,
-} from '@adf/kernel';
+import type { ArtifactPointer, ArtifactRef, ExecStepNode } from '@adf/kernel';
 import { verifyEvalManifest } from '../execution/eval-manifest.js';
-import type { MemoryRun } from '../host/memory/run.js';
 import { isEvaluator } from '../plugins/evaluators.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import type { SucceededWorkerStep, WorkerStep } from '../worker/worker-port.js';
 import type { BugTriageOperations } from './bug-triage.js';
 import type { CompilerOptExecutor } from './compiler-opt.js';
+import { evaluationFeedback, verificationFeedback, type WorkflowMemory } from './feedback.js';
 
 // A workflow receives no cancellation, backend selection or recovery authority.
 export interface WorkflowWorker {
@@ -41,7 +35,7 @@ function output(receipt: SucceededWorkerStep, port: string): ArtifactRef {
 export function bugTriageWorkerOperations(
   worker: WorkflowWorker,
   nodes: Readonly<Record<'reproduce' | 'diagnose' | 'fix' | 'verify', ExecStepNode>>,
-  options: { readonly memory?: MemoryRun } = {},
+  options: { readonly memory?: WorkflowMemory } = {},
 ): BugTriageOperations {
   const { memory } = options;
   async function run(
@@ -75,10 +69,18 @@ export function bugTriageWorkerOperations(
     verify: async ({ key, candidate, diagnosis }) => {
       if (memory && !memory.readOnly && !diagnosis)
         throw new Error('Missing verification diagnosis');
-      const { outcome, attemptId, envelopeDigest } = await run(key, 'verify', { candidate });
+      const { outcome, attemptId, envelopeDigest, exitCode } = await run(key, 'verify', {
+        candidate,
+      });
       if (outcome !== 'pass' && outcome !== 'reject') {
         throw new Error('Unexpected verification outcome');
       }
+      // Only 0 and 1 convey a verdict. A verifier error must not drive retries or feedback.
+      if (exitCode !== undefined && exitCode !== (outcome === 'pass' ? 0 : 1)) return 'abort';
+      // Legacy shell receipts have no exit code. Preserve their route without learning
+      // from an ambiguous rejection on replay.
+      if (exitCode === undefined && outcome === 'reject' && nodes.verify.config.nonZeroExitOutcome)
+        return outcome;
       if (memory && !memory.readOnly && diagnosis) {
         const repair = await worker.resolveIdentity(candidate);
         const analysis = await worker.resolveIdentity(diagnosis);
@@ -87,23 +89,13 @@ export function bugTriageWorkerOperations(
         if (!repair.parents.some(parent => matches(parent, analysis))) {
           throw new Error('Diagnosis does not match the verified repair');
         }
-        const candidateDigest = repair.digest;
-        const diagnosisDigest = analysis.digest;
-        const reportDigest = digest({
-          attemptId,
-          envelopeDigest,
-          candidateDigest,
-          diagnosisDigest,
-          outcome,
-        });
-        const summary = `Repair ${candidateDigest.slice(0, 12)} verification result was ${outcome}.`;
-        const fact = [
-          summary,
-          `Diagnosis ${diagnosisDigest}, candidate ${candidateDigest}, verifier envelope ${envelopeDigest}.`,
-          'Verification applies only to the repair.',
-        ].join(' ');
+        const feedback = verificationFeedback(
+          { attemptId, envelopeDigest, outcome },
+          repair,
+          analysis,
+        );
         for (const role of ['diagnose', 'fix']) {
-          await memory.observe(role, { attemptId, reportDigest, summary, fact });
+          await memory.observe(role, feedback);
         }
       }
       return outcome;
@@ -125,66 +117,6 @@ function assertEvalSpec(
   }
 }
 
-// Only project verified scalars and identities. Diagnostics and free text stay in the run.
-function evaluationFeedback(
-  spec: EvaluationObjective,
-  evidence: EvaluationEvidence,
-  report: ArtifactRef,
-  strategyMetrics: readonly string[],
-) {
-  const outcome = evidence.hardPassed
-    ? 'passed'
-    : (report.evalReport?.failureCategory ?? 'rejected');
-  const score = Object.hasOwn(evidence.metrics, spec.metric)
-    ? evidence.metrics[spec.metric]
-    : undefined;
-  const metric = /^[a-zA-Z0-9_.-]{1,64}$/.test(spec.metric) ? spec.metric : 'objective';
-  const result =
-    score === undefined ? '' : ` ${metric}=${Number(score.toPrecision(6))} (${spec.direction}).`;
-  // Only the pinned evaluator can attest to implementation features. Never infer adoption
-  // from the prompt, an agent's description, the requested variant or free-form diagnostics.
-  const strategies = strategyMetrics.filter(id => {
-    const name = `adf.strategy.${id}`;
-    return (
-      name !== spec.metric && Object.hasOwn(evidence.metrics, name) && evidence.metrics[name] === 1
-    );
-  });
-  const implementation = strategies.length
-    ? {
-        candidateDigest: evidence.candidate.digest,
-        generatorEnvelopeDigest: evidence.generatorEnvelopeDigest,
-        evalSpecDigest: evidence.evalSpecDigest,
-        strategies,
-        measurement: {
-          hardPassed: evidence.hardPassed,
-          metric,
-          direction: spec.direction,
-          ...(score === undefined ? {} : { value: score }),
-        },
-      }
-    : undefined;
-  const summary = implementation
-    ? `${outcome}.${result} ${strategies.join(', ')}`.slice(0, 240)
-    : `Candidate ${evidence.candidate.digest.slice(0, 12)} ${outcome}.${result}`;
-  const fact = [
-    `Candidate ${evidence.candidate.digest} ${outcome}.`,
-    ...(score === undefined ? [] : [`Measured ${metric}=${score} (${spec.direction}).`]),
-    ...(implementation
-      ? [
-          `Verifier observed ${strategies.join(', ')}. The outcome applies to the whole implementation.`,
-        ]
-      : []),
-    `EvalSpec ${evidence.evalSpecDigest}, generator envelope ${evidence.generatorEnvelopeDigest}.`,
-  ].join(' ');
-  return {
-    attemptId: evidence.attemptId,
-    reportDigest: evidence.ref.digest,
-    summary,
-    fact,
-    ...(implementation ? { implementation } : {}),
-  };
-}
-
 /** Reusable normal-run operation. No baseline, optimizer or gate is required. */
 export function evaluationOperation(worker: WorkflowWorker, blobs: BlobStore, node: ExecStepNode) {
   return createEvaluation(worker, blobs, node);
@@ -194,7 +126,7 @@ function createEvaluation(
   worker: WorkflowWorker,
   blobs: BlobStore,
   node: ExecStepNode,
-  memory?: MemoryRun,
+  memory?: WorkflowMemory,
 ) {
   return async ({
     spec,
@@ -255,7 +187,7 @@ export function compilerOptWorkerOperations(
     readonly evaluate: ExecStepNode;
     readonly consumeWinner: ExecStepNode;
   },
-  options: { readonly baselinePort?: 'baseline' | 'draft'; readonly memory?: MemoryRun } = {},
+  options: { readonly baselinePort?: 'baseline' | 'draft'; readonly memory?: WorkflowMemory } = {},
 ): CompilerOptExecutor {
   const baselinePort = options.baselinePort ?? 'baseline';
   const { memory } = options;

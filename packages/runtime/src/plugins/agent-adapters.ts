@@ -21,8 +21,9 @@ import {
 import type { AgentControlPaths } from '../execution/isolation.js';
 import type { SupervisorCommand } from '../execution/supervisor.js';
 import type { Workspace } from '../execution/workspace.js';
+import type { AgentMemory } from './agent-memory.js';
 import { agyPlugin } from './agy.js';
-import { codexPlugin } from './codex.js';
+import { codexPlugin, codexWithMemory } from './codex.js';
 
 export interface ToolchainOptions {
   readonly executables?: readonly string[];
@@ -43,6 +44,7 @@ interface Launch {
 // Trusted host hooks, never supplied by YAML, a graph, or a RunnerPlugin.
 interface AgentAdapter {
   readonly plugin: RunnerPlugin;
+  readonly withMemory?: (memory: AgentMemory) => RunnerPlugin;
   readonly scope: keyof AdapterDebugCredentials;
   readonly credentialNames: readonly string[];
   readonly home: string;
@@ -65,6 +67,7 @@ interface BoundToolchain {
 const codexHome = '.adf-codex-home';
 const codex: AgentAdapter = {
   plugin: codexPlugin,
+  withMemory: codexWithMemory,
   scope: 'codex',
   credentialNames: ['CODEX_HOME', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'],
   home: codexHome,

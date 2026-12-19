@@ -1,8 +1,9 @@
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { traceOperation } from '../../observability/tracing.js';
-import type { MemoryProvider, MemoryRecord, MemoryScope } from '../memory.js';
-import type { EligibleFeedback, SourcedFeedback } from './ledger.js';
-import type { MemoryLimits } from './policy.js';
+import type { MemoryLimits } from '../../plugins/agent-memory.js';
+import type { MemoryScope, SourcedFeedback } from '../feedback/evidence.js';
+import { isDigest } from '../feedback/scope.js';
+import type { MemoryRecord, RecallBatch } from './provider.js';
 
 export interface SnapshotScope extends MemoryScope {
   readonly topics: readonly string[];
@@ -78,26 +79,15 @@ function asEntry({ document, id }: SourcedFeedback, scope: SnapshotScope): Entry
   };
 }
 
-async function suggestions(
+type SourceLookup = (id: string) => SourcedFeedback | undefined;
+
+function suggestions(
   scope: SnapshotScope,
-  provider: Pick<MemoryProvider, 'id' | 'recall'>,
-  items: readonly EligibleFeedback[],
+  records: readonly MemoryRecord[],
+  lookup: SourceLookup,
   counts: SelectionCounts,
 ) {
-  const allowed = new Map(
-    items
-      .filter(item => item.provider === provider.id && item.state === 'completed')
-      .map(item => [item.id, item]),
-  );
-  if (!allowed.size) return [];
-  const { project, workflow, role, topics, limits } = scope;
-  const records = await provider.recall({
-    project,
-    workflow,
-    role,
-    query: [workflow, role, ...topics].join(' '),
-    limit: limits.entries,
-  });
+  const { limits } = scope;
   const ranked = new Map<string, Entry>();
   for (const record of records) {
     counts.returned++;
@@ -107,24 +97,30 @@ async function suggestions(
       record.text.includes('\0') ||
       bytes(record.text) > 4096 ||
       !['low', 'medium', 'high', 'unknown'].includes(record.uncertainty) ||
+      (record.rankOnly !== undefined && typeof record.rankOnly !== 'boolean') ||
       !Array.isArray(record.sources) ||
       !record.sources.length
     ) {
       counts.invalid++;
       continue;
     }
-    if (record.sources.some(id => !allowed.has(id))) {
+    const ids = [...new Set(record.sources)];
+    if (!ids.every(isDigest)) {
       counts.unverified++;
       continue;
     }
-    const ids = [...new Set(record.sources)].sort();
+    ids.sort();
     // Every source contributes at least the two full SHA-256 identities to Recall.
     if (ids.length * 128 > limits.recallBytes) {
       counts.overBudget++;
       continue;
     }
     const key = ids.join(',');
-    const sources = ids.map(id => allowed.get(id)!.read());
+    const sources = ids.map(lookup).filter(item => item !== undefined);
+    if (sources.length !== ids.length) {
+      counts.unverified++;
+      continue;
+    }
     const prior = ranked.get(key);
     if (ids.length === 1) {
       const entry = prior ?? asEntry(sources[0]!, scope);
@@ -148,55 +144,40 @@ async function suggestions(
 // Preserve the rank of older semantic matches when their suggestions are folded into details.
 function* candidates(
   scope: SnapshotScope,
-  ordered: readonly EligibleFeedback[],
+  ordered: Iterable<SourcedFeedback>,
   remote: readonly Entry[],
 ) {
   const enriched = new Map(
     remote.filter(item => item.kind !== 'suggestion').map(item => [item.sources[0]!.id, item]),
   );
-  const local = (item: EligibleFeedback) => enriched.get(item.id) ?? asEntry(item.read(), scope);
+  let index = 0;
   for (const item of ordered) {
-    if (item.kind === 'correction') yield local(item);
-  }
-  const facts = ordered.filter(item => item.kind === 'fact');
-  for (let index = 0; index < Math.max(remote.length, facts.length); index++) {
+    const local = enriched.get(item.id) ?? asEntry(item, scope);
+    if (item.document.kind === 'correction') {
+      yield local;
+      continue;
+    }
     // A generic cross-document inference should not displace the only factual slot.
-    const hit = remote[index];
+    const hit = remote[index++];
     if (hit && hit.kind !== 'suggestion') yield hit;
-    if (facts[index]) yield local(facts[index]!);
+    yield local;
     if (hit?.kind === 'suggestion') yield hit;
   }
+  yield* remote.slice(index);
 }
 
-/** Take a single local cut before the first async provider call, never re-query during execution. */
-export async function selectSnapshot(
-  scope: SnapshotScope,
-  items: readonly EligibleFeedback[],
-  provider?: Pick<MemoryProvider, 'id' | 'recall'>,
-  counts = selectionCounts(),
-) {
-  let retrieval: MemorySnapshot['retrieval'] = 'local';
-  let remote: Entry[] = [];
-  if (provider && items.some(item => item.provider === provider.id && item.state === 'completed')) {
-    try {
-      remote = await suggestions(scope, provider, items, counts);
-      retrieval = 'provider';
-    } catch {
-      retrieval = 'fallback';
-    }
-  }
-  return pack(scope, retrieval, candidates(scope, items, remote), counts);
-}
-
-export function localSnapshot(
+export function selectSnapshot(
   scope: SnapshotScope,
   feedback: Iterable<SourcedFeedback>,
-  counts = selectionCounts(),
+  counts: SelectionCounts,
+  batch: RecallBatch,
+  lookup?: SourceLookup,
 ) {
-  function* entries() {
-    for (const item of feedback) yield asEntry(item, scope);
-  }
-  return pack(scope, 'local', entries(), counts);
+  const remote =
+    batch.retrieval === 'provider' && lookup
+      ? suggestions(scope, batch.records, lookup, counts)
+      : [];
+  return pack(scope, batch.retrieval, candidates(scope, feedback, remote), counts);
 }
 
 function pack(

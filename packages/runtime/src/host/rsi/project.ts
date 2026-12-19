@@ -1,27 +1,11 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import { traceOperation } from '../../observability/tracing.js';
-import { developmentExport, type FeedbackLedger, type MemorySelection } from '../memory/ledger.js';
-import {
-  declaredTopics,
-  fields,
-  type MemoryPolicy,
-  memoryTopics,
-  strategyIds,
-} from '../memory/policy.js';
+import { declaredTopics } from '../agent-inputs.js';
+import { developmentExport, type MemorySelection } from '../feedback/evidence.js';
+import { type FeedbackPolicy, fields, memoryTopics, strategyIds } from '../feedback/scope.js';
 import { type AssetChange, materialize, type RsiTarget, revise, targetKey } from './assets.js';
 import { evaluateHoldouts, freezeHoldouts, type Holdout, type HoldoutPair } from './gate.js';
-import {
-  append,
-  head,
-  initializeJournal,
-  type OwnerDecision,
-  proposal,
-  type RsiProposal,
-  type RsiRelease,
-  type RsiReview,
-  read,
-} from './journal.js';
+import type { OwnerDecision, openRsiStore, RsiProposal, RsiRelease, RsiReview } from './journal.js';
 import { assessMeasurements, type StrategyRule } from './strategy.js';
 
 export interface RsiRequest {
@@ -46,26 +30,20 @@ function approval(input: OwnerDecision) {
   return decision;
 }
 
-function assertCurrent(draft: RsiProposal, release: ReturnType<typeof head>) {
+function assertCurrent(draft: RsiProposal, release?: RsiRelease & { id: string }) {
   if ((release?.id ?? null) !== draft.parent) throw new Error('Stale RSI proposal');
-}
-
-function activeAssets(db: DatabaseSync, release?: RsiRelease) {
-  return release?.active ? proposal(db, release.active, release.target).assets : [];
 }
 
 /** Trusted owner API only. No runner, network request, model or automatic publication. */
 export class ProjectRsi {
   constructor(
-    private readonly policy: MemoryPolicy,
-    private readonly ledger: FeedbackLedger,
-  ) {
-    ledger.transaction(initializeJournal);
-  }
+    private readonly policy: FeedbackPolicy,
+    private readonly store: ReturnType<typeof openRsiStore>,
+  ) {}
 
   private evidence(scope: MemorySelection, basis: RsiRequest['basis']) {
     if (basis !== 'observations') strategyIds([basis.strategy], this.policy.strategyMetrics ?? []);
-    return this.ledger.development(
+    return this.store.development(
       scope,
       basis === 'observations' ? {} : { strategy: basis.strategy },
     );
@@ -82,16 +60,30 @@ export class ProjectRsi {
     });
   }
 
-  private checkEvidence(draft: RsiProposal) {
-    // Each row authenticates its canonical body. Checking the ordered IDs detects additions,
-    // withdrawals and corrections without re-encoding the complete export.
-    let index = 0;
-    for (const { id } of this.evidence(draft.scope, draft.basis)) {
-      if (id !== draft.documentIds[index]) throw new Error('Development evidence changed');
-      index++;
+  private stillSupported({ scope, basis, documentIds }: RsiProposal) {
+    const current = this.evidence(scope, basis);
+    if (basis === 'observations') {
+      // There is no measurement rule with which to classify new observations.
+      let index = 0;
+      for (const { id } of current) {
+        if (documentIds[index] !== id) return false;
+        index++;
+      }
+      return index === documentIds.length;
     }
-    if (index !== draft.documentIds.length) throw new Error('Development evidence changed');
-    this.ledger.assertUnseen(
+    // Later trials can corroborate the proposal, never replace a withdrawn source.
+    const result = assessMeasurements(
+      { ...scope, project: this.policy.project, rule: basis },
+      current,
+    );
+    if (!result.eligible) return false;
+    const supported = new Set(result.support.flatMap(candidate => candidate.documentIds));
+    return documentIds.every(id => supported.has(id));
+  }
+
+  private checkEvidence(draft: RsiProposal) {
+    if (!this.stillSupported(draft)) throw new Error('Development evidence changed');
+    this.store.assertUnseen(
       draft.tests.map(test => test.taskDigest),
       draft.tests.map(test => test.plan.gate.evalSpecDigest),
     );
@@ -109,7 +101,7 @@ export class ProjectRsi {
       throw new Error('RSI holdouts must pin the declared memory input');
     return traceOperation('rsi', 'propose', () => {
       // Build the candidate on a consistent read snapshot without holding the writer lock.
-      const draft = this.ledger.transaction<RsiProposal>(db => {
+      const draft = this.store.transaction<RsiProposal>(journal => {
         const documents = [...this.evidence(scope, basis)];
         if (basis !== 'observations') {
           const result = assessMeasurements(
@@ -121,9 +113,9 @@ export class ProjectRsi {
         if (!documents.length || documents.some(item => !item.document.taskDigest))
           throw new Error('RSI requires task-bound development evidence');
         const batch = developmentExport(documents);
-        const release = head(db, key);
+        const release = journal.head(key);
         const parent = release?.id ?? null;
-        const previous = activeAssets(db, release);
+        const previous = journal.activeAssets(release);
         const assets = revise(node, previous, change, (release?.revision ?? 0) + 1);
         const variants = {
           baseline: digest(materialize(node, previous).node),
@@ -151,23 +143,23 @@ export class ProjectRsi {
           tests,
         };
       }, 'read');
-      return this.ledger.transaction(db => {
-        assertCurrent(draft, head(db, key));
+      return this.store.transaction(journal => {
+        assertCurrent(draft, journal.head(key));
         this.checkEvidence(draft);
-        return append(db, draft);
+        return journal.append(draft);
       });
     });
   }
 
   /** Only the controlled evaluation host should materialize an unpublished candidate. */
   variants(target: RsiTarget, proposalId: string) {
-    return this.ledger.transaction(db => {
-      const draft = proposal(db, proposalId, targetKey(this.policy.project, target));
-      const release = head(db, draft.target);
+    return this.store.transaction(journal => {
+      const draft = journal.proposal(proposalId, targetKey(this.policy.project, target));
+      const release = journal.head(draft.target);
       assertCurrent(draft, release);
       this.checkEvidence(draft);
       return {
-        baseline: materialize(target.node, activeAssets(db, release)),
+        baseline: materialize(target.node, journal.activeAssets(release)),
         proposed: materialize(target.node, draft.assets),
         tests: draft.tests,
       };
@@ -176,17 +168,17 @@ export class ProjectRsi {
 
   review(proposalId: string, pairs: readonly HoldoutPair[]) {
     return traceOperation('rsi', 'review', span =>
-      this.ledger.transaction(db => {
-        const draft = read(db, proposalId);
+      this.store.transaction(journal => {
+        const draft = journal.read(proposalId);
         if (draft.kind !== 'proposal') throw new Error('Expected RSI proposal');
-        assertCurrent(draft, head(db, draft.target));
+        assertCurrent(draft, journal.head(draft.target));
         this.checkEvidence(draft);
         const results = evaluateHoldouts(draft.tests, normalizeJsonValue(pairs));
         const verdict = results.every(test => test.decision === 'accept')
           ? 'requires_owner_review'
           : 'reject';
         span.setAttribute('adf.outcome', verdict);
-        return append<RsiReview>(db, {
+        return journal.append<RsiReview>({
           kind: 'review',
           target: draft.target,
           proposalId,
@@ -200,11 +192,11 @@ export class ProjectRsi {
   /** The caller authenticated the owner for this exact review. Recheck inside the write transaction. */
   publish(reviewId: string, decision: OwnerDecision) {
     return traceOperation('rsi', 'publish', () =>
-      this.ledger.transaction(db => {
-        const review = read(db, reviewId);
+      this.store.transaction(journal => {
+        const review = journal.read(reviewId);
         if (review.kind !== 'review' || review.verdict !== 'requires_owner_review')
           throw new Error('RSI review did not pass');
-        const release = head(db, review.target);
+        const release = journal.head(review.target);
         const approved = approval(decision);
         if (
           release?.kind === 'publish' &&
@@ -212,10 +204,10 @@ export class ProjectRsi {
           digest(release.decision) === digest(approved)
         )
           return release;
-        const draft = proposal(db, review.proposalId, review.target);
+        const draft = journal.proposal(review.proposalId, review.target);
         assertCurrent(draft, release);
         this.checkEvidence(draft);
-        return append<RsiRelease>(db, {
+        return journal.append<RsiRelease>({
           kind: 'publish',
           target: draft.target,
           parent: draft.parent,
@@ -230,9 +222,9 @@ export class ProjectRsi {
 
   rollback(releaseId: string, decision: OwnerDecision) {
     return traceOperation('rsi', 'rollback', () =>
-      this.ledger.transaction(db => {
-        const release = read(db, releaseId);
-        const latest = head(db, release.target);
+      this.store.transaction(journal => {
+        const release = journal.read(releaseId);
+        const latest = journal.head(release.target);
         const approved = approval(decision);
         if (
           latest?.kind === 'rollback' &&
@@ -246,11 +238,11 @@ export class ProjectRsi {
           latest?.id !== releaseId
         )
           throw new Error('Expected active RSI release');
-        const { parent } = proposal(db, release.active, release.target);
-        const previous = parent ? read(db, parent) : undefined;
+        const { parent } = journal.proposal(release.active, release.target);
+        const previous = parent ? journal.read(parent) : undefined;
         if (previous && (previous.target !== release.target || !('active' in previous)))
           throw new Error('Invalid rollback target');
-        return append<RsiRelease>(db, {
+        return journal.append<RsiRelease>({
           kind: 'rollback',
           target: release.target,
           parent: releaseId,
@@ -266,28 +258,21 @@ export class ProjectRsi {
   /** New runs require an explicit pin. Resumed runs read their own manifest and CAS. */
   resolve(target: RsiTarget, releaseId: string) {
     return traceOperation('rsi', 'resolve', () =>
-      this.ledger.transaction(db => {
-        const release = head(db, targetKey(this.policy.project, target));
+      this.store.transaction(journal => {
+        const release = journal.head(targetKey(this.policy.project, target));
         if (!release || release.id !== releaseId)
           throw new Error('Unknown or inactive RSI release');
-        return materialize(target.node, activeAssets(db, release));
+        return materialize(target.node, journal.activeAssets(release));
       }, 'read'),
     );
   }
 
   inspect(id: string) {
-    return this.ledger.transaction(db => read(db, id), 'read');
+    return this.store.transaction(journal => journal.read(id), 'read');
   }
 
   history(target: RsiTarget) {
     const key = targetKey(this.policy.project, target);
-    return this.ledger.transaction(
-      db =>
-        db
-          .prepare('SELECT id,kind,at FROM rsi_events WHERE target=? ORDER BY seq DESC')
-          .all(key)
-          .map(row => ({ id: String(row.id), kind: String(row.kind), at: Number(row.at) })),
-      'read',
-    );
+    return this.store.transaction(journal => journal.history(key), 'read');
   }
 }

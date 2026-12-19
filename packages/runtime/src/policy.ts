@@ -6,7 +6,8 @@ import { computeCanonicalDigest, type ExecStepNode, type WorkflowBundle } from '
 import { RpcFault } from '@adf/protocol';
 import type { PolicyProvider } from './compiler.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
-import { declaredTopics, type MemoryPolicy, memoryPolicy } from './host/memory/policy.js';
+import { declaredTopics } from './host/agent-inputs.js';
+import { type MemoryPolicy, memoryPolicy } from './host/memory/policy.js';
 import { type AdapterDebugCredentials, agentAdapters } from './plugins/agent-adapters.js';
 import { isEvaluator } from './plugins/evaluators.js';
 import type { BlobStore } from './storage/blob-store.js';

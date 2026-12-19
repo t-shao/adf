@@ -10,9 +10,7 @@ import {
   type PluginExecuteResult,
   type RunnerPlugin,
 } from '@adf/plugin-sdk';
-import { memoryPort } from '../host/memory/policy.js';
-import type { MemoryRun } from '../host/memory/run.js';
-import { startRecall } from '../host/memory/tool.js';
+import { type AgentMemory, validMemoryPort } from './agent-memory.js';
 import { validateAgentBlob } from './agent-output.js';
 import { normalizeSafeRelative, pointers } from './process-envelope.js';
 
@@ -59,10 +57,7 @@ function validConfig(
   if (
     node.activationMode !== 'explicit' ||
     (config.memory !== undefined &&
-      (node.inputs[memoryPort]?.kind !== 'json' ||
-        !node.inputs[memoryPort]?.required ||
-        Object.hasOwn(config.inputFiles ?? {}, memoryPort) ||
-        (Array.isArray(config.stdinInputs) && config.stdinInputs.includes(memoryPort)))) ||
+      !validMemoryPort(node.inputs, config.inputFiles, config.stdinInputs)) ||
     (config.executable !== undefined &&
       (typeof config.executable !== 'string' ||
         !(config.executable === 'codex' || isAbsolute(config.executable)))) ||
@@ -129,7 +124,7 @@ function body(input: PluginCompileInput, ref: AssetRef): string {
   return resolved.content;
 }
 
-function compile(input: PluginCompileInput, run?: MemoryRun): CompiledEnvelope {
+function compile(input: PluginCompileInput, run?: AgentMemory): CompiledEnvelope {
   const config = input.config as unknown as CodexConfig;
   if (config.memory !== undefined && !run) throw new Error('Missing approved memory run');
   const memory =
@@ -252,7 +247,7 @@ async function collect(
 async function execute(
   envelope: CompiledEnvelope,
   capabilities: ExecutionCapabilities,
-  memory?: { run: MemoryRun; directory: string },
+  memory?: AgentMemory,
 ): Promise<PluginExecuteResult> {
   const config = configOf(envelope);
   if (config.memory !== undefined && !memory) throw new Error('Missing approved memory run');
@@ -285,14 +280,14 @@ async function execute(
     : undefined;
   const server =
     memory && config.memory !== undefined
-      ? await startRecall(memory.run, memory.directory, envelope, capabilities.attemptId)
+      ? await memory.start(envelope, capabilities.attemptId)
       : undefined;
   try {
     const result = await capabilities.runManagedProcess({
       executable: String(envelope.payload.executable),
       args: [
         'exec',
-        ...(server ? ['-c', server.config] : []),
+        ...(server ? ['-c', `mcp_servers.memory={url="${server.url}", required=true}`] : []),
         '--skip-git-repo-check',
         '--ephemeral',
         '--ignore-user-config',
@@ -327,10 +322,10 @@ export const codexPlugin: RunnerPlugin = {
   collectResult: collect,
 };
 
-export function codexWithMemory(run: MemoryRun, directory: string): RunnerPlugin {
+export function codexWithMemory(memory: AgentMemory): RunnerPlugin {
   return {
     ...codexPlugin,
-    compile: input => compile(input, run),
-    execute: (envelope, capabilities) => execute(envelope, capabilities, { run, directory }),
+    compile: input => compile(input, memory),
+    execute: (envelope, capabilities) => execute(envelope, capabilities, memory),
   };
 }

@@ -96,6 +96,8 @@ it('resolves exact versions and keeps registration independent of owner admissio
   });
   const next = { ...registry.get(codex), version: 2 };
   const custom = new PluginRegistry([next]);
+  expect(PluginRegistry.withCodex(next).get(next)).toBe(next);
+  expect(PluginRegistry.withCodex(next).get(agy)).toBe(registry.get(agy));
   expect(() => agentAdapter(next)).toThrow(/Unsupported agent version/);
   expect(custom.get(next)).toBe(next);
   expect(resolveRunnerRole(next, grants)).toBeUndefined();

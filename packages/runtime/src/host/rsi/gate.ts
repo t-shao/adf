@@ -6,8 +6,8 @@ import {
   isEvolutionProposal,
 } from '@adf/experiment';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
-import type { AssetChange } from './assets.js';
-import { isDigest } from './strategy.js';
+import { isDigest } from '../feedback/scope.js';
+import type { AssetChange, Revision, RsiTarget } from './assets.js';
 
 /** The trusted host pins the evaluation input and prepared checkpoint before generating either arm. */
 export interface Holdout
@@ -19,6 +19,17 @@ export interface Holdout
 export interface HoldoutPair {
   readonly baseline: ExperimentArm;
   readonly proposed: ExperimentArm;
+}
+
+export interface HoldoutSource {
+  variants(
+    target: RsiTarget,
+    proposalId: string,
+  ): {
+    readonly baseline: Revision;
+    readonly proposed: Revision;
+    readonly tests: readonly FrozenHoldout[];
+  };
 }
 
 interface Change {

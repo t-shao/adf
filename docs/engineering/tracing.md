@@ -39,8 +39,8 @@ and reflection. These spans do not record the approval text, prompts, replies,
 source, or the independently held-out evidence.
 
 For [project memory](../design/workflow-memory.md), `adf.memory` spans cover
-`observe`, `correct`, `retract`, `retain`, `confirm`, `freeze`, `select` and
-`recall`. Selection includes retrieval mode and aggregate counts, including
+`observe`, `correct`, `retract`, `retain`, `confirm`, `reconcile`, `freeze`,
+`retrieve`, `select` and `recall`. Selection includes retrieval mode and aggregate counts, including
 invalid or unverified provider hits. Recall records bytes on success or a
 bounded refusal reason. An SDK observer can keep a private run log independently
 of tracing. Consult that log and the tool audit for run-level usage.

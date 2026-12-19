@@ -1,6 +1,7 @@
 import { computeCanonicalDigest as digest } from '@adf/kernel';
-import type { DevelopmentEvidence, MemoryQuery, MemoryScope } from '../memory.js';
+import type { DevelopmentEvidence, MemoryScope } from '../feedback/evidence.js';
 import type { HindsightOptions } from './policy.js';
+import type { AsyncMemoryProvider, MemoryQuery } from './provider.js';
 
 function tags(scope: MemoryScope) {
   return ['development', `workflow-${digest(scope.workflow)}`, `role-${digest(scope.role)}`];
@@ -14,7 +15,7 @@ interface RecallResponse {
 }
 
 /** Retain is asynchronous. A broken connection can still mean the server accepted the write. */
-export function hindsightProvider(options: HindsightOptions) {
+export function hindsightProvider(options: HindsightOptions): AsyncMemoryProvider {
   const baseUrl = options.baseUrl.replace(/\/$/, '');
   async function request(scope: MemoryScope, operation: string, body?: object) {
     const apiKey = options.apiKeyEnv && process.env[options.apiKeyEnv];
@@ -44,7 +45,7 @@ export function hindsightProvider(options: HindsightOptions) {
   }
   return {
     id: `hindsight-v1-${digest(baseUrl)}`,
-    async retain(
+    async submit(
       evidence: DevelopmentEvidence,
       documentId: string,
       workload?: string,

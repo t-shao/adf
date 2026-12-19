@@ -1,6 +1,6 @@
 import { computeCanonicalDigest as digest } from '@adf/kernel';
-import type { DevelopmentExport, MemorySelection, SourcedFeedback } from '../memory/ledger.js';
-import { memoryName, memoryTopics, strategyIds } from '../memory/policy.js';
+import type { DevelopmentExport, MemorySelection, SourcedFeedback } from '../feedback/evidence.js';
+import { isDigest, memoryName, memoryTopics, strategyIds } from '../feedback/scope.js';
 
 export interface StrategyRule {
   readonly strategy: string;
@@ -31,9 +31,6 @@ interface Trials extends Candidate {
   values: number[];
   documentIds: string[];
 }
-
-export const isDigest = (value: unknown): value is string =>
-  typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 
 function median(values: number[]) {
   const sorted = values.toSorted((left, right) => left - right);
@@ -122,9 +119,11 @@ export function assessMeasurements(
     )
       return blocked('scope_or_attribution');
     if (reports.has(reportDigest)) return blocked('duplicate_report');
-    if (attempts.has(attemptId)) return blocked('duplicate_attempt');
+    // A worker attempt is unique within a run directory. The project run ID spans directories.
+    const attempt = JSON.stringify([runId, attemptId]);
+    if (attempts.has(attempt)) return blocked('duplicate_attempt');
     reports.add(reportDigest);
-    attempts.add(attemptId);
+    attempts.add(attempt);
     const { measurement, candidateDigest, evalSpecDigest, generatorEnvelopeDigest } =
       implementation;
     if (

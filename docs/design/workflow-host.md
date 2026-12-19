@@ -33,6 +33,10 @@ CLI 与 Inspector 共用 `--runner-executable ID=绝对路径`。每个 ID 只�
 
 Agent 审批使用 `kind: "agent_execution"`，通过 `runner` 携带 `id` 和 `version`，Inspector 在 `review.agent.runner` 展示同一身份。运行清单固定每个 Runner 的版本、路径和文件摘要。
 
+### 修复验证的退出码
+
+`bug-triage.verify` 约定退出码 0 表示验证通过，1 表示修复未通过，其他退出码使图以 `aborted` 结束，不重试修复、不写验证反馈。验证器须把依赖缺失、配置错误和脚本异常映射到 2 或更高的退出码。该约定也适用于未启用 Memory 的运行。配置 `nonZeroExitOutcome` 的 Shell 命令将退出码保留在新回执的可选 `exitCode` 字段。旧回执按原结果恢复，缺少退出码的 Shell 拒绝不生成新反馈。
+
 ### 跨运行反馈
 
 在 Codex 的 `generator`、`diagnose` 或 `fix` 中声明 `memory.topics`，同时由 standard 宿主配置项目私有目录与允许的主题。详见[配置、SDK 和恢复说明](workflow-memory.md)。未声明时原有 `memories`、节点摘要与清单保持不变。启用后须授权带 `adfMemory` 输入的节点。清单增加可选 `memory`，状态返回项目内运行身份和各角色的快照摘要、条数与检索方式。审批的 `memories` 追加可读目录和全部可查详情。Codex 启动时只注入目录，详情由会话内工具按 ID 读取。

@@ -5,11 +5,17 @@ import {
   agentAdapter,
   agentAdapters,
 } from '../plugins/agent-adapters.js';
-import { codexWithMemory } from '../plugins/codex.js';
 import { PluginRegistry } from '../plugins/registry.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import type { MemoryRun } from './memory/run.js';
-import { admitted, admittedAgent, commandRunner, evaluationRunner } from './runner-identities.js';
+import { agentMemory } from './memory/tool.js';
+import {
+  admitsAgentInput,
+  admitted,
+  admittedAgent,
+  commandRunner,
+  evaluationRunner,
+} from './runner-identities.js';
 
 type Runner = ExecStepNode['runner'];
 
@@ -28,8 +34,15 @@ export function createHostCompiler(blobs: BlobStore, runners: RunnerGrants, memo
       { executables: [executable] },
     ]),
   );
-  const registry = memory
-    ? PluginRegistry.withCodex(codexWithMemory(memory, blobs.dataDir))
+  const tools = memory && agentMemory(memory, blobs.dataDir);
+  const registry = tools
+    ? PluginRegistry.withAgents(plugin => {
+        if (!Object.hasOwn(runners, plugin.id) || !admitsAgentInput(plugin, 'memory'))
+          return plugin;
+        const bind = agentAdapter(plugin)?.withMemory;
+        if (!bind) throw new Error('Agent has no memory adapter');
+        return bind(tools);
+      })
     : new PluginRegistry();
   return new Compiler(registry, blobs, { toolchains });
 }

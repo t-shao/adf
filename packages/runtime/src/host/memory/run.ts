@@ -5,8 +5,12 @@ import {
   computeCanonicalDigest as digest,
   type ExecStepNode,
 } from '@adf/kernel';
+import { memoryPort } from '../../plugins/agent-memory.js';
 import type { BlobStore } from '../../storage/blob-store.js';
 import type { WorkerStep } from '../../worker/worker-port.js';
+import { declaredTopics } from '../agent-inputs.js';
+import type { MemoryObservation, RunFeedback } from '../feedback/evidence.js';
+import { fields, isDigest, memoryName } from '../feedback/scope.js';
 import {
   catalog,
   type MemorySnapshot,
@@ -15,15 +19,7 @@ import {
   type SnapshotScope,
 } from './catalog.js';
 import { describe } from './events.js';
-import type { MemoryObservation } from './ledger.js';
-import {
-  declaredTopics,
-  fields,
-  type MemoryPolicy,
-  memoryName,
-  memoryPolicy,
-  memoryPort,
-} from './policy.js';
+import { type MemoryPolicy, memoryPolicy } from './policy.js';
 
 export interface MemoryRunRequest {
   /** Globally unique in the project, persisted by the owner before dispatch. */
@@ -49,8 +45,7 @@ export function scopes(
   if (
     !memoryName(workflow) ||
     !memoryName(runId) ||
-    (taskDigest !== undefined &&
-      (typeof taskDigest !== 'string' || !/^[a-f0-9]{64}$/.test(taskDigest)))
+    (taskDigest !== undefined && !isDigest(taskDigest))
   )
     throw new Error('Invalid memory run');
   const targets = Object.entries(roles).filter(([, node]) => node.config.memory !== undefined);
@@ -76,10 +71,6 @@ export function scopes(
   );
 }
 
-type Feedback = Pick<
-  MemoryObservation,
-  'attemptId' | 'reportDigest' | 'summary' | 'fact' | 'implementation'
->;
 type Writer = (observation: MemoryObservation) => Promise<string>;
 
 /** Closed set of references. Restoring and serving Recall never open a provider or project ledger. */
@@ -195,7 +186,7 @@ export class MemoryRun {
     return canonicalJson({
       digest: this.pinned.snapshots[role],
       catalog: catalog(snapshot),
-      limits: snapshot.scope.limits,
+      limits: { ...snapshot.scope.limits },
       entries: snapshot.entries,
     });
   }
@@ -213,7 +204,7 @@ export class MemoryRun {
     return {
       catalog: catalog(snapshot),
       digest: this.pinned.snapshots[role]!,
-      limits: snapshot.scope.limits,
+      limits: { ...snapshot.scope.limits },
     };
   }
 
@@ -221,9 +212,18 @@ export class MemoryRun {
     return recallSession(this.snapshot(role), audit);
   }
 
-  async observe(role: string, feedback: Feedback) {
+  async observe(role: string, feedback: RunFeedback) {
     if (!this.writer || !this.snapshots.has(role)) return;
-    if (!fields(feedback, ['attemptId', 'reportDigest', 'summary', 'fact', 'implementation'])) {
+    if (
+      !fields(feedback, [
+        'attemptId',
+        'reportDigest',
+        'summary',
+        'fact',
+        'evalSpecDigest',
+        'implementation',
+      ])
+    ) {
       throw new Error('Feedback must inherit the frozen memory scope');
     }
     const { workflow, topics, taskDigest } = this.snapshot(role).scope;

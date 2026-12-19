@@ -5,12 +5,11 @@ import {
   normalizeJsonValue,
 } from '@adf/kernel';
 import type { BaseCheckpointSaver } from '@langchain/langgraph';
-import type { MemoryRun } from '../host/memory/run.js';
-import type { Holdout, HoldoutPair } from '../host/rsi/gate.js';
-import type { ProjectRsi } from '../host/rsi/project.js';
-import { isDigest } from '../host/rsi/strategy.js';
+import { isDigest } from '../host/feedback/scope.js';
+import type { Holdout, HoldoutPair, HoldoutSource } from '../host/rsi/gate.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { createCompilerPromptCohort, readCompilerPromptReport } from './compiler-prompt-pair.js';
+import type { WorkflowMemory } from './feedback.js';
 import { compilerOptWorkerOperations, type WorkflowWorker } from './worker-operations.js';
 
 interface CompilerHoldoutInput {
@@ -21,7 +20,7 @@ interface CompilerHoldoutInput {
   readonly worker: WorkflowWorker;
   readonly blobs: BlobStore;
   readonly checkpointer: BaseCheckpointSaver;
-  readonly memory?: MemoryRun;
+  readonly memory?: WorkflowMemory;
 }
 
 /** Freeze one post-prepare checkpoint. Reuse the existing compiler graph and trusted worker
@@ -72,7 +71,7 @@ export async function prepareCompilerHoldout(input: CompilerHoldoutInput) {
     ...(memoryDigest ? { memoryDigest } : {}),
   };
 
-  async function run(rsi: ProjectRsi, proposalId: string): Promise<HoldoutPair> {
+  async function run(rsi: HoldoutSource, proposalId: string): Promise<HoldoutPair> {
     const target = { workflow: 'compiler-opt', role: 'generate', node: nodes.generate };
     const variants = rsi.variants(target, proposalId);
     const test = variants.tests.find(

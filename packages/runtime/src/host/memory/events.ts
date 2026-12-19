@@ -1,6 +1,6 @@
 import { traceOperation } from '../../observability/tracing.js';
+import type { Retention } from '../feedback/ledger.js';
 import type { MemorySnapshot, SelectionCounts } from './catalog.js';
-import type { Retention } from './ledger.js';
 
 export type MemoryEvent =
   | {
@@ -44,24 +44,17 @@ export function describe(snapshot: MemorySnapshot) {
   };
 }
 
-export function traceSelection<Result extends MemorySnapshot | Promise<MemorySnapshot>>(
-  counts: SelectionCounts,
-  select: () => Result,
-) {
+export function traceSelection(counts: SelectionCounts, select: () => MemorySnapshot) {
   return traceOperation('memory', 'select', span => {
-    const record = (value: MemorySnapshot) => {
-      const result = describe(value);
-      span.setAttributes({
-        'adf.outcome': result.retrieval,
-        'adf.memory.entries': result.entries,
-        'adf.memory.suggestions': result.suggestions,
-      });
-      for (const [key, count] of Object.entries(counts))
-        span.setAttribute(`adf.memory.${key}`, count);
-    };
     const snapshot = select();
-    if (snapshot instanceof Promise) void snapshot.then(record, () => {});
-    else record(snapshot);
+    const result = describe(snapshot);
+    span.setAttributes({
+      'adf.outcome': result.retrieval,
+      'adf.memory.entries': result.entries,
+      'adf.memory.suggestions': result.suggestions,
+    });
+    for (const [key, count] of Object.entries(counts))
+      span.setAttribute(`adf.memory.${key}`, count);
     return snapshot;
   });
 }

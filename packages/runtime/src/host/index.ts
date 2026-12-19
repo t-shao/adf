@@ -4,6 +4,7 @@ export { Compiler } from '../compiler.js';
 export { withWorkflowOtel } from '../observability/otel.js';
 export { linkWorkflowRun } from '../observability/trace-run.js';
 export { traceApproval, traceDevelopment, traceOperation } from '../observability/tracing.js';
+export type { MemoryLimits } from '../plugins/agent-memory.js';
 export { PluginRegistry } from '../plugins/registry.js';
 export { deploymentOf, loadHostPolicy } from '../policy.js';
 export { BlobStore } from '../storage/blob-store.js';
@@ -34,6 +35,17 @@ export {
   evaluationOperation,
   type WorkflowWorker,
 } from '../workflow/worker-operations.js';
+export { withMemory } from './agent-inputs.js';
+export type {
+  DevelopmentEvidence,
+  DevelopmentExport,
+  FeedbackDocument,
+  MemoryObservation,
+  MemoryScope,
+  MemorySelection,
+  StrategyEvidence,
+} from './feedback/evidence.js';
+export type { TransferResolution } from './feedback/ledger.js';
 export {
   type MemoryActivity,
   readMemoryActivity,
@@ -41,24 +53,15 @@ export {
 } from './memory/activity.js';
 export type { RecallEvent, SelectionCounts } from './memory/catalog.js';
 export type { MemoryEvent, MemoryObserver } from './memory/events.js';
+export type { MemoryPolicy } from './memory/policy.js';
 export type {
-  DevelopmentExport,
-  FeedbackDocument,
-  MemoryObservation,
-  MemorySelection,
-  StrategyEvidence,
-} from './memory/ledger.js';
-export { type MemoryLimits, type MemoryPolicy, withMemory } from './memory/policy.js';
-export type { ProjectMemory } from './memory/project.js';
+  AsyncMemoryProvider,
+  MemoryProvider,
+  MemoryQuery,
+  MemoryRecord,
+} from './memory/provider.js';
 export { type MemoryManifest, MemoryRun, type MemoryRunRequest } from './memory/run.js';
-export {
-  type DevelopmentEvidence,
-  MemoryHost,
-  type MemoryProvider,
-  type MemoryQuery,
-  type MemoryRecord,
-  type MemoryScope,
-} from './memory.js';
+export { MemoryHost, type ProjectMemory } from './project.js';
 export { ExecutionDeclined } from './review.js';
 export type { AssetChange, Revision, RsiTarget } from './rsi/assets.js';
 export type { FrozenHoldout, Holdout, HoldoutPair } from './rsi/gate.js';

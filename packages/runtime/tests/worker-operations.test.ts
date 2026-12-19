@@ -11,6 +11,7 @@ import { expect, it, vi } from 'vitest';
 import { MemoryHost, MemoryRun, withMemory } from '../src/host/index.js';
 import { BlobStore } from '../src/storage/blob-store.js';
 import {
+  bugTriageWorkerOperations,
   compilerOptWorkerOperations,
   type WorkflowWorker,
 } from '../src/workflow/worker-operations.js';
@@ -30,6 +31,48 @@ const ref = (id: string, producerAttemptId: string | null = null): ArtifactRef =
   kind: 'file',
   producerAttemptId,
   parents: [],
+});
+
+it('replays a legacy shell rejection without learning from an unknown exit code', async () => {
+  const memory = {
+    readOnly: false,
+    strategyMetrics: [],
+    manifest: { snapshots: {} },
+    bind: (step: Parameters<MemoryRun['bind']>[0]) => step,
+    assertOutput: vi.fn(),
+    observe: vi.fn(),
+  };
+  const worker: WorkflowWorker = {
+    executeStep: async () => ({
+      attemptId: 'previous',
+      envelopeDigest: computeCanonicalDigest('old'),
+      outcome: 'reject',
+      outputs: {},
+    }),
+    resolveIdentity: async id => ref(id),
+    resolveArtifact: vi.fn(),
+    recordIdentity: vi.fn(),
+  };
+  const verify = { ...normal, config: { nonZeroExitOutcome: 'reject' } };
+  const operations = bugTriageWorkerOperations(
+    worker,
+    {
+      reproduce: normal,
+      diagnose: normal,
+      fix: normal,
+      verify,
+    },
+    { memory },
+  );
+  expect(
+    await operations.verify({
+      key: 'verify',
+      candidate: 'fix',
+      diagnosis: 'analysis',
+      iteration: 1,
+    }),
+  ).toBe('reject');
+  expect(memory.observe).not.toHaveBeenCalled();
 });
 
 it('uses a real frozen manifest, refuses altered objectives and authenticates evaluator attribution', async () => {

@@ -308,6 +308,102 @@ it('exports overlapping topics but nominates only the exact context, preserving 
   });
 });
 
+it('scopes worker attempts by project run and still rejects reused evidence', async () => {
+  const repeated = { ...observation(5), attemptId: observation(4).attemptId! };
+  await project.observe(observation(4));
+  await project.observe(repeated);
+  expect(project.rsi.assess(scope, rule).eligible).toBe(true);
+  await expect(project.observe({ ...repeated, reportDigest: digest('conflict') })).rejects.toThrow(
+    /Conflicting feedback/,
+  );
+  await project.observe({ ...observation(6), reportDigest: repeated.reportDigest });
+  expect(project.rsi.assess(scope, rule)).toEqual({ eligible: false, reason: 'duplicate_report' });
+});
+
+it('keeps the exact proposal and review across new corroborating measurements', async () => {
+  const { rsi } = project;
+  const draft = rsi.propose(request);
+  const other = open();
+  try {
+    const confirm = (index: number) =>
+      other.observe({
+        ...observation(0),
+        runId: `later-${index}`,
+        reportDigest: digest(['later', index]),
+      });
+    await confirm(1);
+    expect(rsi.variants(target, draft.id).tests).toEqual(draft.tests);
+    const review = rsi.review(
+      draft.id,
+      draft.tests.map(test => syntheticPair(test)),
+    );
+    await confirm(2);
+    const release = rsi.publish(review.id, decision);
+    expect(release.active).toBe(draft.id);
+    expect(rsi.inspect(draft.id)).toEqual(draft);
+    expect(project.exportDevelopment(scope).documents).toHaveLength(draft.documentIds.length + 2);
+  } finally {
+    other.close();
+  }
+});
+
+it('cannot substitute a fresh successful trial for a pinned one or reinterpret new prose', async () => {
+  const measured = reviewed();
+  const hypothesis = reviewed({ ...request, basis: 'observations' });
+  await project.observe({
+    ...observation(0),
+    runId: 'replacement',
+    reportDigest: digest('fresh receipt'),
+  });
+  expect(() => project.rsi.publish(hypothesis.review.id, decision)).toThrow(/changed/);
+  project.retract(ids[0]!, 'original instrument uncalibrated');
+  expect(project.rsi.assess(scope, rule).eligible).toBe(true);
+  expect(() => project.rsi.publish(measured.review.id, decision)).toThrow(/changed/);
+});
+
+it('protects holdout specifications on untagged evaluations, even after withdrawal', async () => {
+  const { review } = reviewed();
+  const test = syntheticHoldout();
+  const { implementation: _unused, ...input } = observation(10);
+  const evalSpecDigest = test.gate.evalSpecDigest;
+  const id = await project.observe({ ...input, evalSpecDigest });
+  expect(id).toBe(digest({ ...input, project: 'rsi', kind: 'fact' }));
+  expect(project.inspect(id).evalSpecDigest).toBe(evalSpecDigest);
+  expect(await project.observe({ ...input, evalSpecDigest })).toBe(id);
+  await expect(project.observe({ ...input, evalSpecDigest: digest('changed') })).rejects.toThrow(
+    /Conflicting/,
+  );
+  expect(project.rsi.assess(scope, rule).eligible).toBe(true);
+  expect(() => project.rsi.publish(review.id, decision)).toThrow(/overlaps/);
+  expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
+  project.retract(id, 'no longer used');
+  expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
+});
+
+it('keeps legacy untagged receipts idempotent and their EvalSpecs out of holdouts', async () => {
+  const { implementation, ...input } = observation(10);
+  const { candidateDigest, generatorEnvelopeDigest } = implementation!;
+  const evalSpecDigest = syntheticHoldout().gate.evalSpecDigest;
+  const previous = {
+    ...input,
+    summary: `Candidate ${candidateDigest.slice(0, 12)} passed. time=7 (minimize).`,
+    fact: `Candidate ${candidateDigest} passed. Measured time=7 (minimize). EvalSpec ${evalSpecDigest}, generator envelope ${generatorEnvelopeDigest}.`,
+  };
+  const id = await project.observe(previous);
+  expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
+  const replay = { ...previous, evalSpecDigest };
+  expect(await project.observe(replay)).toBe(id);
+  expect(project.inspect(id).document.implementation).toBeUndefined();
+  await expect(project.observe({ ...replay, evalSpecDigest: digest('different') })).rejects.toThrow(
+    /Conflicting/,
+  );
+  await expect(project.observe({ ...replay, reportDigest: digest('different') })).rejects.toThrow(
+    /Conflicting/,
+  );
+  project.retract(id, 'old');
+  expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
+});
+
 it('rejects missing, switched, reused or mutated holdout evaluations and mismatched memory', () => {
   const { rsi } = project;
   const draft = rsi.propose(request);

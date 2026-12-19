@@ -1,49 +1,50 @@
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
-import { traceOperation } from '../../observability/tracing.js';
-import type { BlobStore } from '../../storage/blob-store.js';
-import type { MemoryProvider } from '../memory.js';
-import { ProjectRsi } from '../rsi/project.js';
+import { traceOperation } from '../observability/tracing.js';
+import type { BlobStore } from '../storage/blob-store.js';
 import {
-  localSnapshot,
+  developmentExport,
+  type MemoryObservation,
+  type MemorySelection,
+} from './feedback/evidence.js';
+import { FeedbackLedger, type TransferResolution } from './feedback/ledger.js';
+import { fields } from './feedback/scope.js';
+import {
   type MemorySnapshot,
   type SnapshotScope,
   selectionCounts,
   selectSnapshot,
-} from './catalog.js';
-import { describe, type MemoryObserver, notify, traceSelection } from './events.js';
-import { hindsightProvider } from './hindsight.js';
-import {
-  developmentExport,
-  type EligibleFeedback,
-  FeedbackLedger,
-  type MemoryObservation,
-  type MemorySelection,
-} from './ledger.js';
-import { fields, type MemoryPolicy, memoryPolicy } from './policy.js';
-import { type MemoryManifest, MemoryRun, type MemoryRunRequest, scopes } from './run.js';
+} from './memory/catalog.js';
+import { describe, type MemoryObserver, notify, traceSelection } from './memory/events.js';
+import { hindsightProvider } from './memory/hindsight.js';
+import { type MemoryPolicy, memoryPolicy } from './memory/policy.js';
+import { type Provider, recall, retain, validateProvider } from './memory/provider.js';
+import { type MemoryManifest, MemoryRun, type MemoryRunRequest, scopes } from './memory/run.js';
+import { openRsiStore } from './rsi/journal.js';
+import { ProjectRsi } from './rsi/project.js';
 
 /** Owner-only. Local development feedback is authoritative even when enrichment fails. */
 export class ProjectMemory {
   private readonly policy: MemoryPolicy;
-  private readonly provider: MemoryProvider | ReturnType<typeof hindsightProvider> | undefined;
+  private readonly provider: Provider | undefined;
   private readonly ledger: FeedbackLedger;
   private evolution?: ProjectRsi;
 
   get rsi() {
-    this.evolution ??= new ProjectRsi(this.policy, this.ledger);
+    this.evolution ??= new ProjectRsi(this.policy, openRsiStore(this.ledger));
     return this.evolution;
   }
 
   constructor(
     owner: MemoryPolicy,
-    provider?: MemoryProvider,
+    provider?: Provider,
     private readonly observer?: MemoryObserver,
   ) {
     this.policy = memoryPolicy(owner);
-    if (provider && (!this.policy.allowExport || !provider.id?.trim() || this.policy.hindsight)) {
+    if (provider && (!this.policy.allowExport || this.policy.hindsight)) {
       throw new Error('Memory export requires an explicit owner grant and one provider');
     }
     this.provider = provider ?? (this.policy.hindsight && hindsightProvider(this.policy.hindsight));
+    if (this.provider) validateProvider(this.provider);
     this.ledger = new FeedbackLedger(this.policy);
   }
 
@@ -85,8 +86,31 @@ export class ProjectMemory {
 
   /** Owner audit only. Withdrawn sources are never returned by Recall or development export. */
   inspect(id: string) {
-    const { document, state, retired } = this.ledger.document(id);
-    return { id, document, state, retired };
+    return this.ledger.transaction(() => {
+      const { document, state, retired, provider, operation } = this.ledger.document(id);
+      const reconciliation = this.ledger.reconciliation(id);
+      const evalSpecDigest =
+        document.implementation?.evalSpecDigest ?? this.ledger.evaluationSpec(id);
+      return {
+        id,
+        document,
+        state,
+        retired,
+        ...(evalSpecDigest && { evalSpecDigest }),
+        ...(provider && { providerId: provider }),
+        ...(operation && { operationId: operation }),
+        ...(reconciliation && { reconciliation }),
+      };
+    }, 'read');
+  }
+
+  /** Stop the original sender and verify the remote receipt before resolving an ambiguous send. */
+  reconcile(id: string, resolution: TransferResolution) {
+    return traceOperation('memory', 'reconcile', span => {
+      const state = this.ledger.reconcile(id, this.provider?.id, resolution);
+      span.setAttribute('adf.outcome', state);
+      return state;
+    });
   }
 
   retentionCounts() {
@@ -115,70 +139,16 @@ export class ProjectMemory {
     const provider = this.provider;
     if (!provider || !this.ledger.claim(id, provider.id)) return this.retention(id);
     const { document } = this.ledger.document(id);
-    const { project, workflow, role, runId, partition, reportDigest, fact, topics } = document;
-    const evidence = {
-      project,
-      workflow,
-      role,
-      runId,
-      partition,
-      reportDigest,
-      fact: `[${topics.join(', ')}] ${fact}`,
-    };
     let operation: string | undefined;
     try {
-      const workload = document.implementation
-        ? digest([topics, document.taskDigest ?? null, document.implementation.evalSpecDigest])
-        : undefined;
-      const result = await traceOperation('memory', 'retain', () =>
-        workload && 'check' in provider
-          ? provider.retain(evidence, id, workload)
-          : provider.retain(evidence, id),
-      );
-      if (typeof result === 'string') operation = result;
+      operation = await traceOperation('memory', 'retain', () => retain(provider, id, document));
     } catch {
       this.ledger.finish(id, 'unknown');
       return 'unknown' as const;
     }
-    if (operation) this.ledger.finish(id, 'submitted', operation);
-    else this.ledger.finish(id, 'completed');
-    return operation ? ('submitted' as const) : ('completed' as const);
-  }
-
-  /** Only poll acknowledged async jobs. Never replay a pending or unknown submission. */
-  private async confirm(items: EligibleFeedback[], runId: string) {
-    const provider = this.provider;
-    if (!provider || !('check' in provider)) return;
-    const jobs = [...items.entries()].filter(
-      ([, item]) => item.state === 'submitted' && item.provider === provider.id,
-    );
-    // Keep the newest jobs responsive without permanently pinning the queue behind them.
-    const recent = jobs.slice(0, 5);
-    const backlog = jobs.slice(5);
-    const offset =
-      backlog.length > 5 ? Number.parseInt(digest(runId).slice(0, 8), 16) % backlog.length : 0;
-    const rotated = backlog.slice(offset, offset + 5);
-    rotated.push(...backlog.slice(0, Math.min(offset, 5 - rotated.length)));
-    await Promise.all(
-      [...recent, ...rotated].map(async ([index, item]) => {
-        const { operation, id } = item;
-        if (!operation) return;
-        let state: EligibleFeedback['state'];
-        try {
-          state = await traceOperation('memory', 'confirm', async span => {
-            const checked = await provider.check(item.read().document, operation);
-            span.setAttribute('adf.outcome', checked);
-            return checked;
-          });
-        } catch {
-          return;
-        }
-        if (state === 'submitted') return;
-        this.ledger.confirm(id, operation, state);
-        notify(this.observer, { event: 'confirmed', id, state });
-        items[index] = { ...item, state };
-      }),
-    );
+    const state = operation ? 'submitted' : 'completed';
+    this.ledger.finish(id, state, operation);
+    return state;
   }
 
   /** Development facts and explicit corrections only. No model suggestions or publish capability. */
@@ -187,38 +157,31 @@ export class ProjectMemory {
   }
 
   private async select(targets: SnapshotScope[], runId: string) {
-    // Take a consistent cut across roles without keeping locks over network calls.
-    const selections = targets.map(scope => ({ scope, counts: selectionCounts() }));
-    if (!this.provider) {
-      return this.ledger.transaction(
-        () =>
-          selections.map(({ scope, counts }) => ({
-            role: scope.role,
-            counts,
-            snapshot: traceSelection(counts, () =>
-              localSnapshot(scope, this.ledger.local(scope, runId, scope.taskDigest), counts),
-            ),
-          })),
-        'read',
-      );
-    }
-    const eligible = this.ledger.transaction(
+    const provider = this.provider;
+    const sources = this.ledger.forRun(targets, runId, provider?.id);
+    const batches =
+      provider &&
+      (await Promise.all(
+        sources.map(
+          ({ scope, transfers }) =>
+            transfers &&
+            recall(provider, scope, transfers, (job, state) => {
+              if (this.ledger.confirm(job.id, job.operation, state))
+                notify(this.observer, { event: 'confirmed', id: job.id, state });
+            }),
+        ),
+      ));
+    return this.ledger.transaction(
       () =>
-        selections.map(({ scope, counts }) => ({
-          scope,
-          counts,
-          items: this.ledger.active(scope, runId, scope.taskDigest),
-        })),
+        sources.map(({ scope, rows, lookup }, index) => {
+          const counts = selectionCounts();
+          const batch = batches?.[index] ?? { retrieval: 'local' as const };
+          const snapshot = traceSelection(counts, () =>
+            selectSnapshot(scope, rows, counts, batch, lookup),
+          );
+          return { role: scope.role, counts, snapshot };
+        }),
       'read',
-    );
-    return Promise.all(
-      eligible.map(async ({ scope, items, counts }) => {
-        await this.confirm(items, runId);
-        const snapshot = await traceSelection(counts, () =>
-          selectSnapshot(scope, items, this.provider, counts),
-        );
-        return { role: scope.role, counts, snapshot };
-      }),
     );
   }
 
@@ -291,3 +254,10 @@ export class ProjectMemory {
     return run;
   }
 }
+
+/** Open the owner's project. All workflows use the same frozen-run and feedback contracts. */
+export const MemoryHost = {
+  open(owner: MemoryPolicy, provider?: Provider, observer?: MemoryObserver) {
+    return new ProjectMemory(owner, provider, observer);
+  },
+};

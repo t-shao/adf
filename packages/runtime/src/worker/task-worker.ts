@@ -160,6 +160,7 @@ export class TaskWorker implements WorkerPort {
         attemptId,
         envelopeDigest: envelope.envelopeDigest,
         outcome: committed.result.outcome,
+        ...(committed.result.exitCode === undefined ? {} : { exitCode: committed.result.exitCode }),
         outputs: committed.result.outputs,
       };
     });

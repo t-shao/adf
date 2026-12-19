@@ -3,70 +3,16 @@ import { lstatSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
-import type { DevelopmentEvidence } from '../memory.js';
-import { fields, type MemoryPolicy, memoryName, memoryTopics, strategyIds } from './policy.js';
-
-/** Observed implementation features, never an assertion that a feature caused the result. */
-export interface StrategyEvidence {
-  readonly candidateDigest: string;
-  readonly generatorEnvelopeDigest: string;
-  readonly evalSpecDigest: string;
-  readonly strategies: readonly string[];
-  /** Automatic feedback is for one report. Custom projections may aggregate several. */
-  readonly measurement?: {
-    readonly hardPassed: boolean;
-    readonly metric: string;
-    readonly direction: 'maximize' | 'minimize';
-    readonly value?: number;
-  };
-}
-
-export interface MemorySelection {
-  readonly workflow: string;
-  readonly role: string;
-  readonly topics: readonly string[];
-}
-
-export interface MemoryObservation extends MemorySelection, Omit<DevelopmentEvidence, 'project'> {
-  readonly summary: string;
-  readonly taskDigest?: string;
-  readonly attemptId?: string;
-  readonly implementation?: StrategyEvidence;
-}
-
-export interface FeedbackDocument extends DevelopmentEvidence, MemoryObservation {
-  readonly kind: 'fact' | 'correction';
-  readonly supersedes?: string;
-}
-
-export interface SourcedFeedback {
-  readonly id: string;
-  readonly document: FeedbackDocument;
-}
-
-export interface DevelopmentExport {
-  readonly partition: 'development';
-  readonly documents: readonly SourcedFeedback[];
-  readonly evidenceRunIds: readonly string[];
-  readonly digest: string;
-}
-
-export function developmentExport(documents: readonly SourcedFeedback[]): DevelopmentExport {
-  // Stream the canonical array so large projects need no second copy of the entire history.
-  const hash = createHash('sha256').update('[');
-  const runs = new Set<string>();
-  for (const [index, item] of documents.entries()) {
-    if (index) hash.update(',');
-    hash.update(canonicalJson(item));
-    runs.add(item.document.runId);
-  }
-  return {
-    partition: 'development',
-    evidenceRunIds: [...runs],
-    documents,
-    digest: hash.update(']').digest('hex'),
-  };
-}
+import {
+  type FeedbackDocument,
+  implementationOf,
+  type MemoryObservation,
+  type MemorySelection,
+  projectDocument,
+  type SourcedFeedback,
+  validText,
+} from './evidence.js';
+import { type FeedbackPolicy, fields, isDigest, memoryTopics } from './scope.js';
 
 export interface Retention extends SourcedFeedback {
   readonly provider: string | null;
@@ -74,97 +20,37 @@ export interface Retention extends SourcedFeedback {
   readonly operation: string | null;
 }
 
-export interface EligibleFeedback extends Omit<Retention, 'document'> {
-  readonly kind: FeedbackDocument['kind'];
-  read(): SourcedFeedback;
+export interface SubmittedFeedback {
+  readonly id: string;
+  readonly operation: string;
 }
 
-const digestPattern = /^[a-f0-9]{64}$/;
-
-function implementationOf(
-  policy: MemoryPolicy,
-  input: MemoryObservation,
-): StrategyEvidence | undefined {
-  const value = input.implementation;
-  if (value === undefined) return;
-  if (
-    input.workflow !== 'compiler-opt' ||
-    input.role !== 'generate' ||
-    !input.attemptId ||
-    !fields(value, [
-      'candidateDigest',
-      'generatorEnvelopeDigest',
-      'evalSpecDigest',
-      'strategies',
-      'measurement',
-    ]) ||
-    ![value.candidateDigest, value.generatorEnvelopeDigest, value.evalSpecDigest].every(
-      id => typeof id === 'string' && digestPattern.test(id),
-    )
-  )
-    throw new Error('Invalid compiler strategy attribution');
-  const result = value.measurement;
-  if (
-    result !== undefined &&
-    (!fields(result, ['hardPassed', 'metric', 'direction', 'value']) ||
-      typeof result.hardPassed !== 'boolean' ||
-      typeof result.metric !== 'string' ||
-      !/^[a-zA-Z0-9_.-]{1,64}$/.test(result.metric) ||
-      !['maximize', 'minimize'].includes(result.direction) ||
-      (result.value !== undefined && !Number.isFinite(result.value)))
-  )
-    throw new Error('Invalid compiler strategy measurement');
-  return { ...value, strategies: strategyIds(value.strategies, policy.strategyMetrics ?? []) };
+/** Owner attestation after independently checking this document at the original destination. */
+export interface TransferResolution {
+  readonly providerId: string;
+  readonly state: 'local' | 'completed';
+  readonly evidenceDigest: string;
 }
 
-const validText = (text: string, limit: number) =>
-  typeof text === 'string' &&
-  !!text.trim() &&
-  !text.includes('\0') &&
-  Buffer.byteLength(text) <= limit;
+function unresolved(state: unknown) {
+  return state === 'pending' || state === 'submitted' || state === 'unknown';
+}
 
-function projectDocument(
-  policy: MemoryPolicy,
-  input: MemoryObservation,
-  supersedes?: string,
-): FeedbackDocument {
-  const { workflow, role, runId, partition, reportDigest, summary, fact, taskDigest, attemptId } =
-    input;
-  if (
-    partition !== 'development' ||
-    ('project' in input && input.project !== policy.project) ||
-    !memoryName(workflow) ||
-    !memoryName(role) ||
-    !validText(runId, 160) ||
-    !validText(summary, 512) ||
-    !validText(fact, 4096) ||
-    typeof reportDigest !== 'string' ||
-    !digestPattern.test(reportDigest) ||
-    (taskDigest !== undefined &&
-      (typeof taskDigest !== 'string' || !digestPattern.test(taskDigest))) ||
-    (attemptId !== undefined && !validText(attemptId, 160))
-  ) {
-    throw new Error('Invalid development feedback');
-  }
-  const implementation = implementationOf(policy, input);
-  return {
-    project: policy.project,
-    workflow,
-    role,
-    topics: memoryTopics(input.topics, policy.topics),
-    partition,
-    runId,
-    reportDigest,
-    summary,
-    fact,
-    ...(implementation === undefined ? {} : { implementation }),
-    ...(taskDigest === undefined ? {} : { taskDigest }),
-    ...(attemptId === undefined ? {} : { attemptId }),
-    ...(supersedes === undefined ? { kind: 'fact' } : { kind: 'correction', supersedes }),
-  };
+function isResolution(value: unknown): value is TransferResolution {
+  return (
+    fields(value, ['providerId', 'state', 'evidenceDigest']) &&
+    typeof value.providerId === 'string' &&
+    (value.state === 'local' || value.state === 'completed') &&
+    isDigest(value.evidenceDigest)
+  );
 }
 
 const documentId = (body: string) => createHash('sha256').update(body).digest('hex');
+
+function legacySpec(document: FeedbackDocument) {
+  if (document.workflow !== 'compiler-opt' || document.role !== 'generate') return;
+  return / EvalSpec ([0-9a-f]{64}), generator envelope [0-9a-f]{64}\.$/.exec(document.fact)?.[1];
+}
 
 function readRow(row: Record<string, unknown>, project: string): Retention {
   // append writes canonical JSON. Authenticate those exact bytes without re-encoding the object.
@@ -190,7 +76,7 @@ function readRow(row: Record<string, unknown>, project: string): Retention {
 export class FeedbackLedger {
   private readonly db: DatabaseSync;
 
-  constructor(private readonly policy: MemoryPolicy) {
+  constructor(private readonly policy: FeedbackPolicy & { readonly directory: string }) {
     const { directory, project } = policy;
     mkdirSync(directory, { mode: 0o700, recursive: true });
     const info = lstatSync(directory);
@@ -229,8 +115,15 @@ export class FeedbackLedger {
           CREATE INDEX IF NOT EXISTS feedback_task
             ON feedback(workflow,role,json_extract(body,'$.kind'),json_extract(body,'$.taskDigest'),seq DESC)
             WHERE retired IS NULL;
+          CREATE INDEX IF NOT EXISTS feedback_transfer
+            ON feedback(workflow,role,provider,state,seq DESC) WHERE retired IS NULL;
           CREATE INDEX IF NOT EXISTS feedback_topics
             ON feedback(workflow,role,json_extract(body,'$.topics')) WHERE retired IS NULL;
+          CREATE TABLE IF NOT EXISTS feedback_eval_specs (id TEXT PRIMARY KEY, spec TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS feedback_eval_spec ON feedback_eval_specs(spec);
+          CREATE TABLE IF NOT EXISTS feedback_reconciliations (
+            id TEXT PRIMARY KEY, providerId TEXT NOT NULL, previous TEXT NOT NULL,
+            state TEXT NOT NULL, evidenceDigest TEXT NOT NULL);
         `);
       });
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
@@ -284,14 +177,27 @@ export class FeedbackLedger {
     return counts;
   }
 
+  // Untagged reports keep their original v1 bytes, even for older readers and replays.
+  evaluationSpec(id: string) {
+    const row = this.db.prepare('SELECT spec FROM feedback_eval_specs WHERE id=?').get(id);
+    return row && String(row.spec);
+  }
+
   // A retired development example is still a seen example.
   assertUnseen(tasks: readonly string[], specifications: readonly string[]) {
+    // Untagged v1 reports only recorded the specification in their fixed fact suffix.
+    // This fallback can veto a holdout, never qualify a strategy.
     const overlap = this.db
-      .prepare(`SELECT 1 FROM feedback WHERE
-        json_extract(body,'$.taskDigest') IN (SELECT value FROM json_each(?)) OR
-        json_extract(body,'$.implementation.evalSpecDigest') IN (SELECT value FROM json_each(?))
+      .prepare(`SELECT 1 FROM feedback_eval_specs WHERE spec IN (SELECT value FROM json_each($specs))
+        UNION ALL SELECT 1 FROM feedback WHERE
+        json_extract(body,'$.taskDigest') IN (SELECT value FROM json_each($tasks)) OR
+        json_extract(body,'$.implementation.evalSpecDigest') IN (SELECT value FROM json_each($specs)) OR
+        (workflow='compiler-opt' AND role='generate' AND json_extract(body,'$.kind')='fact'
+          AND json_extract(body,'$.attemptId') IS NOT NULL AND json_extract(body,'$.implementation') IS NULL
+          AND EXISTS (SELECT 1 FROM json_each($specs) AS spec
+            WHERE instr(json_extract(body,'$.fact'), ' EvalSpec ' || spec.value || ', generator envelope ')>0))
         LIMIT 1`)
-      .get(canonicalJson(tasks), canonicalJson(specifications));
+      .get({ $tasks: canonicalJson(tasks), $specs: canonicalJson(specifications) });
     if (overlap) throw new Error('Holdout overlaps development evidence');
   }
 
@@ -301,6 +207,7 @@ export class FeedbackLedger {
     supersedes?: string,
   ): Pick<Retention, 'id' | 'state'> {
     const document = projectDocument(this.policy, input, supersedes);
+    const spec = document.implementation ? undefined : input.evalSpecDigest;
     const body = canonicalJson(document);
     const id = documentId(body);
     const { workflow, role, runId, reportDigest, attemptId } = document;
@@ -309,6 +216,9 @@ export class FeedbackLedger {
       const prior = this.db.prepare('SELECT id, state FROM feedback WHERE event=?').get(event);
       if (prior) {
         if (prior.id !== id) throw new Error('Conflicting feedback for the same event');
+        const stored = this.evaluationSpec(id);
+        if (stored !== spec && (stored !== undefined || legacySpec(document) !== spec))
+          throw new Error('Conflicting feedback evaluation specification');
         return { id, state: prior.state as Retention['state'] };
       }
       if (supersedes) this.retire(supersedes, { correction: id });
@@ -316,6 +226,7 @@ export class FeedbackLedger {
         .prepare(`INSERT INTO feedback(id,event,workflow,role,body,provider,state)
         VALUES (?,?,?,?,?,?,?)`)
         .run(id, event, workflow, role, body, provider ?? null, provider ? 'queued' : 'local');
+      if (spec) this.db.prepare('INSERT INTO feedback_eval_specs VALUES (?,?)').run(id, spec);
       return { id, state: provider ? 'queued' : 'local' };
     });
   }
@@ -329,20 +240,27 @@ export class FeedbackLedger {
 
   retract(id: string, reason: string) {
     if (!validText(reason, 512)) throw new Error('Missing retraction reason');
-    this.document(id);
-    const current = this.db.prepare('SELECT retired FROM feedback WHERE id=?').get(id);
-    if (current?.retired !== canonicalJson({ reason })) this.retire(id, { reason });
+    this.transaction(() => {
+      const { retired } = this.document(id);
+      if (retired && 'reason' in retired && retired.reason === reason) return;
+      this.retire(id, { reason });
+    });
   }
 
-  private matching(selection: MemorySelection, excludeRun: string, includeBody = false) {
+  private matching(
+    selection: MemorySelection,
+    excludeRun: string,
+    includeBody = false,
+    through = Number.MAX_SAFE_INTEGER,
+  ) {
     const topics = memoryTopics(selection.topics, this.policy.topics);
     const query = `
-      SELECT id, provider, operation, state, ${includeBody ? 'body, retired,' : ''}
+      SELECT id, seq, provider, operation, state, ${includeBody ? 'body, retired,' : ''}
         json_extract(body,'$.kind') AS kind,
         (SELECT count(*) FROM json_each(body,'$.topics')
           WHERE value IN (SELECT value FROM json_each($requested))) AS overlap
       FROM feedback
-      WHERE workflow=$workflow AND role=$role AND retired IS NULL
+      WHERE workflow=$workflow AND role=$role AND retired IS NULL AND seq <= $through
         AND json_extract(body,'$.runId') <> $exclude AND overlap > 0
         AND NOT EXISTS (SELECT 1 FROM json_each(body,'$.topics')
           WHERE value NOT IN (SELECT value FROM json_each($allowed)))
@@ -356,6 +274,7 @@ export class FeedbackLedger {
       $allowed: canonicalJson(this.policy.topics),
       $strategies: canonicalJson(this.policy.strategyMetrics ?? []),
       $exclude: excludeRun,
+      $through: through,
     };
     const read = (id: string, row?: Record<string, unknown>) => {
       const { document } = row ? this.validate(row) : this.document(id);
@@ -392,10 +311,14 @@ export class FeedbackLedger {
   }
 
   /** Within each priority tier, a match at the upper bound outranks all older rows. */
-  *local(selection: MemorySelection, excludeRun: string, taskDigest?: string) {
-    const { query, params, read } = this.matching(selection, excludeRun);
-    const maximum = this.maximumOverlap(selection);
-    if (!maximum) return;
+  private *local(
+    selection: MemorySelection & { taskDigest?: string },
+    excludeRun: string,
+    through: number,
+    maximum: number,
+  ) {
+    const { taskDigest } = selection;
+    const { query, params, read } = this.matching(selection, excludeRun, false, through);
     for (const kind of ['correction', 'fact']) {
       for (const operator of taskDigest ? ['=', 'IS NOT'] : ['IS NOT']) {
         const rows = this.db
@@ -427,31 +350,75 @@ export class FeedbackLedger {
     const strategy = exact?.strategy
       ? "AND $strategy IN (SELECT value FROM json_each(body,'$.implementation.strategies'))"
       : '';
+    const order = exact ? 'seq DESC' : 'overlap DESC,seq DESC';
     const rows = this.db
-      .prepare(`${query} ${policy} ${strategy} ORDER BY overlap DESC,seq DESC`)
+      .prepare(`${query} ${policy} ${strategy} ORDER BY ${order}`)
       .iterate({ ...params, ...(exact?.strategy ? { $strategy: exact.strategy } : {}) });
     for (const row of rows) yield read(String(row.id), row);
   }
 
-  // Semantic ranking needs all matching identities at the same cut.
-  active(selection: MemorySelection, excludeRun = '', taskDigest?: string): EligibleFeedback[] {
-    const { query, params, read } = this.matching(selection, excludeRun);
-    const rows = this.db
-      .prepare(`${query}
-      ORDER BY coalesce(json_extract(body,'$.taskDigest') = $task,0) DESC, overlap DESC, seq DESC
-    `)
-      .all({ ...params, $task: taskDigest ?? null });
-    return rows.map(row => {
-      const id = String(row.id);
-      return {
-        id,
-        kind: row.kind as FeedbackDocument['kind'],
-        provider: row.provider as string | null,
-        operation: row.operation as string | null,
-        state: row.state as Retention['state'],
-        read: () => read(id),
-      };
-    });
+  /** Pin one upper bound before provider I/O. Rows and hits are read lazily in a later
+   * transaction, so intervening withdrawals also invalidate stale provider responses. */
+  forRun<Scope extends MemorySelection & { taskDigest?: string }>(
+    targets: readonly Scope[],
+    runId: string,
+    provider?: string,
+  ) {
+    return this.transaction(() => {
+      const last = this.db.prepare('SELECT coalesce(max(seq),0) AS seq FROM feedback').get()!;
+      const through = Number(last.seq);
+      return targets.map(scope => {
+        const maximum = this.maximumOverlap(scope);
+        const rows = maximum ? this.local(scope, runId, through, maximum) : [];
+        if (!maximum || !provider) return { scope, rows };
+        return {
+          scope,
+          rows,
+          transfers: this.transfers(scope, runId, provider, through),
+          lookup: this.confirmedSource(scope, runId, provider, through),
+        };
+      });
+    }, 'read');
+  }
+
+  private transfers(selection: MemorySelection, runId: string, provider: string, through: number) {
+    const { query, params } = this.matching(selection, runId, false, through);
+    const match = `${query} AND provider=$provider`;
+    const bindings = { ...params, $provider: provider };
+    const ready = this.db.prepare(`${match} AND state='completed' LIMIT 1`).get(bindings);
+    // Seek into older submissions by sequence. Keep five recent jobs and rotate five
+    // others without materializing or counting the whole backlog on every run.
+    const submitted = `${match} AND state='submitted'`;
+    const jobs = this.db.prepare(`${submitted} ORDER BY seq DESC LIMIT 10`).all(bindings);
+    if (jobs.length === 10) {
+      const first = Number(this.db.prepare(`${submitted} ORDER BY seq LIMIT 1`).get(bindings)!.seq);
+      const boundary = Number(jobs[4]!.seq);
+      const pivot = first + (Number.parseInt(digest(runId).slice(0, 12), 16) % (boundary - first));
+      const older = this.db
+        .prepare(`${submitted} AND seq <= $pivot ORDER BY seq DESC LIMIT 5`)
+        .all({ ...bindings, $pivot: pivot });
+      jobs.splice(10 - older.length, older.length, ...older);
+    }
+    return {
+      ready: !!ready,
+      jobs: jobs.map(row => ({ id: String(row.id), operation: String(row.operation) })),
+    };
+  }
+
+  private confirmedSource(
+    selection: MemorySelection,
+    runId: string,
+    provider: string,
+    through: number,
+  ) {
+    const { query, params, read } = this.matching(selection, runId, true, through);
+    const find = this.db.prepare(
+      `${query} AND id=$id AND provider=$provider AND state='completed'`,
+    );
+    return (id: string) => {
+      const row = find.get({ ...params, $provider: provider, $id: id });
+      return row && read(id, row);
+    };
   }
 
   claim(id: string, provider: string) {
@@ -473,9 +440,49 @@ export class FeedbackLedger {
   }
 
   confirm(id: string, operation: string, state: 'unknown' | 'completed') {
-    this.db
-      .prepare("UPDATE feedback SET state=? WHERE id=? AND state='submitted' AND operation=?")
-      .run(state, id, operation);
+    return (
+      this.db
+        .prepare("UPDATE feedback SET state=? WHERE id=? AND state='submitted' AND operation=?")
+        .run(state, id, operation).changes === 1
+    );
+  }
+
+  reconciliation(id: string) {
+    const row = this.db
+      .prepare(
+        'SELECT providerId,previous,state,evidenceDigest FROM feedback_reconciliations WHERE id=?',
+      )
+      .get(id);
+    if (!row) return;
+    const { previous, ...resolution } = row;
+    if (!unresolved(previous) || !isResolution(resolution))
+      throw new Error('Invalid transfer reconciliation');
+    return { ...resolution, previous } as const;
+  }
+
+  reconcile(id: string, provider: string | undefined, resolution: TransferResolution) {
+    if (!provider || !isResolution(resolution) || resolution.providerId !== provider)
+      throw new Error('Expected original memory provider and verified transfer outcome');
+    const { state, evidenceDigest } = resolution;
+    return this.transaction(() => {
+      const item = this.document(id);
+      if (item.retired || item.provider !== provider) throw new Error('Inactive memory transfer');
+      const prior = this.reconciliation(id);
+      if (
+        prior &&
+        prior.state === state &&
+        prior.evidenceDigest === evidenceDigest &&
+        prior.providerId === provider &&
+        item.state === state
+      )
+        return state;
+      if (prior || !unresolved(item.state)) throw new Error('Memory transfer is already resolved');
+      this.db
+        .prepare('INSERT INTO feedback_reconciliations VALUES (?,?,?,?,?)')
+        .run(id, provider, item.state, state, evidenceDigest);
+      this.db.prepare('UPDATE feedback SET state=? WHERE id=?').run(state, id);
+      return state;
+    });
   }
 
   frozen(id: string, binding: string): string | undefined {

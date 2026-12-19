@@ -13,7 +13,9 @@ import {
 } from '@opentelemetry/sdk-trace-node';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+  type AsyncMemoryProvider,
   BlobStore,
+  createHostCompiler,
   type MemoryEvent,
   MemoryHost,
   type MemoryObservation,
@@ -25,6 +27,7 @@ import {
   recordMemoryActivity,
   withMemory,
 } from '../src/host/index.js';
+import { agentMemory } from '../src/host/memory/tool.js';
 
 const agent: ExecStepNode = {
   kind: 'exec',
@@ -70,7 +73,7 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
-function open(policy = owner, remote?: MemoryProvider) {
+function open(policy = owner, remote?: MemoryProvider | AsyncMemoryProvider) {
   const project = MemoryHost.open(policy, remote);
   opened.push(project);
   return project;
@@ -133,6 +136,43 @@ it('uses a stable node grant, one immutable snapshot per run and private role-sp
   const hash = next.manifest.snapshots.generate!;
   writeFileSync(join(blobs.dataDir, 'blobs', 'sha256', hash.slice(0, 2), hash), 'changed');
   expect(() => store.resume(nextRequest, next.manifest, blobs)).toThrow();
+});
+
+it('exposes only a read grant and rejects altered limits before opening the agent tool', async () => {
+  const store = open();
+  await store.observe(first);
+  const run = await store.freeze(request, blobs);
+  const role = 'generate';
+  const ref = run.bind({ key: 'agent', role, node, inputs: {} }).inputs.adfMemory!;
+  const inputs = [{ consumerPort: 'adfMemory', ref }];
+  const memory = agentMemory(run, blobs.dataDir);
+  expect(Object.keys(memory).sort()).toEqual(['authorize', 'start']);
+  const plain = createHostCompiler(blobs, {}).registry;
+  const disabled = createHostCompiler(blobs, {}, run).registry;
+  const enabled = createHostCompiler(
+    blobs,
+    { codex: { executable: process.execPath } },
+    run,
+  ).registry;
+  const other = { id: 'agy', version: 1 };
+  expect(disabled.get(node.runner)).toBe(plain.get(node.runner));
+  expect(enabled.get(node.runner)).not.toBe(plain.get(node.runner));
+  expect(enabled.get(other)).toBe(plain.get(other));
+  const grant = memory.authorize(role, inputs, node.config.memory);
+  const limits = { ...grant.limits, recallCalls: grant.limits.recallCalls + 1 };
+  await expect(
+    memory.start(
+      {
+        plugin: node.runner,
+        inputs,
+        envelopeDigest: digest('changed'),
+        payload: { config: node.config },
+        toolPermissions: { memory: { role, digest: grant.digest, limits } },
+      },
+      'test',
+    ),
+  ).rejects.toThrow(/grant/);
+  expect(() => withMemory({ ...agent, runner: other }, { topics: scope.topics })).toThrow(/runner/);
 });
 
 it('restores a writer only for the original project run, export destination and snapshot', async () => {
@@ -518,6 +558,96 @@ it('keeps pending and uncertain transfers local and never sends them twice', asy
   expect(provider.recall).not.toHaveBeenCalled();
 });
 
+it('reconciles ambiguous transfers once against the original provider without resending', async () => {
+  const policy = { ...owner, allowExport: true };
+  const project = open(policy, provider);
+  provider.retain.mockRejectedValue(new Error('lost acknowledgement'));
+  const id = await project.observe(first);
+  const receipt = {
+    providerId: provider.id,
+    state: 'completed' as const,
+    evidenceDigest: digest(['provider receipt', id]),
+  };
+  expect(() => open(policy, { ...provider, id: 'other' }).reconcile(id, receipt)).toThrow();
+  expect(() => open().reconcile(id, receipt)).toThrow();
+  expect(() => project.reconcile(id, { ...receipt, evidenceDigest: 'invalid' })).toThrow();
+  expect(project.retention(id)).toBe('unknown');
+  expect(project.reconcile(id, receipt)).toBe('completed');
+  const other = open(policy, provider);
+  expect(other.reconcile(id, receipt)).toBe('completed');
+  expect(other.inspect(id).reconciliation).toMatchObject({ ...receipt, previous: 'unknown' });
+  expect(() => other.reconcile(id, { ...receipt, state: 'local' })).toThrow();
+  expect(() => other.reconcile(id, { ...receipt, evidenceDigest: digest('other') })).toThrow();
+  provider.recall.mockResolvedValue([
+    { sources: [id], text: 'Confirmed source', uncertainty: 'high' },
+  ]);
+  expect((await other.freeze(request, blobs)).preview('generate')).toContain('Confirmed source');
+  expect(await other.observe(first)).toBe(id);
+  expect(provider.retain).toHaveBeenCalledTimes(1);
+});
+
+it('closes orphaned sends locally and excludes retired sources from reconciliation', async () => {
+  const project = open({ ...owner, allowExport: true }, provider);
+  provider.retain.mockRejectedValue(new Error('offline'));
+  const id = await project.observe(first);
+  const retired = await project.observe({ ...first, runId: 'old' });
+  project.retract(retired, 'withdrawn');
+  const receipt = {
+    providerId: provider.id,
+    state: 'local' as const,
+    evidenceDigest: digest('absent'),
+  };
+  expect(() => project.reconcile(retired, receipt)).toThrow();
+  // Recreate a writer crash after claim, before a durable acknowledgement.
+  const db = new DatabaseSync(join(owner.directory, 'memory.sqlite'));
+  try {
+    db.prepare("UPDATE feedback SET state='pending' WHERE id=?").run(id);
+  } finally {
+    db.close();
+  }
+  expect(project.reconcile(id, receipt)).toBe('local');
+  expect(project.inspect(id).reconciliation?.previous).toBe('pending');
+  expect(await project.observe(first)).toBe(id);
+  expect(provider.retain).toHaveBeenCalledTimes(2);
+  await project.freeze(request, blobs);
+  expect(provider.recall).not.toHaveBeenCalled();
+});
+
+it('validates asynchronous providers and ignores malformed acknowledgements and sources', async () => {
+  const policy = { ...owner, allowExport: true };
+  const remote = {
+    id: 'independent-provider',
+    submit: vi.fn<AsyncMemoryProvider['submit']>().mockResolvedValue('operation'),
+    check: vi.fn<AsyncMemoryProvider['check']>().mockResolvedValue('completed'),
+    recall: provider.recall,
+  };
+  expect(() => open(policy, { ...remote, retain: provider.retain })).toThrow(/provider/);
+  expect(() =>
+    open(policy, { ...remote, check: undefined } as unknown as AsyncMemoryProvider),
+  ).toThrow(/provider/);
+  const project = open(policy, remote);
+  remote.submit.mockResolvedValueOnce('');
+  expect(project.retention(await project.observe({ ...first, runId: 'invalid' }))).toBe('unknown');
+  const id = await project.observe(first);
+  remote.check.mockResolvedValueOnce('invalid' as 'submitted');
+  await project.freeze(request, blobs);
+  expect(project.retention(id)).toBe('submitted');
+  expect(project.inspect(id)).toMatchObject({ providerId: remote.id, operationId: 'operation' });
+  expect(provider.recall).not.toHaveBeenCalled();
+  provider.recall.mockResolvedValue([
+    { sources: Array<string>(2), text: 'Missing IDs', uncertainty: 'low' },
+    { sources: [id], text: 'Confirmed inference', uncertainty: 'medium' },
+  ]);
+  const next = await project.freeze({ ...request, runId: 'confirmed' }, blobs);
+  expect(project.retention(id)).toBe('completed');
+  expect(next.preview('generate')).toContain('Confirmed inference');
+  expect(next.preview('generate')).not.toContain('Missing IDs');
+  expect(remote.check).toHaveBeenCalledWith(
+    { project: owner.project, workflow: scope.workflow, role: scope.role },
+    'operation',
+  );
+});
+
 it('uses attributed suggestions only from confirmed active same-scope prior runs and falls back locally', async () => {
   const project = open({ ...owner, allowExport: true }, provider);
   const id = await project.observe(first);
@@ -590,6 +720,34 @@ it('freezes all roles before asynchronous enrichment and converges on one snapsh
   await writer.observe({ ...other, runId: 'later', fact: 'concurrent write' });
   before.resolve([]);
   expect((await frozen).preview('fix')).not.toContain('concurrent write');
+});
+
+it('rechecks withdrawn sources after provider I/O without admitting newer feedback', async () => {
+  const policy = { ...owner, allowExport: true };
+  const writer = open(policy, provider);
+  const reader = open(policy, provider);
+  const original = await writer.observe(first);
+  const reply = deferred<Awaited<ReturnType<MemoryProvider['recall']>>>();
+  provider.recall.mockReturnValueOnce(reply.promise);
+  const pending = reader.freeze(request, blobs);
+  expect(provider.recall).toHaveBeenCalledOnce();
+  const replacement = await writer.correct(original, {
+    runId: 'replacement',
+    reportDigest: digest('new'),
+    summary: 'corrected',
+    fact: 'newer feedback',
+  });
+  reply.resolve(
+    [original, replacement].map(id => ({
+      sources: [id],
+      text: 'inadmissible advice',
+      uncertainty: 'low' as const,
+    })),
+  );
+  expect((await pending).status().generate?.entries).toBe(0);
+  const next = await reader.freeze({ ...request, runId: 'after-correction' }, blobs);
+  expect(next.status().generate).toMatchObject({ entries: 1, corrections: 1 });
+  expect(next.preview('generate')).toContain('newer feedback');
 });
 
 it('groups Hindsight strategy comparisons by workload but recalls across related inputs', async () => {
