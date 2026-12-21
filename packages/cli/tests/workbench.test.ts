@@ -243,6 +243,24 @@ it('resumes a durable decision after interruption without exposing the old appro
   const { id: approval, value } = status.approval;
   const { dataDir } = state.binding(runId).owner;
   const manifest = JSON.parse(readFileSync(join(dataDir, 'workflow-manifest.json'), 'utf8'));
+  const watching = new Workbench(state, grants);
+  const reads = vi.spyOn(WorkflowInspector.prototype, 'read');
+  try {
+    expect((await watching.dashboard()).runs[0]?.phase).toBe('waiting_approval');
+    expect((await watching.dashboard()).runs[0]?.phase).toBe('waiting_approval');
+    expect(reads).toHaveBeenCalledTimes(1);
+    const owner = FileLock.tryAcquire(join(dataDir, 'host.lock'));
+    if (!owner) throw new Error('Expected an idle run');
+    try {
+      expect((await watching.dashboard()).runs[0]?.phase).toBe('pending');
+      expect(await watching.read(handle(runId), false)).not.toHaveProperty('review');
+    } finally {
+      owner.release();
+    }
+    expect((await watching.dashboard()).runs[0]?.phase).toBe('waiting_approval');
+  } finally {
+    reads.mockRestore();
+  }
   // Simulate the writer exiting between the decision receipt and graph resume.
   const receipts = new ReceiptStore(join(dataDir, 'receipts.sqlite'));
   try {
@@ -259,6 +277,10 @@ it('resumes a durable decision after interruption without exposing the old appro
     receipts.close();
   }
 
+  expect((await watching.dashboard()).runs[0]).toMatchObject({
+    phase: 'interrupted',
+    decisionRecorded: true,
+  });
   const single = new Workbench(state.binding(runId).owner, grants);
   expect(await single.singleStatus()).not.toHaveProperty('approval');
   expect(await single.read('current', false)).not.toHaveProperty('review');

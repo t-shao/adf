@@ -39,4 +39,6 @@ python3 examples/autonomous-runs/run.py --demo --open
 
 [验证计划](validation.mjs)由本机所有者登记。这个例子用两个固定中文提示词控制确定性程序的扫描范围，演示发布闭环。收益数字无法用于推断实际模型的优化能力。原始开发和留出数据分开保存，Web 入口只接收已登记计划的标识。留出运行不会出现在开发列表或变成新的经验。
 
+[验证记录](../../docs/engineering/autonomous-runs.md)列出配对条件、负例、恢复与浏览器检查。
+
 [客户端接口](../../clients/README.md)和[宿主授权](../../docs/design/workflow-host.md)说明了如何替换输入和建立自己的工作区。示例只对仓库里固定的代码生成授权，切勿照搬为接受任意提交代码的服务。

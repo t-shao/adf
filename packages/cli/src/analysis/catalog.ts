@@ -243,10 +243,18 @@ export class RunCatalog {
     try {
       const version = `${base.profile}/${base.updated}/${stamp(owner)}`;
       const cached = this.cache.get(base.id);
-      if (cached?.stamp === version) return cached.summary;
+      // Idle approvals stay stable until a writer takes ownership or a receipt changes.
+      // Never reuse the review body or grants. Details and actions read the run directly.
+      if (
+        cached?.stamp === version &&
+        (cached.summary.phase !== 'waiting_approval' ||
+          (!this.active.has(base.id) && !hasOwner(owner.dataDir)))
+      )
+        return cached.summary;
       const { summary } = await this.inspect(binding);
       if (
         [
+          'waiting_approval',
           'target_met',
           'budget_exhausted',
           'verified',
