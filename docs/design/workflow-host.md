@@ -19,6 +19,20 @@ adf resume --data-dir state --policy owner-policy.json
 
 首次运行会固定运行身份、输入描述、步骤及策略。状态查询、审批、恢复和取消使用相同目录和策略。审批前从 status 读取当前 approval ID，过期审批或变更后的策略会被拒绝。恢复先核对任务回执，结果未知时不得自动重发。
 
+### 嵌入原生 LangGraph
+
+受信的 TypeScript 进程可从 `@adf/runtime/host` 引入 `advanceGraph`。传入原生编译图及其持久化 checkpointer，保持 `runId`、`manifestDigest`、`receipts` 和 `recursionLimit` 不变。使用方式见[独立图的审批与恢复测试](../../packages/runtime/tests/graph-session.test.ts)。
+
+```ts
+const graph = workflow.compile({ checkpointer })
+const session = { runId, manifestDigest, receipts, recursionLimit: 32 }
+const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
+```
+
+- `status` 只读。首次 `run` 或在首个检查点前中断的 `resume` 才调用输入工厂。工厂需能重复读取同一份已固定输入。
+- 每个检查点支持一个带身份的中断。请求是没有 `decision` 字段的 JSON 对象。`decide` 要求当前 `approval` 和 `approve` 或 `reject`。图得到原请求与决定。决定已提交而图尚未推进时，`decisionRecorded` 为真，使用 `resume` 核对原决定。冲突或未知写入停止推进。
+- 调用方负责授权、运行写锁、清单绑定、预算和受信执行端。外部操作必须使用按操作键核验回执的 Worker。裸图的状态和 `history()` 只供受信进程读取。CLI 的两个内置适配器通过 `executeBoundWorkflow` 使用同一机制，按任务交付前调用 `verifyWorkflowDelivery` 核对候选血缘。客户端不能上传可执行图。
+
 ### 本机 stdio
 
 宿主在本机登记配置和策略，客户端按名称选择。握手使用 `adf.rpc/v1`、客户端信息和可选帧大小上限，无需声明 IR 版本。使用 [Python stdio](../../clients/README.md) 前确认握手能力 `capabilities.workflow = adf.workflow/v1`，方法使用 `workflow.*`，提交或审批响应丢失时用原幂等键核对已提交结果。
@@ -225,7 +239,7 @@ Codex 的 `generator`、`diagnose` 或 `fix` 可用 `release` 指定[项目 RSI]
 
 同次运行的多个角色在同一个项目读事务中固定。保留 `trustedExecution` 对最终节点的精确校验。发布不会新增执行授权。跟随稳定版时，`adf describe` 的 `revision` 用于预授权，绑定原始节点、选择方式和允许范围。`resolvedRevision` 绑定本次具体资产，写入任务 `revision`。在途审批和恢复只重查原始授权范围、工具和固定清单。新建状态分支沿用原固定版本，重新检查可用性。产物分支按当前配置选用。
 
-运行清单的 `workflow.releases` 和状态的 `releases` 记录角色与版本的对应关系。审批会分别显示 Prompt、`skills` 和 `memories`。旧运行按固定清单恢复，回滚不改变在途审批。只有嵌入式受信宿主可以提案、发布或回滚，YAML、Web 和 stdio 没有这些操作。
+运行清单的 `workflow.releases` 和状态的 `releases` 记录角色与版本的对应关系。审批会分别显示 Prompt、`skills` 和 `memories`。旧运行按固定清单恢复，回滚不改变在途审批。提案、发布和回滚由受信宿主执行。工作台只在所有者显式授权后提供[固定验证计划和发布操作](workflow-rsi.md)，YAML 与 stdio 没有这些写入权限。
 
 ### 查看和取消
 

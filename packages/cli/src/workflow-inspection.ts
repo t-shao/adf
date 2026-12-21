@@ -1,8 +1,15 @@
 import { computeCanonicalDigest as digest } from '@adf/kernel';
-import type { RoundEvidence, RoundReader } from '@adf/runtime/host';
+import {
+  admittedAgent,
+  compilerSpec,
+  type ReceiptStore,
+  type RoundEvidence,
+  type RoundReader,
+} from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import type { ForkPoint } from './exploration.js';
-import type { Descriptor } from './workflow-host.js';
+import type { Descriptor, Fingerprints } from './workflow-definition.js';
+import type { WorkflowManifest } from './workflow-directory.js';
 
 const stages = [
   'reproduce',
@@ -42,21 +49,6 @@ export function publishedRound(history: History | undefined, sha: string) {
       [round.candidate, round.baseline, round.report, round.attachment].includes(sha),
     ) ?? false
   );
-}
-
-export function compilerSpec(workflow: Descriptor, runId: string) {
-  const { steps, source, maxIterations } = workflow;
-  if (steps.kind !== 'compiler-opt') throw new Error('Expected a compiler task');
-  const { evalSpec, threshold } = steps;
-  return {
-    runId,
-    source,
-    maxIterations,
-    evalSpecDigest: evalSpec.digest,
-    metric: evalSpec.manifest.metric,
-    direction: evalSpec.manifest.direction,
-    ...(threshold === undefined ? {} : { routerThreshold: threshold }),
-  };
 }
 
 function next(snapshot: StateSnapshot) {
@@ -141,13 +133,13 @@ export async function inspectHistory(
   };
 }
 
-export interface Capture {
+interface Capture {
   readonly round: number;
   readonly state: boolean;
   record(selection: Pick<ForkPoint, 'round' | 'checkpoint' | 'seed'>): void;
 }
 
-export async function inspectGraph(
+async function inspectGraph(
   workflow: Descriptor,
   snapshot: StateSnapshot,
   history?: AsyncIterable<StateSnapshot>,
@@ -199,5 +191,72 @@ export async function inspectGraph(
     history: history
       ? await inspectHistory(snapshot, history, objective?.metric, verify)
       : undefined,
+  };
+}
+
+export interface InspectionOptions {
+  history: boolean;
+  analysis?: boolean;
+  fingerprints: Fingerprints;
+  capture?: { round: number; state: boolean; record: (point: ForkPoint) => void };
+}
+
+function taskDetails(manifest: WorkflowManifest, receipts: ReceiptStore) {
+  const { task, runId, policyDigest, runners, memory } = manifest;
+  if (!task) return;
+  const launches = { processes: 0, agents: 0 };
+  for (const row of receipts.launches(runId)) {
+    launches.processes += row.count;
+    if (admittedAgent(row)) launches.agents += row.count;
+  }
+  const conditions = task.conditions
+    ? digest([task.inputDigest, task.conditions, policyDigest, runners, memory?.snapshots ?? null])
+    : undefined;
+  return {
+    source: task.inputDigest,
+    definition: task.revision,
+    launches,
+    ...(conditions ? { conditions } : {}),
+  };
+}
+
+export async function inspectRun(
+  manifest: WorkflowManifest,
+  receipts: ReceiptStore,
+  reader: RoundReader,
+  snapshot: StateSnapshot,
+  history: () => AsyncIterable<StateSnapshot>,
+  decisionRecorded: boolean,
+  options: InspectionOptions,
+) {
+  const { workflow, task, memory, runId } = manifest;
+  const { capture } = options;
+  const proof =
+    options.history && task && (task.evidence || options.analysis)
+      ? {
+          reader,
+          runId,
+          includeSource: !task.inputs.some(input => input.entry && input.mode === 'reference'),
+          ...(capture
+            ? {
+                capture: {
+                  ...capture,
+                  record: (point: Parameters<Capture['record']>[0]) =>
+                    capture.record({ ...point, workflow, task, ...(memory ? { memory } : {}) }),
+                },
+              }
+            : {}),
+        }
+      : undefined;
+  const graph = await inspectGraph(
+    workflow,
+    snapshot,
+    options.history ? history() : undefined,
+    proof,
+  );
+  return {
+    ...graph,
+    ...taskDetails(manifest, receipts),
+    ...(decisionRecorded ? { decisionRecorded: true } : {}),
   };
 }

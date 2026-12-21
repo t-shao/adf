@@ -9,9 +9,15 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 ## 一次运行如何推进
 
 1. **准入。** [Workflow Host](../../packages/cli/src/workflow-host.ts) 读取模板参数和宿主策略，核验节点、策略摘要和可执行文件。CLI、Python stdio 和[本机工作台](../design/workflow-host.md#本机工作台)共用这个入口。工作台默认只读，启动、审批、继续与停止独立授权。配置、提案和客户端不能指定任意图代码或授予权限。
-2. **调度。** [compiler-opt](../../packages/runtime/src/workflow/compiler-opt.ts) 依次准备基线、生成、评测、选优，按条件继续或消费胜者。[bug-triage](../../packages/runtime/src/workflow/bug-triage.ts) 在复现和诊断后等待审核，再进入有界修复循环。只有 LangGraph 决定下一条边。YAML 提供参数，图定义只写一次。
-3. **执行。** [工作流操作](../../packages/runtime/src/workflow/worker-operations.ts) 将角色、任务键、节点和输入引用交给 `WorkerPort`。TaskWorker 通过 [Compiler](../../packages/runtime/src/compiler.ts) 和 [PluginRegistry](../../packages/runtime/src/plugins/registry.ts) 校验配置、编译信封。Codex 在启动前逐步确认摘要。受信插件通过宿主能力访问受管进程、工作区和 CAS。
+2. **调度。** [宿主执行入口](../../packages/runtime/src/host/graph-session.ts)用同一运行身份推进原生图，持久化审批并核对中断。内置适配器和[自定义图](../../packages/runtime/tests/graph-session.test.ts)共用此入口。[compiler-opt](../../packages/runtime/src/workflow/compiler-opt.ts) 依次准备基线、生成、评测、选优，按条件继续或消费胜者。[bug-triage](../../packages/runtime/src/workflow/bug-triage.ts) 在复现和诊断后等待审核，再进入有界修复循环。只有 LangGraph 决定下一条边。YAML 提供参数，图定义只写一次。
+3. **执行。** [工作流操作](../../packages/runtime/src/workflow/worker-operations.ts) 将角色、任务键、节点和输入引用交给 `WorkerPort`。TaskWorker 通过 [Compiler](../../packages/runtime/src/compiler.ts) 和 [PluginRegistry](../../packages/runtime/src/plugins/registry.ts) 校验配置、编译信封。Codex 在启动前核验逐次审批或已登记的自动授权范围。受信插件通过宿主能力访问受管进程、工作区和 CAS。
 4. **回传。** 后端提交回执，操作层核对输出、生产者和血缘，再把结果交还图。评测节点同样使用受监管执行。普通工作流可以直接结束，无需 A/B 配置。
+
+### 单次执行与跨任务观测
+
+Python 和 CLI 按配置名提交输入、元数据与预算。工作区只在登记、幂等认领和回写时短暂持锁，每个运行独占自己的写锁。并发进程数、资源分配和重启由调用方控制。工作台关闭不影响外部进程继续执行。
+
+[运行目录](../../packages/cli/src/workflow-directory.ts)负责固定策略、输入和经验快照。[运行查询](../../packages/cli/src/analysis/catalog.ts)从已启动的记录构造摘要，详情按需复核检查点和产物。Python 与浏览器共享[视图和分组规则](../../packages/cli/src/analysis/model.ts)。用户定义的业务字段只参与展示和分析。
 
 ### 检查点、回执与原始产物
 

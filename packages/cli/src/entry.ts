@@ -69,7 +69,7 @@ export async function executeCli(args: readonly string[]): Promise<number> {
     const { serveInspector } = await import('./web/inspector.js');
     return serveInspector(args.slice(1));
   }
-  const { executeWorkflowCli } = await import('./workflow-host.js');
+  const { executeWorkflowCli } = await import('./workflow-cli.js');
   const action = args[0];
   if (action === 'run' || action === 'resume' || action === 'decide') {
     const { traceOperation, withWorkflowOtel } = await import('@adf/runtime/host');

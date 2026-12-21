@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import { FileLock } from '@adf/runtime/host';
-import type { Phase, RunSummary } from '../web/contracts.js';
 import { type WorkflowOwner as Owner, WorkflowInspector } from '../workflow-host.js';
 import { Workspace } from '../workspace.js';
 import { analyze, type Observation } from './ability.js';
 import type { View } from './model.js';
+import type { Phase, RunSummary } from './run.js';
 
 type Inspected = Awaited<ReturnType<WorkflowInspector['read']>>;
 type ViewedRun = Inspected & { summary: RunSummary };

@@ -6,12 +6,8 @@ import { parseArgs } from 'node:util';
 import { BlobStore } from '@adf/runtime/host';
 import { openBrowser, webSessionUrl } from '../browser.js';
 import type { ValidationPlan } from '../improvement/validation.js';
-import {
-  executeWorkflowHost,
-  parseRunnerFlags,
-  type WorkflowHostStatus,
-  workflowOutputs,
-} from '../workflow-host.js';
+import { parseRunnerFlags } from '../workflow-cli.js';
+import { executeWorkflowHost, type WorkflowHostStatus, workflowOutputs } from '../workflow-host.js';
 import { Workspace } from '../workspace.js';
 import { attachment, jsonBody, maxDownloadBytes, readChoice, workspaceRequest } from './api.js';
 import { type ExplorationSubmitter, localSubmitter } from './launch.js';

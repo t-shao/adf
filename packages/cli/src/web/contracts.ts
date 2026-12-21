@@ -1,11 +1,12 @@
-import type { Facts, SavedView } from '../analysis/model.js';
+import type { SavedView } from '../analysis/model.js';
+import type { RunSummary, Workflow } from '../analysis/run.js';
 /** JSON boundary. Browser modules import only these types, never host runtime objects. */
 import type { ForkMode, ForkRequest } from '../exploration.js';
-import type { History, Stage } from '../workflow-inspection.js';
+import type { History } from '../workflow-inspection.js';
 
 export type { History, Stage, StepEvidence } from '../workflow-inspection.js';
 export type RoundEvidence = NonNullable<History['rounds']>[number];
-export type Workflow = 'bug-triage' | 'compiler-opt';
+export type { Phase, RunSummary, Workflow } from '../analysis/run.js';
 export type Action = 'run' | 'decide' | 'cancel' | 'resume';
 export type Grants = Readonly<
   Record<Action, boolean> & {
@@ -32,42 +33,6 @@ export interface Preset {
   memory?: boolean;
   pinned?: boolean;
   issue?: 'configuration' | 'runner';
-}
-
-export type Phase =
-  | 'starting'
-  | 'pending'
-  | 'waiting_approval'
-  | 'publishing'
-  | 'interrupted'
-  | 'uncertain'
-  | 'verified'
-  | 'target_met'
-  | 'budget_exhausted'
-  | 'no_valid_candidate'
-  | 'rejected'
-  | 'aborted'
-  | 'cancel_requested'
-  | 'cancel_needs_recovery'
-  | 'cancelled'
-  | 'unavailable';
-
-export interface RunSummary extends Facts {
-  id: string;
-  title: string;
-  profile?: string;
-  workflow?: Workflow;
-  phase: Phase;
-  missingState?: boolean;
-  decisionRecorded?: boolean;
-  /** Session-scoped hint for suggesting comparable delivered results. */
-  comparisonGroup?: string;
-  stage?: Stage;
-  updated?: string;
-  iteration?: number;
-  limit?: number;
-  score?: number;
-  objective?: { metric: string; direction: 'maximize' | 'minimize'; target?: number };
 }
 
 export interface Dashboard {

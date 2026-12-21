@@ -6,7 +6,7 @@ export { linkWorkflowRun } from '../observability/trace-run.js';
 export { traceApproval, traceDevelopment, traceOperation } from '../observability/tracing.js';
 export type { MemoryLimits } from '../plugins/agent-memory.js';
 export { PluginRegistry } from '../plugins/registry.js';
-export { deploymentOf, loadHostPolicy } from '../policy.js';
+export { deploymentOf, type HostPolicy, loadHostPolicy } from '../policy.js';
 export { BlobStore } from '../storage/blob-store.js';
 export type { GuidanceState, GuidanceStore, Suggestion } from '../storage/guidance.js';
 export { FileLock } from '../storage/owner-lock.js';
@@ -37,6 +37,13 @@ export {
   type WorkflowWorker,
 } from '../workflow/worker-operations.js';
 export { declaredTopics, withMemory } from './agent-inputs.js';
+export {
+  type BoundRun,
+  type BoundWorkflow,
+  compilerSpec,
+  executeBoundWorkflow,
+  verifyWorkflowDelivery,
+} from './bound-run.js';
 export type {
   DevelopmentEvidence,
   DevelopmentExport,
@@ -47,6 +54,7 @@ export type {
   StrategyEvidence,
 } from './feedback/evidence.js';
 export type { TransferResolution } from './feedback/ledger.js';
+export { advanceGraph, type GraphAction, type GraphSession } from './graph-session.js';
 export {
   type MemoryActivity,
   readMemoryActivity,

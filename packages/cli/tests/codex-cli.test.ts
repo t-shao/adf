@@ -11,7 +11,8 @@ import { hostPython } from '@adf/runtime';
 import { expect, it } from 'vitest';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
-import { parseRunnerFlags, runnerBindings } from '../src/workflow-host.js';
+import { parseRunnerFlags } from '../src/workflow-cli.js';
+import { runnerBindings } from '../src/workflow-definition.js';
 
 const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 
