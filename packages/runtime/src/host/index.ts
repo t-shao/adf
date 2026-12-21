@@ -67,8 +67,14 @@ export { ExecutionDeclined } from './review.js';
 export { type CompilerSeed, type RoundEvidence, RoundReader } from './rounds.js';
 export type { AssetChange, Revision, RsiTarget } from './rsi/assets.js';
 export type { FrozenHoldout, Holdout, HoldoutPair } from './rsi/gate.js';
-export type { OwnerDecision, RsiProposal, RsiRelease, RsiReview } from './rsi/journal.js';
-export type { ProjectRsi, RsiRequest } from './rsi/project.js';
+export type {
+  OwnerDecision,
+  RsiProposal,
+  RsiRelease,
+  RsiReview,
+  RsiRevocation,
+} from './rsi/journal.js';
+export type { ProjectRsi, ReleaseSelector, RsiRequest } from './rsi/project.js';
 export {
   assessStrategy,
   type StrategyRule,

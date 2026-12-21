@@ -38,6 +38,7 @@ export interface TaskManifest {
   readonly inputDigest: string;
   /** Fixed comparison conditions, absent on tasks registered before analysis support. */
   readonly conditions?: string;
+  readonly authority?: { readonly scope: string; readonly grant: string };
   readonly explore?: { modes: readonly ForkMode[]; maxRounds: number; ports: string };
   readonly origin?: Origin;
   readonly seed?: CompilerSeed;

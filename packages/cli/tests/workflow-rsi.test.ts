@@ -23,6 +23,7 @@ import { expect, it } from 'vitest';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
+import { Workspace } from '../src/workspace.js';
 
 const identity = ({ id, version, digest: hash }: ArtifactPointer) => digest([id, version, hash]);
 
@@ -282,6 +283,46 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     expect(released.releases?.generate).toBe(release.id);
     expect(released.approval?.value).toMatchObject({ prompt: text });
     expect(project.exportDevelopment(scope)).toEqual(before);
+    const registry = join(root, 'registry.json');
+    writeFileSync(
+      config,
+      JSON.stringify({ ...workflow, generator: { ...workflow.generator, release: 'stable' } }),
+    );
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        compile: {
+          config,
+          policy: options.policyPath,
+          runners: options.runners,
+          task: { evidence: true, explore: ['state', 'artifact'] },
+        },
+      }),
+    );
+    const workspace = new Workspace(join(root, 'workspace'), registry, true);
+    const parent = await workspace.write(writer => writer.submit('compile', 'parent'));
+    const doneParent = await workspace.write(writer =>
+      writer.decide(parent.runId, parent.status.approval!.id!, 'approve', 'approval'),
+    );
+    expect(doneParent).toMatchObject({ status: 'budget_exhausted' });
+    const rollback = rsi.rollback(release.id, { owner: 'test-owner', reason: 'restore original' });
+    const fork = (mode: 'state' | 'artifact', key: string) =>
+      workspace.write(writer =>
+        writer.fork({
+          runId: parent.runId,
+          round: 1,
+          mode,
+          idempotencyKey: key,
+        }),
+      );
+    const state = await fork('state', 'state');
+    expect(state.status.releases).toEqual({ generate: release.id });
+    expect(state.status.memory?.roles).toEqual(parent.status.memory?.roles);
+    rsi.revoke(release.id, { owner: 'test-owner', reason: 'withdraw version' });
+    await expect(fork('state', 'state-blocked')).rejects.toThrow(/Revoked/);
+    const artifact = await fork('artifact', 'artifact');
+    expect(artifact.status.releases).toEqual({ generate: rollback.id });
+    expect(artifact.status.approval?.value).toMatchObject({ prompt: workflow.generator.prompt });
   } finally {
     receipts.close();
     project.close();

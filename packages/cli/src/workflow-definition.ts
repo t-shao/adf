@@ -19,6 +19,7 @@ import {
   MemoryHost,
   type MemoryPolicy,
   prepareTaskInputs,
+  type ReleaseSelector,
   type RunnerGrants,
   resolveRunnerRole,
   taskArtifact,
@@ -54,25 +55,25 @@ export function bindRunners(runners: RunnerGrants, cache?: Fingerprints) {
   );
 }
 
+/** Resume verifies the original execution scope without consulting today's stable versions. */
+type Selection = 'scope' | Readonly<Record<string, string>>;
+
 export function readWorkflow(
   file: string,
   sourceText: string,
   runners: RunnerGrants,
   owner?: MemoryPolicy,
   task?: TaskProfile,
+  selection?: Selection,
 ) {
   const { raw, kind, maxIterations } = parseWorkflowTemplate(sourceText);
   if (task?.explore?.includes('state') && kind !== 'compiler-opt')
     throw new Error('Only compiler-opt exports selection state');
+  const requested = new Map<string, ReleaseSelector>();
   const assets = new TemplateAssets({
-    resolveRelease(role, node, id) {
+    registerRelease(role, selector) {
       if (!owner) throw new Error('RSI release requires an owner project');
-      const project = MemoryHost.open(owner);
-      try {
-        return project.rsi.resolve({ workflow: kind, role, node }, id);
-      } finally {
-        project.close();
-      }
+      requested.set(role, selector);
     },
     readFile: input => {
       const resolved = resolve(dirname(file), input);
@@ -105,7 +106,7 @@ export function readWorkflow(
     const node = taskNode(nodes.get(role)!, role, ports);
     return task?.guidance?.includes(role) ? withGuidance(node) : node;
   }
-  const bound =
+  const bind = () =>
     steps.kind === 'bug-triage'
       ? {
           ...steps,
@@ -117,6 +118,31 @@ export function readWorkflow(
           },
         }
       : { ...steps, generate: extend('generate'), evaluate: extend('evaluate') };
+  const original = { source, maxIterations, steps: bind() };
+  const releases: Record<string, string> = {};
+  if (owner && requested.size && selection !== 'scope') {
+    const requests = [...requested].map(([role, selector]) => {
+      const version = selection?.[role];
+      if (selection && !version) throw new Error('Missing inherited RSI version');
+      return {
+        target: { workflow: kind, role, node: nodes.get(role)! },
+        selector: selector === 'stable' && version ? { version } : selector,
+      };
+    });
+    const project = MemoryHost.open(owner);
+    try {
+      const pins = project.rsi.selectAll(requests);
+      for (const [index, pin] of pins.entries()) {
+        const role = requests[index]!.target.role;
+        nodes.set(role, pin.node);
+        releases[role] = pin.releaseId;
+        for (const text of pin.texts) assets.text(text);
+      }
+    } finally {
+      project.close();
+    }
+  }
+  const bound = Object.keys(releases).length ? bind() : original.steps;
   for (const node of workerNodes(bound)) {
     const role = resolveRunnerRole(node.runner, runners);
     if (
@@ -127,8 +153,13 @@ export function readWorkflow(
     )
       throw new Error('Unsupported runner or executable missing from the workflow host grant');
   }
-  const pins = Object.keys(assets.releases).length ? { releases: assets.releases } : {};
-  return { descriptor: { source, maxIterations, steps: bound, ...pins }, assets };
+  const pins = Object.keys(releases).length ? { releases } : {};
+  return {
+    descriptor: { source, maxIterations, steps: bound, ...pins },
+    assets,
+    original,
+    followsStable: [...requested.values()].includes('stable'),
+  };
 }
 export type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
 export type Steps = Descriptor['steps'];
@@ -174,12 +205,23 @@ export interface TaskRegistration {
 }
 
 /** A grant covers executable identities and the fixed template, never caller-supplied bytes. */
-export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) {
+export function taskDefinition(
+  profile: TaskRegistration,
+  cache?: Fingerprints,
+  selection?: Selection,
+) {
   const { config, policyPath, runners, task } = profile;
   const { inputs, autonomous, name } = task;
   const policy = loadHostPolicy(policyPath);
   const source = readFileSync(config, 'utf8');
-  const { descriptor, assets } = readWorkflow(config, source, runners, policy.memory, task);
+  const { descriptor, assets, original, followsStable } = readWorkflow(
+    config,
+    source,
+    runners,
+    policy.memory,
+    task,
+    selection,
+  );
   const bindings = bindRunners(runners, cache);
   const nodes = workerNodes(descriptor.steps);
   const commands = nodes.flatMap(node =>
@@ -194,22 +236,26 @@ export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) 
     }),
   );
   const profileDigest = digest([source, policy.sourceDigest, bindings]);
-  const revision = digest([
-    'adf.task-scope/v1',
-    name,
-    profileDigest,
-    descriptor,
-    tools,
-    inputs,
-    autonomous,
-    ...(task.guidance ? [task.guidance] : []),
-    ...(task.evidence ? ['adf.rounds/v1'] : []),
-    ...(task.explore ? [task.explore] : []),
-  ]);
+  const identity = (definition: Descriptor) =>
+    digest([
+      'adf.task-scope/v1',
+      name,
+      profileDigest,
+      definition,
+      tools,
+      inputs,
+      autonomous,
+      ...(task.guidance ? [task.guidance] : []),
+      ...(task.evidence ? ['adf.rounds/v1'] : []),
+      ...(task.explore ? [task.explore] : []),
+    ]);
+  const revision = identity(descriptor);
+  const scope = descriptor.releases ? identity(original) : revision;
   const description = {
     profile: name,
     workflow: descriptor.steps.kind,
-    revision,
+    revision: followsStable ? scope : revision,
+    ...(descriptor.releases ? { releases: descriptor.releases, resolvedRevision: revision } : {}),
     inputs,
     maxRounds: descriptor.maxIterations,
     autonomous,
@@ -219,7 +265,7 @@ export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) 
     tools,
     trustedExecution: nodes.map(node => ({ runner: node.runner, nodeDigest: digest(node) })),
   };
-  return { descriptor, assets, description, profileDigest };
+  return { descriptor, assets, description, profileDigest, revision, scope };
 }
 
 export function assertAuthority(task: TaskProfile, revision: string) {
@@ -232,12 +278,20 @@ export function prepareTask(
   request: TaskRequest | ForkInput,
   expectedProfile: string,
 ) {
-  const { descriptor, assets, description, profileDigest } = taskDefinition(profile);
+  const inherited =
+    'fork' in request && request.fork.mode === 'state'
+      ? request.point.workflow.releases
+      : undefined;
+  const { descriptor, assets, description, profileDigest, revision, scope } = taskDefinition(
+    profile,
+    undefined,
+    inherited,
+  );
   if ('fork' in request && request.point.workflow.steps.kind !== descriptor.steps.kind)
     throw new RpcFault('stale_conflict', 'Workflow changed');
   if (profileDigest !== expectedProfile) throw new RpcFault('stale_conflict');
-  const { revision, autonomous } = description;
-  assertAuthority(profile.task, revision);
+  const { autonomous } = description;
+  assertAuthority(profile.task, description.revision);
   const rounds =
     'fork' in request
       ? (request.fork.budget?.rounds ?? request.point.task.budget.rounds)
@@ -281,6 +335,7 @@ export function prepareTask(
     version: 'adf.task/v1',
     profile: profile.task.name,
     revision,
+    ...(descriptor.releases ? { authority: { scope, grant: description.revision } } : {}),
     conditions,
     autonomous,
     metadata,

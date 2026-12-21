@@ -2,11 +2,27 @@ import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kerne
 import { traceOperation } from '../../observability/tracing.js';
 import { declaredTopics } from '../agent-inputs.js';
 import { developmentExport, type MemorySelection } from '../feedback/evidence.js';
-import { type FeedbackPolicy, fields, memoryTopics, strategyIds } from '../feedback/scope.js';
+import {
+  type FeedbackPolicy,
+  fields,
+  isDigest,
+  memoryTopics,
+  strategyIds,
+} from '../feedback/scope.js';
 import { type AssetChange, materialize, type RsiTarget, revise, targetKey } from './assets.js';
 import { evaluateHoldouts, freezeHoldouts, type Holdout, type HoldoutPair } from './gate.js';
-import type { OwnerDecision, openRsiStore, RsiProposal, RsiRelease, RsiReview } from './journal.js';
+import type {
+  OwnerDecision,
+  openRsiStore,
+  RsiProposal,
+  RsiRelease,
+  RsiReview,
+  RsiRevocation,
+} from './journal.js';
 import { assessMeasurements, type StrategyRule } from './strategy.js';
+
+/** A bare digest retains the v1 current-head check. Historic use is always explicit. */
+export type ReleaseSelector = string | { readonly version: string };
 
 export interface RsiRequest {
   readonly target: RsiTarget;
@@ -28,10 +44,6 @@ function approval(input: OwnerDecision) {
   )
     throw new Error('Explicit owner approval and reason required');
   return decision;
-}
-
-function assertCurrent(draft: RsiProposal, release?: RsiRelease & { id: string }) {
-  if ((release?.id ?? null) !== draft.parent) throw new Error('Stale RSI proposal');
 }
 
 /** Trusted owner API only. No runner, network request, model or automatic publication. */
@@ -144,7 +156,7 @@ export class ProjectRsi {
         };
       }, 'read');
       return this.store.transaction(journal => {
-        assertCurrent(draft, journal.head(key));
+        journal.baseline(draft);
         this.checkEvidence(draft);
         return journal.append(draft);
       });
@@ -155,8 +167,7 @@ export class ProjectRsi {
   variants(target: RsiTarget, proposalId: string) {
     return this.store.transaction(journal => {
       const draft = journal.proposal(proposalId, targetKey(this.policy.project, target));
-      const release = journal.head(draft.target);
-      assertCurrent(draft, release);
+      const release = journal.baseline(draft);
       this.checkEvidence(draft);
       return {
         baseline: materialize(target.node, journal.activeAssets(release)),
@@ -171,7 +182,7 @@ export class ProjectRsi {
       this.store.transaction(journal => {
         const draft = journal.read(proposalId);
         if (draft.kind !== 'proposal') throw new Error('Expected RSI proposal');
-        assertCurrent(draft, journal.head(draft.target));
+        journal.baseline(draft);
         this.checkEvidence(draft);
         const results = evaluateHoldouts(draft.tests, normalizeJsonValue(pairs));
         const verdict = results.every(test => test.decision === 'accept')
@@ -205,7 +216,7 @@ export class ProjectRsi {
         )
           return release;
         const draft = journal.proposal(review.proposalId, review.target);
-        assertCurrent(draft, release);
+        journal.baseline(draft);
         this.checkEvidence(draft);
         return journal.append<RsiRelease>({
           kind: 'publish',
@@ -238,15 +249,12 @@ export class ProjectRsi {
           latest?.id !== releaseId
         )
           throw new Error('Expected active RSI release');
-        const { parent } = journal.proposal(release.active, release.target);
-        const previous = parent ? journal.read(parent) : undefined;
-        if (previous && (previous.target !== release.target || !('active' in previous)))
-          throw new Error('Invalid rollback target');
+        const active = journal.previous(release) ?? null;
         return journal.append<RsiRelease>({
           kind: 'rollback',
           target: release.target,
           parent: releaseId,
-          active: previous?.active ?? null,
+          active,
           revision: release.revision + 1,
           subject: releaseId,
           decision: approved,
@@ -255,16 +263,69 @@ export class ProjectRsi {
     );
   }
 
-  /** New runs require an explicit pin. Resumed runs read their own manifest and CAS. */
-  resolve(target: RsiTarget, releaseId: string) {
-    return traceOperation('rsi', 'resolve', () =>
+  /** A stable withdrawal requires an explicit acknowledgement of the exact head to block. */
+  revoke(releaseId: string, decision: OwnerDecision, blockStable?: string) {
+    return traceOperation('rsi', 'revoke', () =>
       this.store.transaction(journal => {
-        const release = journal.head(targetKey(this.policy.project, target));
-        if (!release || release.id !== releaseId)
-          throw new Error('Unknown or inactive RSI release');
-        return materialize(target.node, journal.activeAssets(release));
-      }, 'read'),
+        const release = journal.release(releaseId);
+        if (!release.active) throw new Error('Only an approved RSI version can be revoked');
+        const approved = approval(decision);
+        const prior = journal.revocation(release);
+        if (prior) {
+          if (
+            prior.subject === releaseId &&
+            prior.blockedHead === blockStable &&
+            digest(prior.decision) === digest(approved)
+          )
+            return prior;
+          throw new Error('Already revoked RSI version');
+        }
+        const head = journal.head(release.target);
+        const blocking = head?.active === release.active ? head.id : undefined;
+        if (blockStable !== blocking) throw new Error('Confirm the exact stable release to block');
+        return journal.append<RsiRevocation>({
+          kind: 'revoke',
+          target: release.target,
+          subject: releaseId,
+          proposal: release.active,
+          decision: approved,
+          ...(blocking ? { blockedHead: blocking } : {}),
+        });
+      }),
     );
+  }
+
+  /** Bind every role in one read transaction. In-flight resumes use their own manifest and CAS. */
+  selectAll(requests: readonly { target: RsiTarget; selector: ReleaseSelector }[]) {
+    return traceOperation('rsi', 'resolve', () =>
+      this.store.transaction(
+        journal =>
+          requests.map(({ target, selector }) => {
+            const key = targetKey(this.policy.project, target);
+            const head = journal.head(key);
+            const historic = fields(selector, ['version']) && isDigest(selector.version);
+            const release = historic ? journal.release(selector.version, key) : head;
+            if (!release || (!historic && selector !== 'stable' && release.id !== selector))
+              throw new Error('Unknown or inactive RSI release');
+            return {
+              releaseId: release.id,
+              ...materialize(target.node, journal.activeAssets(release)),
+            };
+          }),
+        'read',
+      ),
+    );
+  }
+
+  select(target: RsiTarget, selector: ReleaseSelector) {
+    return this.selectAll([{ target, selector }])[0]!;
+  }
+
+  /** A v1 digest must still identify the current stable head. */
+  resolve(target: RsiTarget, releaseId: string) {
+    if (!isDigest(releaseId)) throw new Error('Unknown or inactive RSI release');
+    const { node, texts } = this.select(target, releaseId);
+    return { node, texts };
   }
 
   inspect(id: string) {

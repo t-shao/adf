@@ -219,7 +219,9 @@ Agent 审批使用 `kind: "agent_execution"`，通过 `runner` 携带 `id` 和 `
 
 ### 选用已发布的 Prompt 和 Skill
 
-Codex 的 `generator`、`diagnose` 或 `fix` 可填写 `release`，值为[项目 RSI](workflow-rsi.md) 返回的完整发布摘要。保留原始节点配置和宿主项目策略。新运行按工作流、角色和原始节点严格核验当前版本，将资产加入运行 CAS，并按解析后的节点重新检查 `trustedExecution`。未声明 `release` 的节点继续使用原始配置，不跟随最新版本。
+Codex 的 `generator`、`diagnose` 或 `fix` 可用 `release` 指定[项目 RSI](workflow-rsi.md) 资产。省略时保留原始配置。裸摘要延用当前稳定指向必须与摘要一致的约束。`"stable"` 跟随已发布的稳定版本，尚无发布记录或当前版本被撤销时拒绝新启动。`{"version":"完整发布摘要"}` 显式选用仍可用的历史版本。保留原始节点配置和宿主项目策略。
+
+同次运行的多个角色在同一个项目读事务中固定。保留 `trustedExecution` 对最终节点的精确校验。发布不会新增执行授权。跟随稳定版时，`adf describe` 的 `revision` 用于预授权，绑定原始节点、选择方式和允许范围。`resolvedRevision` 绑定本次具体资产，写入任务 `revision`。在途审批和恢复只重查原始授权范围、工具和固定清单。新建状态分支沿用原固定版本，重新检查可用性。产物分支按当前配置选用。
 
 运行清单的 `workflow.releases` 和状态的 `releases` 记录角色与版本的对应关系。审批会分别显示 Prompt、`skills` 和 `memories`。旧运行按固定清单恢复，回滚不改变在途审批。只有嵌入式受信宿主可以提案、发布或回滚，YAML、Web 和 stdio 没有这些操作。
 

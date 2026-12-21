@@ -42,7 +42,17 @@ export interface RsiRelease {
   readonly subject: string;
 }
 
-type Entry = RsiProposal | RsiReview | RsiRelease;
+/** Withdrawal is permanent for this approved revision, including its rollback aliases. */
+export interface RsiRevocation {
+  readonly kind: 'revoke';
+  readonly target: string;
+  readonly subject: string;
+  readonly proposal: string;
+  readonly decision: OwnerDecision;
+  readonly blockedHead?: string;
+}
+
+type Entry = RsiProposal | RsiReview | RsiRelease | RsiRevocation;
 const identity = (entry: Entry) => digest(['adf.rsi/v1', entry]);
 
 function initializeJournal(db: DatabaseSync) {
@@ -51,6 +61,8 @@ function initializeJournal(db: DatabaseSync) {
       seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL,
       at INTEGER NOT NULL, body TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS rsi_history ON rsi_events(target,seq);
+    CREATE UNIQUE INDEX IF NOT EXISTS rsi_revocation
+      ON rsi_events(json_extract(body,'$.proposal')) WHERE kind='revoke';
     CREATE UNIQUE INDEX IF NOT EXISTS rsi_verdict
       ON rsi_events(json_extract(body,'$.proposalId')) WHERE kind='review';
   `);
@@ -115,8 +127,56 @@ class Journal {
     return entry;
   }
 
+  release(id: string, target?: string) {
+    const entry = this.read(id);
+    if (
+      (entry.kind !== 'publish' && entry.kind !== 'rollback') ||
+      (target !== undefined && entry.target !== target)
+    )
+      throw new Error('Invalid RSI release');
+    return entry;
+  }
+
+  revocation(release: RsiRelease) {
+    if (!release.active) return;
+    const row = this.db
+      .prepare(`SELECT id FROM rsi_events WHERE kind='revoke'
+      AND json_extract(body,'$.proposal')=?`)
+      .get(release.active);
+    if (!row) return;
+    const entry = this.read(String(row.id));
+    if (
+      entry.kind !== 'revoke' ||
+      entry.target !== release.target ||
+      entry.proposal !== release.active
+    )
+      throw new Error('Invalid RSI revocation');
+    return entry;
+  }
+
   activeAssets(release?: RsiRelease) {
-    return release?.active ? this.proposal(release.active, release.target).assets : [];
+    if (!release?.active) return [];
+    if (this.revocation(release)) throw new Error('Revoked RSI version');
+    return this.proposal(release.active, release.target).assets;
+  }
+
+  baseline(draft: RsiProposal) {
+    const release = this.head(draft.target);
+    if ((release?.id ?? null) !== draft.parent) throw new Error('Stale RSI proposal');
+    if (release && this.revocation(release)) throw new Error('Revoked RSI version');
+    return release;
+  }
+
+  previous(release: RsiRelease) {
+    let current: RsiRelease | undefined = release;
+    while (current?.active) {
+      const { parent } = this.proposal(current.active, current.target);
+      if (!parent) return;
+      const previous = this.release(parent, current.target);
+      if (previous.revision >= current.revision) throw new Error('Invalid rollback target');
+      if (!this.revocation(previous)) return previous.active;
+      current = previous;
+    }
   }
 
   history(target: string) {

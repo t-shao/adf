@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +14,7 @@ import {
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   assessStrategy,
+  BlobStore,
   MemoryHost,
   type MemoryObservation,
   type ProjectMemory,
@@ -125,6 +128,134 @@ function reviewed(input = request) {
   const review = rsi.review(draft.id, pairs);
   return { draft, pairs, review };
 }
+
+it('deduplicates feedback, freezes a shared snapshot and publishes only one competing review across processes', async () => {
+  const policy = {
+    project: 'rsi',
+    directory,
+    topics: ['histogram', 'sort'],
+    strategyMetrics: ['stripes'],
+  };
+  const fact = {
+    ...scope,
+    partition: 'development',
+    runId: 'new',
+    reportDigest: digest('new report'),
+    taskDigest: digest('new task'),
+    summary: 'another result',
+    fact: 'additional feedback',
+  };
+  const frozen = { workflow: scope.workflow, runId: 'initial', roles: { generate: target.node } };
+  const blobs = new BlobStore(join(directory, 'frozen'));
+  const first = await project.freeze(frozen, blobs);
+  const reviews = [reviewed().review.id, reviewed({ ...request, change: skill }).review.id];
+  const children = reviews.map(() =>
+    spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+    import { MemoryHost, BlobStore } from '@adf/runtime/host';
+    const project=MemoryHost.open(${JSON.stringify(policy)});
+    process.send('ready');
+    process.once('message',async ({fact,freeze,review,owner,run})=>{
+      const id=await project.observe(fact);
+      const snapshot=await project.freeze(freeze,new BlobStore(run));
+      let outcome;
+      try {
+        outcome=project.rsi.publish(review,owner).id;
+      } catch (error) {
+        outcome=error.message;
+      }
+      project.close();
+      process.send({id,manifest:snapshot.manifest,outcome});
+      process.disconnect();
+    });
+  `,
+      ],
+      { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] },
+    ),
+  );
+  try {
+    const exits = children.map(child => once(child, 'exit'));
+    await Promise.all(children.map(child => once(child, 'message')));
+    const reports = children.map(child => once(child, 'message'));
+    for (const [index, child] of children.entries()) {
+      child.send({
+        fact,
+        freeze: { ...frozen, runId: 'shared' },
+        review: reviews[index],
+        owner: decision,
+        run: join(directory, `run-${index}`),
+      });
+    }
+    type Result = { id: string; manifest: unknown; outcome: string };
+    const [[left], [right]] = (await Promise.all(reports)) as [[Result], [Result]];
+    expect((await Promise.all(exits)).map(([code]) => code)).toEqual([0, 0]);
+    expect(left.id).toBe(right.id);
+    expect(project.exportDevelopment(scope).documents).toHaveLength(5);
+    expect(left.manifest).toEqual(right.manifest);
+    expect((await project.freeze(frozen, blobs)).manifest).toEqual(first.manifest);
+    expect(first.preview('generate')).not.toContain(fact.fact);
+    expect(
+      (await project.freeze({ ...frozen, runId: 'shared' }, blobs)).preview('generate'),
+    ).toContain(fact.fact);
+    const head = project.rsi.select(target, 'stable');
+    expect([left.outcome, right.outcome].sort()).toEqual(
+      [head.releaseId, 'Stale RSI proposal'].sort(),
+    );
+    expect(project.rsi.history(target).filter(entry => entry.kind === 'publish')).toHaveLength(1);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+  }
+}, 30000);
+
+it('keeps stable, explicit and legacy pins separate, revokes aliases and skips revoked rollback destinations', () => {
+  const { rsi } = project;
+  const first = reviewed();
+  expect(() => rsi.select(target, 'stable')).toThrow(/inactive/);
+  expect(() => rsi.select(target, { version: first.draft.id })).toThrow(/Invalid/);
+  const old = rsi.publish(first.review.id, decision);
+  const next = reviewed({ ...request, change: skill });
+  const latest = rsi.publish(next.review.id, decision);
+  expect(rsi.select(target, 'stable').releaseId).toBe(latest.id);
+  expect(rsi.select(target, { version: old.id }).texts).toEqual([change.text]);
+  expect(() => rsi.select({ ...target, role: 'other' }, { version: old.id })).toThrow(/Invalid/);
+  expect(() => rsi.resolve(target, old.id)).toThrow(/inactive/);
+  const prior = rsi.rollback(latest.id, decision);
+  expect(rsi.select(target, 'stable').texts).toEqual([change.text]);
+  expect(() => rsi.revoke(old.id, decision)).toThrow(/stable/);
+  expect(() => rsi.revoke(old.id, decision, old.id)).toThrow(/stable/);
+  const pending = reviewed({ ...request, change: skill });
+  const revoked = rsi.revoke(old.id, decision, prior.id);
+  expect(() => rsi.publish(pending.review.id, decision)).toThrow(/Revoked/);
+  expect(() => rsi.review(pending.draft.id, pending.pairs)).toThrow(/Revoked/);
+  expect(rsi.revoke(old.id, decision, prior.id)).toEqual(revoked);
+  expect(() => rsi.resolve(target, prior.id)).toThrow(/Revoked/);
+  expect(() => rsi.select(target, { version: old.id })).toThrow(/Revoked/);
+  expect(() => rsi.select(target, 'stable')).toThrow(/Revoked/);
+  expect(rsi.select(target, { version: latest.id }).releaseId).toBe(latest.id);
+  expect(() =>
+    rsi.selectAll([
+      { target, selector: { version: latest.id } },
+      { target, selector: 'stable' },
+    ]),
+  ).toThrow(/Revoked/);
+  expect(rsi.rollback(prior.id, decision).active).toBeNull();
+  expect(rsi.select(target, 'stable').texts).toEqual([]);
+  expect(rsi.inspect(revoked.id)).toEqual(revoked);
+});
+
+it('never resurrects revoked historical versions on rollback', () => {
+  const { rsi } = project;
+  const original = rsi.publish(reviewed().review.id, decision);
+  const release = rsi.publish(reviewed({ ...request, change: skill }).review.id, decision);
+  rsi.revoke(original.id, decision);
+  expect(() => rsi.select(target, { version: original.id })).toThrow(/Revoked/);
+  expect(rsi.select(target, 'stable').releaseId).toBe(release.id);
+  expect(rsi.rollback(release.id, decision).active).toBeNull();
+});
 
 it('keeps outcome telemetry separate from the owner journal and holdout reports', async () => {
   const exporter = new InMemorySpanExporter();

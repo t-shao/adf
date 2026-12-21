@@ -192,10 +192,14 @@ export class Workspace {
       const current = ownerProfiles(this.registry).get(name);
       if (!current?.task || name !== manifest.profile)
         throw new RpcFault('stale_conflict', 'Workflow registration was withdrawn');
-      const { description } = taskDefinition({ ...current, task: current.task }, cache);
-      if (description.revision !== manifest.revision)
+      const { description } = taskDefinition(
+        { ...current, task: current.task },
+        cache,
+        manifest.authority ? 'scope' : undefined,
+      );
+      if (description.revision !== (manifest.authority?.scope ?? manifest.revision))
         throw new RpcFault('stale_conflict', 'Workflow authority changed');
-      assertAuthority(current.task, description.revision);
+      assertAuthority(current.task, manifest.authority?.grant ?? description.revision);
     };
   }
 
