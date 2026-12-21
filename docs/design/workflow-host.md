@@ -47,7 +47,7 @@ const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
 
 ### 按任务绑定输入
 
-构建后用 `python3 examples/autonomous-runs/run.py` 体验[两个本机进程](../../examples/autonomous-runs/run.py)。脚本新建工作区，两个输入按各自的轮次预算运行，独立解释器穷举 256 个值验证候选并统计指令数。脚本输出的 `web` 命令可以在进程结束后反复打开。这里的收益限于示例指令集，生成器是确定性规则，真实 Agent 仍需要宿主授权和系统隔离。
+构建后用 `python3 examples/autonomous-runs/run.py` 体验[两个本机进程](../../examples/autonomous-runs/run.py)。加 `--demo --open` 可以在专用工作区体验[完整的工作台示例](../../examples/autonomous-runs/README.md)。脚本新建工作区，两个输入按各自的轮次预算运行，独立解释器穷举 256 个值验证候选并统计指令数。脚本输出的 `web` 命令可以在进程结束后反复打开。这里的收益限于示例指令集，生成器是确定性规则，真实 Agent 仍需要宿主授权和系统隔离。
 
 运行清单保持 `adf.workflow-manifest/v1`。所有者可在登记项添加 `task`，启用单独版本的任务绑定，旧预设、旧幂等键和单次运行目录保持原行为。下例中 `bytecode`、`source` 和元数据字段都是使用方自定的名称。
 

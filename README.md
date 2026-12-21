@@ -31,6 +31,16 @@ pnpm check       # Biome 格式与 lint 检查
 pnpm typecheck   # 严格 TypeScript 类型检查
 ```
 
+### 体验自主运行和工作台
+
+完成构建并通过隔离检查后，用 Python 3 启动[完整本机示例](examples/autonomous-runs/README.md)。
+
+```bash
+python3 examples/autonomous-runs/run.py --demo --open
+```
+
+在“成果”里展开两个输入的历史交付，在“运行”里给解析器修复补充建议，在“改进”里检查经验、独立验证和版本变更。示例使用确定性生成器，无需登录或 API 密钥。关闭工作台后可以按终端提示重新打开已有记录。
+
 ### 1. 运行原生 LangGraph 工单示例
 
 完成上面的构建后，在仓库根目录运行。在本机用仓库自带的工单导入和 Python 验证器跑一次；不需要 API Key，也不需要配置 A/B 实验。

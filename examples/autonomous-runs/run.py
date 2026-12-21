@@ -1,7 +1,9 @@
 """Run two independent ADF processes, with a shared owner registry and results directory."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -162,9 +164,47 @@ def learn(root, registry):
     return observations
 
 
+def workbench(root, repair, improve):
+    command = [CLI[0], str(HERE / "validation.mjs")] if improve else CLI + ["web"]
+    command.extend(["--registry", str(root / "registry.json"), "--data-dir", str(root / "state"),
+                    "--allow-views", "--allow-explore"])
+    if repair:
+        command.extend(["--allow-decisions", "--allow-guidance"])
+    if repair or improve:
+        command.append("--allow-memory")
+    if improve:
+        command.extend(["--allow-feedback", "--allow-rsi", "--allow-validate", "--allow-publish"])
+    return command
+
+
+def demo_ready(root):
+    """Guard against reopening a partial example or accidental selection of another workspace."""
+    registry = root / "registry.json"
+    marker = root / "demo.sha256"
+    return (root.is_dir() and root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077
+            and marker.is_file() and not marker.is_symlink()
+            and registry.is_file() and not registry.is_symlink()
+            and (root / "state" / "stdio-receipts.sqlite").is_file()
+            and marker.read_text() == hashlib.sha256(registry.read_bytes()).hexdigest())
+
+
+def open_demo(root, browser):
+    entry = [sys.executable, str(HERE / "run.py"), "--demo", "--directory", str(root)]
+    print("按 Ctrl+C 关闭工作台。下次打开时运行 " + shlex.join(entry), file=sys.stderr)
+    print("在工作台确认发布后，可在另一终端试用新版本。", file=sys.stderr)
+    print(shlex.join([sys.executable, str(HERE / "follow.py"), str(root)]), file=sys.stderr, flush=True)
+    command = workbench(root, repair=True, improve=True)
+    if browser:
+        command.append("--open")
+    os.execvp(command[0], command)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directory", type=Path, help="a new directory for the complete demo")
+    parser.add_argument("--directory", type=Path, help="private directory for example data")
+    parser.add_argument("--demo", action="store_true",
+                        help="start the complete interactive example or reopen it in --directory")
+    parser.add_argument("--open", action="store_true", help="open --demo in your browser")
     parser.add_argument("--explore", action="store_true",
                         help="also compare artifact and state branches after the first round")
     parser.add_argument("--compare", action="store_true",
@@ -174,11 +214,21 @@ def main():
     parser.add_argument("--improve", action="store_true",
                         help="collect two development records and register a local validation plan")
     args = parser.parse_args()
+    if args.open and not args.demo:
+        parser.error("--open requires --demo")
+    if args.demo:
+        args.compare = args.explore = args.repair = args.improve = True
     if args.directory:
         root = args.directory.resolve()
+        if root.exists():
+            if args.demo and demo_ready(root):
+                return open_demo(root, args.open)
+            parser.error("请选择新目录或用 --demo 重新打开由本示例完整生成的私有目录。")
         root.mkdir(mode=0o700)
     else:
         root = Path(tempfile.mkdtemp(prefix="adf-example-")).resolve()
+    if args.demo:
+        print("正在准备本机示例并验证两个版本的编译结果…", file=sys.stderr)
     registry = configure(root, args.compare)
     if args.improve:
         register_learning(CLI, registry)
@@ -187,6 +237,8 @@ def main():
     with ThreadPoolExecutor(max_workers=2) as pool:
         baseline = list(pool.map(lambda task: run(root, task, "v0"), TASKS)) if args.compare else []
         results = list(pool.map(lambda task: run(root, task), TASKS))
+    if args.demo:
+        print("已验证两个任务。正在从同一轮分别按产物和状态继续探索…", file=sys.stderr)
     children = explore(root, results[0]["runId"]) if args.explore else []
     view = adf.View(title="指令优化", best_per_task=True, group_by=["metadata.suite", "metadata.case_id"],
                     filters={"metadata.suite": "u8"}, compare_by="metadata.wave", columns=["outcome", "metrics.baseline",
@@ -205,19 +257,19 @@ def main():
             raise RuntimeError("Inconsistent analysis")
         if client.query(view) != report:
             raise RuntimeError("Inconsistent view")
-    web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state"),
-                 "--allow-views", "--allow-explore"]
+    if args.demo:
+        print("正在复现解析器问题并准备独立验证所需的开发记录…", file=sys.stderr)
     extra = {}
     if args.repair:
         extra["repair"] = repair(root)
-        web.extend(["--allow-decisions", "--allow-guidance", "--allow-memory"])
     if args.improve:
         extra["development"] = learn(root, registry)
         extra["follow"] = shlex.join([sys.executable, str(HERE / "follow.py"), str(root)])
-        web = [CLI[0], str(HERE / "validation.mjs"), *web[len(CLI) + 1:]]
-        if "--allow-memory" not in web:
-            web.append("--allow-memory")
-        web.extend(["--allow-feedback", "--allow-rsi", "--allow-validate", "--allow-publish"])
+    if args.compare and args.explore and args.repair and args.improve:
+        (root / "demo.sha256").write_text(hashlib.sha256(registry.read_bytes()).hexdigest())
+    if args.demo:
+        return open_demo(root, args.open)
+    web = workbench(root, args.repair, args.improve)
     print(json.dumps({**extra, "directory": str(root), "results": results, "summary": report["summary"],
                       "explorations": children, "baseline": baseline, "analysis": analysis,
                       "web": shlex.join(web)}, ensure_ascii=False, indent=2))

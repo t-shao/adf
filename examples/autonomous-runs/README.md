@@ -5,10 +5,14 @@
 ```sh
 pnpm build
 pnpm isolation
-python3 examples/autonomous-runs/run.py --compare --explore --repair --improve
+python3 examples/autonomous-runs/run.py --demo --open
 ```
 
-复制输出末尾 `web` 的命令即可进入工作台。每次生成独立的私有目录，也可以用 `--directory` 指定一个尚不存在的目录。网页关闭后用同一条命令重新打开。脚本生成可重复的候选，校验、进程、隔离、检查点和回执由本机实际执行，不调用外部模型。
+首次启动生成两个编译任务的版本对照、两个历史分支、一项等待确认诊断的修复和两条开发记录。示例使用确定性生成器，无需外部模型。评测、隔离、检查点和回执均在本机实际运行。去掉 `--open` 可手动打开终端显示的地址。地址带当前会话的操作权限，请勿分享。
+
+默认使用系统临时目录。想长期保留数据，可从首次启动起加 `--directory "$HOME/adf-demo"`，选择新的私有目录。按 Ctrl+C 关闭工作台，再执行同一命令只读取已有记录。只打开自己生成的示例。对未完整生成、登记表变化或其他用途的目录，入口会报错并保留原数据。
+
+想从脚本获取结果，可去掉 `--demo --open`，按需组合 `--compare --explore --repair --improve`。此时输出 JSON，其中 `web` 是打开这份工作区的命令。
 
 ## 从成果到方案
 

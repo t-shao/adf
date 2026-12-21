@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -223,12 +223,21 @@ it('[os-agent] repairs a tokenizer after review, keeps failures and counts guida
 it('[os-candidate] runs two inputs through the Python client and uses the CLI to replay or reject an invalid candidate', async () => {
   const root = directory();
   const dir = join(root, 'demo');
-  const { results, explorations, analysis } = JSON.parse(
+  const { results, explorations, analysis, summary } = JSON.parse(
     execFileSync(hostPython(), [demo, '--directory', dir, '--explore', '--compare'], {
       encoding: 'utf8',
       timeout: 45000,
     }),
   );
+  expect(summary).toMatchObject({ tasks: 2, deliveredTasks: 2, runs: 6, visible: 3 });
+  const existing = readFileSync(join(dir, 'registry.json'));
+  const reopen = spawnSync(hostPython(), [demo, '--demo', '--directory', dir], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  expect(reopen.status).toBe(2);
+  expect(reopen.stderr).toContain('请选择新目录');
+  expect(readFileSync(join(dir, 'registry.json'))).toEqual(existing);
   expect(explorations).toMatchObject([
     { mode: 'artifact', start: 'x 3 4 + + 1 *', metrics: { instructions: 5, baseline: 9 } },
     { mode: 'state', start: 'x 0 + 3 4 + + 1 *', metrics: { instructions: 5, baseline: 9 } },
