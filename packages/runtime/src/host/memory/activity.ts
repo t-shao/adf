@@ -8,6 +8,9 @@ import {
   readSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { computeCanonicalDigest as digest } from '@adf/kernel';
+import type { BlobStore } from '../../storage/blob-store.js';
+import type { MemorySnapshot } from './catalog.js';
 import { type SelectionCounts, selectionCounts } from './catalog.js';
 import type { MemoryObserver } from './events.js';
 import type { MemoryManifest } from './run.js';
@@ -88,6 +91,35 @@ function count(value: unknown) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
     throw new Error('Invalid activity count');
   return value;
+}
+
+/** Owner-only. The caller obtains the digest from the verified run manifest. */
+export function readMemoryCatalog(blobs: BlobStore, role: string, identity: string) {
+  const snapshot: MemorySnapshot = JSON.parse(blobs.read(identity, 2 * 1024 * 1024).toString());
+  if (
+    snapshot.version !== 'adf.memory-catalog/v1' ||
+    snapshot.scope.role !== role ||
+    digest(snapshot) !== identity
+  )
+    throw new Error('Invalid memory snapshot');
+  const entries = snapshot.entries.map((entry, index) => ({
+    id: `M${index + 1}`,
+    entry,
+    reads: 0,
+  }));
+  const complete = readEvents(join(blobs.dataDir, 'memory-recall.jsonl'), row => {
+    if (row.role !== role || row.snapshot !== identity || row.event !== 'recall') return;
+    const item = entries.find(item => item.id === row.id);
+    if (
+      !item ||
+      !row.attemptId ||
+      row.response !== digest(item.entry) ||
+      digest(row.sources) !== digest(item.entry.sources.map(source => source.id))
+    )
+      throw new Error('Recall does not match the frozen memory');
+    item.reads++;
+  });
+  return { entries, scope: snapshot.scope, partial: !complete };
 }
 
 /** Best effort counters only. No raw row, provider response or document text leaves the reader. */

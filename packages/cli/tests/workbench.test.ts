@@ -134,6 +134,13 @@ it('does not initialize a read-only directory or dispatch invalid, stale or unau
   const state = new Workspace(workspace, registry, true);
   const host = await serve(new Workbench(state, grants));
   expect((await fetch(host.url)).status).toBe(403);
+  expect((await host.post('/learning', {})).status).toBe(405);
+  const learning = await serve(new Workbench(state, { ...readonly, memory: true }));
+  expect((await learning.dashboard()).access).toBe('read');
+  expect((await learning.post('/learning', { directory: root })).status).toBe(400);
+  expect((await learning.post('/learning', {})).status).toBe(200);
+  expect((await learning.post('/feedback', {})).status).toBe(405);
+  expect((await learning.post('/learning', {}, '')).status).toBe(403);
   const page = await fetch(host.origin);
   expect(page.headers.get('content-security-policy')).toContain("script-src 'self'");
   expect(await page.text()).toContain('/ui/app.js');

@@ -8,7 +8,13 @@ export type RoundEvidence = NonNullable<History['rounds']>[number];
 export type Workflow = 'bug-triage' | 'compiler-opt';
 export type Action = 'run' | 'decide' | 'cancel' | 'resume';
 export type Grants = Readonly<
-  Record<Action, boolean> & { views?: boolean; guidance?: boolean; explore?: boolean }
+  Record<Action, boolean> & {
+    views?: boolean;
+    guidance?: boolean;
+    explore?: boolean;
+    memory?: boolean;
+    feedback?: boolean;
+  }
 >;
 
 export interface Preset {

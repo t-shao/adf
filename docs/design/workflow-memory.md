@@ -109,6 +109,14 @@ try {
 - `project.exportDevelopment({workflow, role, topics})` 导出有效开发事实和纠正、文档 ID、来源、`evidenceRunIds` 及内容摘要，不导出模型建议。此接口可供 RSI 使用，没有发布权限。
 - `project.inspect(id)` 供所有者追溯来源。返回原文档、传输状态、`retired` 和已绑定的 `evalSpecDigest`。外发时还可读到 `providerId`、已受理的 `operationId` 和已有的 `reconciliation`。有效记录的 `retired` 为 `null`，纠正后指向替代文档，撤回后保留原因。审计读取仍受当前主题与策略授权约束。
 
+## 工作台追溯与纠正
+
+`adf web --registry profiles.json --data-dir workspace --allow-memory` 开启「改进」页。默认不提供这个入口。工作区按本机登记的工作流、角色和完整主题集合列出仍有效的开发反馈，每页 25 条。可从来源运行查看交付结果，从任务详情的「追溯经验与反馈」查看当时可用的目录、单项读取次数、模型建议及其不确定性。历史目录可包含后来撤回的内容。阅读次数不证明采纳，策略标记只证明评测器观察到该实现特征。
+
+- 在同一命令上追加 `--allow-feedback` 才允许纠正和撤回。浏览器只提交范围标识、已有记录、动作和文本。宿主重读本机注册并核对精确作用域。纠正保留原文，另记一条人工反馈，继承任务与主题，不继承成绩或实现标签。重复提交同一纠正使用同一事实摘要。撤回必须说明原因。已有任务和已发布资产保持不变。
+- 已配置 Hindsight 外发的项目会按策略同步纠正。撤回只切断后续本地引用，不删除远端记录。请勿把秘密或留出内容填入纠正。
+- 嵌入方使用 `MemoryHost.view(policy)` 打开已有项目，使用 `records(selection, offset, limit, runId?)` 查询当前页并在用完后关闭。每页最多 100 条，按新到旧排序。只读连接不初始化项目、不建表、不访问提供方。运行快照要先核实清单，再用 `readMemoryCatalog(blobs, role, digest)` 读取，按角色、快照、条目内容和来源核对审计记录。缺失、截断或异常日志不会参与评测或恢复。
+
 ## 排查记忆是否生效
 
 先查看 `adf status` 或 Inspector。两个视图都从运行目录读取，无需连接项目库或 Hindsight。

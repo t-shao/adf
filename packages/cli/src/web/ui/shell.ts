@@ -2,7 +2,7 @@ import type { Dashboard } from '../contracts.js';
 import { help } from './dialogs.js';
 import { button, el, type Icon, icon, iconButton, link, svg } from './elements.js';
 
-export type Page = 'firstRun' | 'results' | 'overview' | 'presets' | 'run' | 'compare';
+export type Page = 'firstRun' | 'results' | 'overview' | 'presets' | 'run' | 'compare' | 'learning';
 export const captions: Record<Page, string> = {
   firstRun: '工作台',
   overview: '运行',
@@ -10,6 +10,7 @@ export const captions: Record<Page, string> = {
   presets: '任务预设',
   run: '任务详情',
   compare: '运行对比',
+  learning: '改进',
 };
 
 let collapsed = false;
@@ -48,6 +49,7 @@ export function shell(
   if (!data.single) {
     entry('results', 'daily');
     entry('overview', 'inbox');
+    if (data.grants.memory) entry('learning', 'opt');
     if (data.presets.length || data.grants.run) entry('presets', 'layouts');
     if (developer) entry('compare', 'compare');
   }

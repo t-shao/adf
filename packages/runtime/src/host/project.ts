@@ -38,14 +38,17 @@ export class ProjectMemory {
     owner: MemoryPolicy,
     provider?: Provider,
     private readonly observer?: MemoryObserver,
+    readOnly = false,
   ) {
     this.policy = memoryPolicy(owner);
     if (provider && (!this.policy.allowExport || this.policy.hindsight)) {
       throw new Error('Memory export requires an explicit owner grant and one provider');
     }
-    this.provider = provider ?? (this.policy.hindsight && hindsightProvider(this.policy.hindsight));
+    this.provider = readOnly
+      ? undefined
+      : (provider ?? (this.policy.hindsight && hindsightProvider(this.policy.hindsight)));
     if (this.provider) validateProvider(this.provider);
-    this.ledger = new FeedbackLedger(this.policy);
+    this.ledger = new FeedbackLedger(this.policy, readOnly);
   }
 
   close() {
@@ -149,6 +152,19 @@ export class ProjectMemory {
     const state = operation ? 'submitted' : 'completed';
     this.ledger.finish(id, state, operation);
     return state;
+  }
+
+  /** Exact topic scope, newest first. Never export inferred advice as evidence. */
+  records(selection: MemorySelection, offset = 0, limit = 40, runId?: string) {
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 100
+    )
+      throw new Error('Expected a bounded development page');
+    return this.ledger.page(selection, offset, limit, runId);
   }
 
   /** Development facts and explicit corrections only. No model suggestions or publish capability. */
@@ -283,6 +299,12 @@ export class ProjectMemory {
 
 /** Open the owner's project. All workflows use the same frozen-run and feedback contracts. */
 export const MemoryHost = {
+  /** Read an existing project without initialization, provider calls or schema updates. */
+  view(owner: MemoryPolicy): Pick<ProjectMemory, 'records' | 'inspect' | 'close'> & {
+    readonly rsi: Pick<ProjectRsi, 'history' | 'inspect' | 'assess'>;
+  } {
+    return new ProjectMemory(owner, undefined, undefined, true);
+  },
   open(owner: MemoryPolicy, provider?: Provider, observer?: MemoryObserver) {
     return new ProjectMemory(owner, provider, observer);
   },

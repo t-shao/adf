@@ -1,5 +1,6 @@
 import type { Analysis } from '../../analysis/ability.js';
 import type { SavedView, Scalar, View } from '../../analysis/model.js';
+import type { FeedbackChange, Learning, LearningQuery } from '../../improvement/memory.js';
 import type { Comparison, Dashboard, Exploration, Preset, RunDetail } from '../contracts.js';
 
 export class RequestError extends Error {
@@ -66,6 +67,9 @@ export function client(token: string) {
   const get = async <T>(path: string, signal: AbortSignal): Promise<T> =>
     (await request(path, undefined, signal)).json();
   return {
+    learning: async (query: LearningQuery, signal: AbortSignal): Promise<Learning> =>
+      (await request('/learning', query, signal)).json(),
+    feedback: (change: FeedbackChange) => request('/feedback', change),
     analyze: async (view: View, pair?: Scalar[]): Promise<Analysis> =>
       (await request('/analysis', { view, pair })).json(),
     saveView: async (view: View): Promise<SavedView> => (await request('/views', { view })).json(),

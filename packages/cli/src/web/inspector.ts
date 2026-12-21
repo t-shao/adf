@@ -170,6 +170,8 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
       'allow-run': { type: 'boolean' },
       'allow-views': { type: 'boolean' },
       'allow-guidance': { type: 'boolean' },
+      'allow-memory': { type: 'boolean' },
+      'allow-feedback': { type: 'boolean' },
       'allow-explore': { type: 'boolean' },
       'allow-resume': { type: 'boolean' },
       port: { type: 'string' },
@@ -182,7 +184,7 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
   });
   if (values.help) {
     process.stdout.write(
-      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views] [--allow-guidance] [--allow-explore]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
+      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views] [--allow-guidance] [--allow-explore] [--allow-memory [--allow-feedback]]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
     );
     return 0;
   }
@@ -191,8 +193,10 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
     !directory ||
     Boolean(values.policy) === Boolean(values.registry) ||
     (values.registry && values['runner-executable']) ||
+    (values['allow-feedback'] && !values['allow-memory']) ||
     (values.policy &&
       (values['allow-run'] ||
+        values['allow-memory'] ||
         values['allow-explore'] ||
         values['allow-guidance'] ||
         values['allow-views']))
@@ -202,6 +206,8 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
     );
   const grants = {
     run: Boolean(values['allow-run']),
+    ...(values.registry && values['allow-memory'] ? { memory: true } : {}),
+    ...(values.registry && values['allow-feedback'] ? { feedback: true } : {}),
     ...(values.registry && values['allow-explore'] ? { explore: true } : {}),
     ...(values.registry && values['allow-guidance'] ? { guidance: true } : {}),
     ...(values.registry && values['allow-views'] ? { views: true } : {}),

@@ -179,6 +179,10 @@ export class Workspace {
     }
   }
 
+  currentProfiles() {
+    return ownerProfiles(this.registry);
+  }
+
   profile(name: string) {
     const profile = this.profiles.get(name);
     if (!profile) throw new RpcFault('invalid_params', 'Unknown owner profile');
@@ -189,7 +193,7 @@ export class Workspace {
   authority(name: string) {
     const cache: Fingerprints = new Map();
     return (manifest: TaskManifest) => {
-      const current = ownerProfiles(this.registry).get(name);
+      const current = this.currentProfiles().get(name);
       if (!current?.task || name !== manifest.profile)
         throw new RpcFault('stale_conflict', 'Workflow registration was withdrawn');
       const { description } = taskDefinition(

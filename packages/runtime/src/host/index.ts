@@ -36,7 +36,7 @@ export {
   evaluationOperation,
   type WorkflowWorker,
 } from '../workflow/worker-operations.js';
-export { withMemory } from './agent-inputs.js';
+export { declaredTopics, withMemory } from './agent-inputs.js';
 export type {
   DevelopmentEvidence,
   DevelopmentExport,
@@ -50,6 +50,7 @@ export type { TransferResolution } from './feedback/ledger.js';
 export {
   type MemoryActivity,
   readMemoryActivity,
+  readMemoryCatalog,
   recordMemoryActivity,
 } from './memory/activity.js';
 export type { RecallEvent, SelectionCounts } from './memory/catalog.js';

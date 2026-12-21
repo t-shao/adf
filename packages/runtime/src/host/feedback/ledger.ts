@@ -76,9 +76,12 @@ function readRow(row: Record<string, unknown>, project: string): Retention {
 export class FeedbackLedger {
   private readonly db: DatabaseSync;
 
-  constructor(private readonly policy: FeedbackPolicy & { readonly directory: string }) {
+  constructor(
+    private readonly policy: FeedbackPolicy & { readonly directory: string },
+    readonly readOnly = false,
+  ) {
     const { directory, project } = policy;
-    mkdirSync(directory, { mode: 0o700, recursive: true });
+    if (!readOnly) mkdirSync(directory, { mode: 0o700, recursive: true });
     const info = lstatSync(directory);
     const path = join(directory, 'memory.sqlite');
     const file = lstatSync(path, { throwIfNoEntry: false });
@@ -90,9 +93,14 @@ export class FeedbackLedger {
     ) {
       throw new Error('Project memory requires a private owner directory');
     }
-    this.db = new DatabaseSync(path);
+    this.db = new DatabaseSync(path, { readOnly });
     try {
       this.db.exec('PRAGMA busy_timeout=5000');
+      if (readOnly) {
+        if (this.db.prepare('SELECT project FROM owner WHERE version=1').get()?.project !== project)
+          throw new Error('Wrong memory project or version');
+        return;
+      }
       this.transaction(() => {
         if (!this.db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()) {
           this.db.exec(`
@@ -338,6 +346,25 @@ export class FeedbackLedger {
           yield read(row.id);
       }
     }
+  }
+
+  page(selection: MemorySelection, offset: number, limit: number, runId?: string) {
+    const { query, params, read } = this.matching(selection, '', true);
+    const scope = `${query} AND json_extract(body,'$.topics')=$requested
+      AND ($run IS NULL OR json_extract(body,'$.runId')=$run)`;
+    const args = { ...params, $run: runId ?? null };
+    return this.transaction(() => {
+      const total = Number(
+        this.db.prepare(`SELECT count(*) AS total FROM (${scope})`).get(args)?.total,
+      );
+      const rows = this.db
+        .prepare(`${scope} ORDER BY seq DESC LIMIT $limit OFFSET $offset`)
+        .all({ ...args, $limit: limit, $offset: offset });
+      return {
+        total,
+        records: rows.map(row => ({ ...read(String(row.id), row), state: String(row.state) })),
+      };
+    }, 'read');
   }
 
   // A regular export uses topic overlap. A nomination is restricted to the exact context.

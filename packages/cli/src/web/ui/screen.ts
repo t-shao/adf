@@ -5,7 +5,8 @@ import { decode } from './files.js';
 import { type Filter, preferred } from './lists.js';
 import type { Page } from './shell.js';
 
-type Reader = Pick<ReturnType<typeof client>, 'dashboard' | 'compare' | 'read' | 'artifact'>;
+type Reader = Pick<ReturnType<typeof client>, 'dashboard' | 'compare' | 'read' | 'artifact'> &
+  Partial<Pick<ReturnType<typeof client>, 'learning'>>;
 export interface Diagnosis {
   text: string;
   ready: boolean;
@@ -16,6 +17,7 @@ export interface Screen {
   page: Page;
   run?: RunDetail;
   comparison?: Comparison;
+  learning?: Awaited<ReturnType<NonNullable<Reader['learning']>>>;
   diagnosis?: Diagnosis;
   canonical?: string;
 }
@@ -71,7 +73,17 @@ export async function readScreen(
 ): Promise<Screen> {
   const data = await api.dashboard(signal);
   const { hash, wide, filter, lastSelection } = location;
-  const [path, first, second] = hash.slice(2).split('/');
+  const [path, first, second, third] = hash.slice(2).split('/');
+  if (!data.single && data.grants.memory && path === 'learning' && api.learning) {
+    const scope = first && /^[0-9a-f]{64}$/.test(first) ? first : undefined;
+    const run = second && /^[0-9a-f]{24}$/.test(second) ? second : undefined;
+    const offset = third && /^\d{1,7}$/.test(third) ? Number(third) : 0;
+    const learning = await api.learning(
+      { ...(scope ? { scope } : {}), ...(run ? { run } : {}), offset },
+      signal,
+    );
+    return { data, page: 'learning', learning };
+  }
   if (
     !data.single &&
     (path === 'results' || (!path && (data.views?.length || data.runs.some(run => run.metadata))))
@@ -141,9 +153,10 @@ export function screenKeys(view: Screen, developer: boolean) {
     content: JSON.stringify([
       run,
       comparison,
+      view.learning,
       diagnosis,
       settings,
-      page === 'compare' || page === 'results' ? runs : runs.length > 1,
+      page === 'compare' || page === 'results' || page === 'learning' ? runs : runs.length > 1,
     ]),
   };
 }

@@ -3,6 +3,7 @@ import { BlobStore } from '@adf/runtime/host';
 import { handle, RunCatalog } from '../analysis/catalog.js';
 import { listViews, readView, saveView } from '../analysis/views.js';
 import { forkRequest } from '../exploration.js';
+import { readLearning, reviseFeedback } from '../improvement/memory.js';
 import {
   executeWorkflowHost,
   type WorkflowOwner as Owner,
@@ -30,6 +31,17 @@ export class Workbench {
     return this.catalog.isSingle;
   }
 
+  learning(query: Record<string, unknown>) {
+    if (!this.workspace || !this.grants.memory) throw new RpcFault('invalid_params');
+    return readLearning(this.workspace, this.catalog, query);
+  }
+
+  feedback(change: Record<string, unknown>) {
+    if (!this.workspace || !this.grants.memory || !this.grants.feedback)
+      throw new RpcFault('invalid_params');
+    return reviseFeedback(this.workspace, change);
+  }
+
   analyze(raw: unknown, pair?: unknown) {
     return this.catalog.analyze(readView(raw), pair);
   }
@@ -39,7 +51,8 @@ export class Workbench {
     return saveView(this.workspace.root, raw, true);
   }
   private access(): Dashboard['access'] {
-    if (!Object.values(this.grants).some(Boolean)) return 'read';
+    if (!Object.entries(this.grants).some(([key, enabled]) => key !== 'memory' && enabled))
+      return 'read';
     return this.workspace?.busy() ? 'busy' : 'write';
   }
 

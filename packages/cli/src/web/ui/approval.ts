@@ -13,7 +13,7 @@ const inputNames: Record<string, string> = {
 };
 
 const kinds = { fact: '历史事实', correction: '用户纠正', suggestion: '模型建议' };
-const uncertainty = { low: '低', medium: '中', high: '高', unknown: '未知' };
+export const uncertainty = { low: '低', medium: '中', high: '高', unknown: '未知' };
 interface Advice {
   text: string;
   uncertainty: keyof typeof uncertainty;
@@ -65,6 +65,12 @@ function advice(text: string, level?: Advice['uncertainty']) {
   return el('div', '', el('strong', 'warning', `模型建议 · 不确定性${label}`), el('p', '', text));
 }
 
+export function sourceLabel(summary: string, source: string) {
+  if (summary === `Same input. ${source}`) return '相同输入';
+  if (summary === `Different input. ${source}`) return '其他输入';
+  return '来源';
+}
+
 function catalogDetails({ entries, limits, raw }: Catalog & { raw: string }) {
   const count = entries.length;
   const list = fold(
@@ -84,12 +90,7 @@ function catalogDetails({ entries, limits, raw }: Catalog & { raw: string }) {
     else item.append(el('strong', '', kinds[entry.kind]), el('p', '', entry.text));
     if (entry.suggestion) item.append(advice(entry.suggestion.text, entry.suggestion.uncertainty));
     for (const source of entry.sources) {
-      const label =
-        entry.summary === `Same input. ${source.summary}`
-          ? '相同输入'
-          : entry.summary === `Different input. ${source.summary}`
-            ? '其他输入'
-            : '来源';
+      const label = sourceLabel(entry.summary, source.summary);
       item.append(el('p', 'muted', label, ' · ', source.summary));
     }
     list.append(item);

@@ -1,5 +1,13 @@
 import { once } from 'node:events';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +32,7 @@ import {
   MemoryRun,
   type ProjectMemory,
   readMemoryActivity,
+  readMemoryCatalog,
   recordMemoryActivity,
   withMemory,
 } from '../src/host/index.js';
@@ -491,6 +500,39 @@ it('reports selection, transfer and Recall separately without changing catalog i
   }
 });
 
+it('pages active development feedback in an existing exact scope without creating a journal', async () => {
+  expect(() => MemoryHost.view(owner)).toThrow();
+  expect(existsSync(owner.directory)).toBe(false);
+  const writer = open();
+  const original = await writer.observe(first);
+  const latest = await writer.observe({ ...first, runId: 'second' });
+  await writer.observe({ ...first, runId: 'overlap', topics: ['matrix'] });
+  const reader = MemoryHost.view(owner);
+  try {
+    expect(reader.records(scope, 0, 1)).toMatchObject({
+      total: 2,
+      records: [{ id: latest, state: 'local' }],
+    });
+    expect(reader.records(scope, 1, 1).records[0]?.id).toBe(original);
+    expect(reader.records(scope, 0, 10, first.runId).total).toBe(1);
+    expect(() => reader.records(scope, 0, 1000)).toThrow();
+    expect(reader.rsi.history({ workflow: scope.workflow, role: scope.role, node })).toEqual([]);
+    writer.retract(original, 'Superseded.');
+    expect(reader.records(scope).total).toBe(1);
+    expect(reader.inspect(original).retired).toEqual({ reason: 'Superseded.' });
+    const db = new DatabaseSync(join(owner.directory, 'memory.sqlite'), { readOnly: true });
+    try {
+      expect(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE name='rsi_events'").get(),
+      ).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  } finally {
+    reader.close();
+  }
+});
+
 it('counts unique run feedback and sessions offline, tolerating missing or torn telemetry', async () => {
   const sink = recordMemoryActivity(blobs.dataDir);
   const project = MemoryHost.open(owner, undefined, sink);
@@ -536,6 +578,14 @@ it('counts unique run feedback and sessions offline, tolerating missing or torn 
     },
   });
   expect(JSON.stringify(activity())).not.toContain(source);
+  const catalog = () => readMemoryCatalog(blobs, 'generate', run.manifest.snapshots.generate!);
+  expect(catalog()).toMatchObject({
+    partial: false,
+    entries: [{ reads: 1, entry: { text: first.fact, sources: [{ id: source }] } }],
+  });
+  expect(() => readMemoryCatalog(blobs, 'fix', run.manifest.snapshots.generate!)).toThrow();
+  record({ event: 'recall', id: 'M1', response: digest('wrong'), sources: [source] });
+  expect(catalog()).toMatchObject({ partial: true, entries: [{ reads: 1 }] });
   appendFileSync(log, '{"partial":');
   expect(activity().partial).toBe(true);
   const broken = MemoryHost.open(owner, undefined, () => {

@@ -1,0 +1,29 @@
+.learning { max-width: 1120px; margin: auto; }
+.learning .result-heading { align-items: start; }
+.learning .result-heading select { max-width: min(48vw,360px); }
+.learning .view-actions { max-width: 100%; }
+.learning .source-run { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.experience-section { margin-top: 34px; }
+.experience-section h2 .muted { font-size: 1rem; font-weight: 400; }
+.experience-section > p { margin: 6px 0 14px; }
+.experience-section > .quiet-row { color: var(--quiet); padding: 26px; text-align: center; background: var(--rail); border-radius: var(--radius); }
+.experience-section .round-heading strong { font-weight: 500; }
+.feedback-row { display: flex; justify-content: space-between; align-items: start; gap: 12px 20px; padding: 19px 0 14px; border-top: 1px solid var(--line); }
+.feedback-row > .inline { justify-content: flex-end; gap: 8px; max-width: 42%; }
+.feedback-intro { flex: 1; min-width: 0; }
+.feedback-intro h3 { margin: 3px 0; font-weight: 500; }
+.feedback-intro .fold { border: none; }
+.feedback-intro .fold > summary { width: fit-content; font-weight: 400; font-size: .93rem; gap: 4px; padding: 4px 0; color: var(--quiet); }
+.feedback-intro .fold .suggestion-text { max-width: 65ch; }
+.outcome-good { color: var(--success); }
+.outcome-bad { color: var(--danger); }
+.source-note { font-size: .92rem; margin: 7px 0; color: var(--quiet); }
+.advice { margin: 15px 0; padding: 14px 16px; background: var(--rail); border-radius: var(--radius); }
+@media (max-width:680px) {
+  .learning .result-heading > .grow { flex-basis: 100%; }
+  .learning .result-heading select { max-width: 100%; min-width: 0; }
+  .feedback-row { display: block; padding-block: 14px; }
+  .feedback-row > .inline { max-width: 100%; justify-content: flex-start; }
+  .feedback-row .source-run { margin-right: auto; }
+  .experience-section .round-heading strong { flex-basis: 100%; order: 1; }
+}

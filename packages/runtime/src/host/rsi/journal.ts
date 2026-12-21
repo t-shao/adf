@@ -71,9 +71,9 @@ function initializeJournal(db: DatabaseSync) {
 /** The same transaction protects the evidence read and the publication decision.
  * Business logic only receives a read-only evidence source and an append-only journal. */
 export function openRsiStore(
-  ledger: Pick<FeedbackLedger, 'development' | 'assertUnseen' | 'transaction'>,
+  ledger: Pick<FeedbackLedger, 'development' | 'assertUnseen' | 'transaction' | 'readOnly'>,
 ) {
-  ledger.transaction(initializeJournal);
+  if (!ledger.readOnly) ledger.transaction(initializeJournal);
   return {
     development: ledger.development.bind(ledger),
     assertUnseen: ledger.assertUnseen.bind(ledger),
@@ -180,6 +180,10 @@ class Journal {
   }
 
   history(target: string) {
+    if (
+      !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'").get()
+    )
+      return [];
     return this.db
       .prepare('SELECT id,kind,at FROM rsi_events WHERE target=? ORDER BY seq DESC')
       .all(target)

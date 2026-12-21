@@ -265,6 +265,10 @@ export function runPage(
     if (history) page.append(history);
     if (run.memory) page.append(experience(run.memory));
   }
+  if (run.memory && data.grants.memory)
+    page.append(
+      link(`learning/all/${run.id}`, 'button small', icon('history', 16), '追溯经验与反馈'),
+    );
   if (inbox?.messages.length) page.append(suggestionHistory(inbox));
   return page;
 }

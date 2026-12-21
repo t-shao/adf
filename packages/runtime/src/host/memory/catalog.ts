@@ -17,7 +17,7 @@ function source({ id, document }: SourcedFeedback) {
   return { id, runId, reportDigest, summary, ...(attemptId ? { attemptId } : {}) };
 }
 
-interface Entry {
+export interface Entry {
   readonly kind: 'fact' | 'correction' | 'suggestion';
   readonly summary: string;
   readonly text: string;

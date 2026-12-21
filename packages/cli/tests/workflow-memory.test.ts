@@ -74,6 +74,78 @@ fi
   return { config, options, policy, workflow };
 }
 
+it('limits corrections to a registered role and shows the frozen context separately', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-context-'));
+  const { config, policy, options } = fixture(root);
+  const project = MemoryHost.open(policy.memory);
+  try {
+    const registry = join(root, 'registry.json');
+    writeFileSync(
+      registry,
+      JSON.stringify({ repair: { config, policy: options.policyPath, runners: options.runners } }),
+    );
+    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const app = new Workbench(workspace, {
+      run: false,
+      resume: false,
+      decide: false,
+      cancel: false,
+      memory: true,
+      feedback: true,
+    });
+    const id = await project.observe({
+      role: 'diagnose',
+      workflow: 'bug-triage',
+      topics,
+      partition: 'development',
+      reportDigest: digest('result'),
+      runId: 'prior',
+      summary: 'Old finding',
+      fact: 'Development record',
+    });
+    const start = await workspace.write(writer => writer.submit('repair', 'first'));
+    const data = await app.dashboard();
+    const run = data.runs[0]!.id;
+    expect(start.status.memory?.runId).toBeTruthy();
+    expect(JSON.stringify(data)).not.toContain('Old finding');
+    const view = await app.learning({ run });
+    if (!('scope' in view)) throw new Error('Missing learning page');
+    expect(view.history?.entries).toMatchObject([{ text: 'Development record', reads: 0 }]);
+    expect(view.records).toEqual([]);
+    expect(JSON.stringify(view)).not.toContain(root);
+    expect(JSON.stringify(view)).not.toContain('prior');
+    const scope = view.scope.id;
+    const correction = { scope, id, action: 'correct', text: 'Check the token boundary.' };
+    await expect(
+      app.feedback({ ...correction, scope: view.options.find(item => item.role === 'fix')!.id }),
+    ).rejects.toThrow();
+    await expect(app.feedback({ ...correction, strategies: ['unauthorized'] })).rejects.toThrow();
+    await app.feedback(correction);
+    await app.feedback(correction);
+    expect(await app.learning({ run })).toEqual(view);
+    const current = await app.learning({ scope });
+    if (!('scope' in current)) throw new Error('Missing corrected record');
+    expect(current.records).toMatchObject([
+      { fact: correction.text, kind: 'correction', previous: 'Old finding' },
+    ]);
+    const updated = await workspace.write(writer => writer.submit('repair', 'next'));
+    expect(JSON.stringify(updated.status.approval)).toContain('Check the token boundary.');
+    const retract = {
+      scope,
+      id: current.records[0]!.id,
+      action: 'retract',
+      text: 'Wrong assumption.',
+    };
+    await app.feedback(retract);
+    expect(await app.learning({ scope })).toMatchObject({ records: [] });
+    writeFileSync(registry, '{}');
+    await expect(app.feedback(retract)).rejects.toThrow();
+  } finally {
+    project.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('[os-agent] requires a separate node grant and keeps the approved Skill across rollback', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-rsi-cli-'));
   try {

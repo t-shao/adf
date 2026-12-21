@@ -157,6 +157,7 @@ export function readWorkflow(
   return {
     descriptor: { source, maxIterations, steps: bound, ...pins },
     assets,
+    roles,
     original,
     followsStable: [...requested.values()].includes('stable'),
   };

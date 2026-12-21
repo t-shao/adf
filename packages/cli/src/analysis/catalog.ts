@@ -161,6 +161,7 @@ export class RunCatalog {
   private readonly inspector = new WorkflowInspector();
   private readonly comparisonScope = randomUUID();
   private readonly cache = new Map<string, { stamp: string; summary: RunSummary }>();
+  private readonly memoryRuns = new WeakMap<RunSummary, string>();
   private readonly evidence = new WeakMap<RunSummary, Omit<Observation, 'run'>>();
   private ids = new Map<string, string>();
   private readonly workspace?: Workspace;
@@ -207,6 +208,7 @@ export class RunCatalog {
       this.comparisonScope,
     );
     const { inspection, status } = run;
+    if (status.memory) this.memoryRuns.set(summary, status.memory.runId);
     if (status.task)
       this.evidence.set(summary, {
         ...(inspection.conditions ? { conditions: inspection.conditions } : {}),
@@ -277,6 +279,15 @@ export class RunCatalog {
         (right.updated ?? '').localeCompare(left.updated ?? '') || left.id.localeCompare(right.id),
     );
     return runs;
+  }
+
+  async memoryOrigins() {
+    const origins = new Map<string, string>();
+    for (const summary of await this.summaries()) {
+      const memory = this.memoryRuns.get(summary);
+      if (memory) origins.set(memory, summary.id);
+    }
+    return origins;
   }
 
   async analyze(view: View, pair?: unknown) {

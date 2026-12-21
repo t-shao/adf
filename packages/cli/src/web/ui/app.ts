@@ -14,6 +14,7 @@ import { button, el, empty, iconButton, link } from './elements.js';
 import { explore } from './explore.js';
 import { decode, downloadName, save } from './files.js';
 import { title, tone } from './language.js';
+import { learningPage } from './learning.js';
 import { type Filter, presetsPage, taskQueue } from './lists.js';
 import { displayName, resultsPage } from './results.js';
 import { showChanges } from './rounds.js';
@@ -247,6 +248,16 @@ function screen(view: Screen) {
   const { data, page, run } = view;
   const ops = operations(data, run);
   switch (page) {
+    case 'learning':
+      return learningPage(data, view.learning!, change =>
+        submit(
+          () => api.feedback(change),
+          change.action === 'correct'
+            ? '已保存纠正，后续运行可用。'
+            : '已撤回，后续运行将不再选取这条经验。',
+          'write',
+        ),
+      );
     case 'results':
       return resultsPage(data, api.saveView, api.analyze);
     case 'firstRun':
@@ -277,7 +288,7 @@ function switchMode(value: boolean) {
 function mount({ data, page }: Screen) {
   const frame = shell(data, page, developer, switchMode, () => load(true));
   const { top, workspace, pageRoot } = frame;
-  if (page === 'results') pageRoot.classList.add('results-content');
+  if (page === 'results' || page === 'learning') pageRoot.classList.add('results-content');
   if (page === 'run' && !data.single) {
     workspace.classList.add('split');
     workspace.prepend(queue.panel);
