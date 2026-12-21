@@ -5,6 +5,7 @@ import type { ExecutionContext } from '../execution/capabilities.js';
 import { ExternalExecution, type StartIntent } from '../execution/external.js';
 import { candidateIsolationBackend, requireAgentIsolation } from '../execution/isolation.js';
 import type { RunnerGrants } from '../host/runner-policy.js';
+import { type TaskInput, taskMaterializer } from '../host/task-inputs.js';
 import { agentAdapter } from '../plugins/agent-adapters.js';
 import { isEvaluator } from '../plugins/evaluators.js';
 import type { HostPolicy } from '../policy.js';
@@ -27,8 +28,9 @@ export function createLocalWorker(
   blobs: BlobStore,
   store: ReceiptStore,
   runners: RunnerGrants = {},
+  inputs: readonly TaskInput[] = [],
 ): WorkerPort {
-  const backend = new LocalProcessBackend(compiler, policy, blobs, store, runners);
+  const backend = new LocalProcessBackend(compiler, policy, blobs, store, runners, inputs);
   return new TaskWorker(compiler, policy, blobs, backend, runners);
 }
 
@@ -41,6 +43,7 @@ class LocalProcessBackend implements ExecutionBackend {
     private readonly blobs: BlobStore,
     private readonly store: ReceiptStore,
     runners: RunnerGrants,
+    inputs: readonly TaskInput[],
   ) {
     const refuseGit = () => {
       throw new Error('Shell slice has no Git write capability');
@@ -49,7 +52,11 @@ class LocalProcessBackend implements ExecutionBackend {
       store,
       compiler,
       blobs,
-      { checkout: refuseGit, snapshot: refuseGit },
+      {
+        checkout: refuseGit,
+        snapshot: refuseGit,
+        ...(inputs.length ? { materializeInput: taskMaterializer(inputs, blobs) } : {}),
+      },
       1000,
       Object.keys(runners).length ? policy.debugCredentials : {},
     );

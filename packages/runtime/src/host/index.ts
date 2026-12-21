@@ -83,3 +83,13 @@ export {
   reviewAgent,
   validateRunnerCredentials,
 } from './runner-policy.js';
+export {
+  prepareTaskInputs,
+  type TaskInput,
+  type TaskPort,
+  type TaskPorts,
+  taskArtifact,
+  taskBindings,
+  taskNode,
+} from './task-inputs.js';
+export { workflowWorker } from './workflow-worker.js';

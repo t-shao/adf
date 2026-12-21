@@ -154,7 +154,9 @@ export class Workbench {
       for (const id of this.cache.keys()) if (!this.ids.has(id)) this.cache.delete(id);
     } else runs.push(await this.summary(this.binding('current')));
     const presets = workspace
-      ? [...workspace.profiles].map(([name, profile]) => describePreset(name, profile))
+      ? [...workspace.profiles]
+          .filter(([, profile]) => !profile.task || Object.keys(profile.task.inputs).length === 0)
+          .map(([name, profile]) => describePreset(name, profile))
       : [];
     runs.sort(
       (left, right) =>

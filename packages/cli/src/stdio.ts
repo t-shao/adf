@@ -11,6 +11,7 @@ import {
   WORKFLOW_VERSION,
 } from '@adf/protocol';
 import { BlobStore } from '@adf/runtime/host';
+import { submission } from './task-request.js';
 import { executeWorkflowHost, workflowOutputs } from './workflow-host.js';
 import { submissionId, Workspace } from './workspace.js';
 
@@ -50,6 +51,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
         ),
         capabilities: {
           workflow: WORKFLOW_VERSION,
+          tasks: 'adf.task/v1',
           blobStaging: false,
           preview: false,
           durableExecution: true,
@@ -59,10 +61,8 @@ class WorkflowRpcHandler implements RpcMethodHandler {
       } satisfies InitializeResult;
     }
     if (method === 'workflow.submit') {
-      only(params, ['profile', 'idempotencyKey']);
-      const name = text(params, 'profile');
-      const key = text(params, 'idempotencyKey');
-      return this.workspace.write(writer => writer.submit(name, key));
+      const { profile, key, task } = submission(params);
+      return this.workspace.write(writer => writer.submit(profile, key, task ? { task } : {}));
     }
     if (method === 'workflow.locate') {
       only(params, ['idempotencyKey']);

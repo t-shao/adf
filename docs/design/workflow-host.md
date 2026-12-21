@@ -23,6 +23,51 @@ adf resume --data-dir state --policy owner-policy.json
 
 宿主在本机登记配置和策略，客户端按名称选择。握手使用 `adf.rpc/v1`、客户端信息和可选帧大小上限，无需声明 IR 版本。使用 [Python stdio](../../clients/README.md) 前确认握手能力 `capabilities.workflow = adf.workflow/v1`，方法使用 `workflow.*`，提交或审批响应丢失时用原幂等键核对已提交结果。
 
+### 按任务绑定输入
+
+构建后用 `python3 examples/autonomous-runs/run.py` 体验[两个本机进程](../../examples/autonomous-runs/run.py)。脚本新建工作区，两个输入按各自的轮次预算运行，独立解释器穷举 256 个值验证候选并统计指令数。脚本输出的 `web` 命令可以在进程结束后反复打开。这里的收益限于示例指令集，生成器是确定性规则，真实 Agent 仍需要宿主授权和系统隔离。
+
+运行清单保持 `adf.workflow-manifest/v1`。所有者可在登记项添加 `task`，启用单独版本的任务绑定，旧预设、旧幂等键和单次运行目录保持原行为。下例中 `bytecode`、`source` 和元数据字段都是使用方自定的名称。
+
+```json
+{
+  "bytecode": {
+    "config": "opt.json",
+    "policy": "policy.json",
+    "task": {
+      "inputs": {
+        "source": {"kind": "text", "entry": true, "roles": ["evaluate"]}
+      }
+    }
+  }
+}
+```
+
+握手返回 `capabilities.tasks = adf.task/v1` 后，`workflow.submit` 和 `adf submit` 接受相同的请求对象。旧驱动遇到新字段必须明确拒绝。Python 的 `Client.local` 和 `run` 用法见[客户端示例](../../clients/README.md)。
+
+```json
+{
+  "profile": "bytecode",
+  "idempotencyKey": "u8.v2.power",
+  "inputs": {"source": "x 0 + 2 4 * *"},
+  "metadata": {"suite": "u8", "wave": "v2", "case_id": "power"},
+  "budget": {"rounds": 2}
+}
+```
+
+```sh
+adf describe --registry registry.json --profile bytecode
+adf submit --registry registry.json --data-dir state --request request.json
+adf status --registry registry.json --data-dir state --run-id ID
+adf resume --registry registry.json --data-dir state --run-id ID
+```
+
+- 各输入端口必须全部提供，最多 32 个。`entry` 指定一个文件型起点，可覆盖模板默认输入。其余端口必须列出 `roles`。允许的消费角色由工作流声明，当前编译流程为 `generate`、`evaluate`，修复流程为 `reproduce`、`diagnose`、`fix`、`verify`。额外输入绑定为 `task_名称`，在该步骤的 `task/名称` 下可读，评测器相对于 `build` 目录读取。业务字段只用于观察、分组和比较，不自动发给 Agent。
+- `text` 收字符串，`json` 收规范化 JSON。其他类型须在登记中给出所有者控制的 `root`。文件与目录分别用 `file`、`directory`，请求传 `{"path":"相对路径","sha256":"可选的小写摘要"}`。目录按相对路径和文件内容摘要组成清单，跳过空目录，拒绝符号链接、硬链接、特殊文件和路径越界。输入总量上限 64 MiB 和 4096 个文件，内联数据还受 RPC 帧限制，元数据上限 16 KiB。
+- 默认 `mode: snapshot`，内容进入运行 CAS。`git` 只接受登记的本地仓库与 `{"path":"src","commit":"完整提交号"}`，读取原始 Git 对象，拒绝分支、子模块和链接。文件和目录也可选择 `mode: reference`，清单只固定目录、相对路径和内容身份。每次使用时核对内容，在独立工作目录提供只读副本，原目录不交给进程。工作流自己产生的产物可能包含输入。未提供版本摘要的引用允许普通运行，`task.reproducible` 标为假，不能作为严格对照。指定版本仍须保持外部资源可用。
+- `budget.rounds` 是正整数，至多为模板的 `maxIterations`。请求绑定覆盖输入描述、元数据、预算、配置、策略、角色与程序身份。已完成请求重放不重新解析可变输入，同键异参冲突。任务清单摘要由本次运行回执核对，执行和恢复必须经原登记入口。
+- 任务的 `status.delivery` 区分运行中、已交付和失败，给出本次使用的轮数，交付时带产物摘要和可选指标。编译流程在预算结束后仍消费最佳合格候选；定义目标时单列 `targetMet`。全不合格以 `no_valid_candidate` 结束。修复流程仅在 `verified` 时交付。取消和人工中断可直接查看 `status` 与审批详情。
+
 ### 本机工作台
 
 已有 `serve-stdio` 工作区可以直接查看。单次运行目录用 `--policy`，工作区用 `--registry`，两者互斥。默认只读。授权启动任务后，工作台也可初始化全新的空工作区。
@@ -78,12 +123,16 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 ### Agent 授权与审批
 
 - 启动时传入 `--runner-executable codex=/absolute/path/to/codex`，使用真实文件的绝对路径。模板必须指定同一程序，宿主策略须按摘要授权所有步骤，并且只配置 Codex 的调试凭据。状态查询、审批和恢复都要传入同一参数。运行清单绑定策略和可执行文件内容，宿主必须具备真实 Agent 隔离能力。
-- 每次调用前暂停。用 `adf status` 查看步骤、模型、权限、提示词、输入端口及信封摘要，核对后使用 `adf decide`，选择 `approve` 或 `reject`。启动前重新编译并比对摘要。批准诊断不代表批准修复，拒绝后结束运行且不派发当前任务。
+- 默认每次调用前暂停。用 `adf status` 查看步骤、模型、权限、提示词、输入端口及信封摘要，核对后使用 `adf decide`，选择 `approve` 或 `reject`。启动前重新编译并比对摘要。批准诊断不代表批准修复，拒绝后结束运行且不派发当前任务。
 - 单次查看的 Inspector 也接受相同的程序参数。工作区与 stdio 由宿主在 profile 中设置 `"runners": {"codex": {"executable": "/absolute/path/to/codex"}}`，请求方无权指定。三个入口共用同一套审批记录和进程监管。评测只接受本次运行中已提交且来源匹配的生成结果。
 
 CLI 与 Inspector 共用 `--runner-executable ID=绝对路径`。每个 ID 只允许一次，宿主按准入表确定版本。策略文件中的 `debugCredentials` 按 ID 分组，例如 `{"codex":{"CODEX_HOME":"/private/owner/home"}}`。不要在模板或客户端请求中传入凭据。
 
 Agent 审批使用 `kind: "agent_execution"`，通过 `runner` 携带 `id` 和 `version`，Inspector 在 `review.agent.runner` 展示同一身份。运行清单固定每个 Runner 的版本、路径和文件摘要。
+
+登记项可以显式声明 `task.autonomous`，仅列出获准自动调用的 Agent 角色。例如编译流程可填 `["generate"]`。所有者先核对模板、脚本、工具、目录、角色、预算和隔离范围，运行 `adf describe` 查看固定节点摘要，按需补齐 `trustedExecution` 和评测许可。再次读取最终配置的 `revision`，将该摘要填入同一登记项的 `task.authorization`。此命令只描述配置，不写权限。自动范围内每次仍编译并绑定完整执行信封。变更脚本、程序、策略或端口使授权失效。删掉授权即可阻止后续派发。预授权不替代 Bug 诊断审核。
+
+所有者须把命令与所依赖的工具链置于受控环境。宿主核对配置的可执行文件、模板资产及参数，无法推断任意 Shell 命令间接访问的所有依赖。不要将可变数据作为解释器参数或受信脚本执行，也不要在可读目录或元数据里放置凭据。
 
 ### 修复验证的退出码
 

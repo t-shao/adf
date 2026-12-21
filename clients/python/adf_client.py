@@ -42,6 +42,47 @@ class Client:
 
     connect = open
 
+    @classmethod
+    def local(cls, *, workspace, registry=None, executable="adf", max_frame_bytes=DEFAULT_FRAME):
+        """Connect to an owner registry in a dedicated child process."""
+        command = list(executable) if isinstance(executable, (tuple, list)) else [executable]
+        registry = Path(registry) if registry is not None else Path(workspace).parent / "registry.json"
+        command.extend(["serve-stdio", "--registry", str(registry), "--data-dir", str(workspace)])
+        return cls.open(command, {"name": "adf-python", "version": "1", "language": "python"},
+                        max_frame_bytes)
+
+    def _require(self, feature, version):
+        if (self.initialized or {}).get("capabilities", {}).get(feature) != version:
+            raise ValueError(f"Driver does not support {version}")
+
+    def run(self, *, profile, idempotency_key, inputs=None, metadata=None, budget=None):
+        """Run one registered workflow until completion or a necessary intervention."""
+        request = {"profile": profile, "idempotencyKey": idempotency_key}
+        for key, value in (("inputs", inputs), ("metadata", metadata), ("budget", budget)):
+            if value is not None:
+                self._require("tasks", "adf.task/v1")
+                request[key] = value
+        return self.call("workflow.submit", request)
+
+    def locate(self, idempotency_key):
+        return self.call("workflow.locate", {"idempotencyKey": idempotency_key})
+
+    def status(self, run_id):
+        return self.call("workflow.status", {"runId": run_id})
+
+    def resume(self, run_id):
+        return self.call("workflow.resume", {"runId": run_id})
+
+    def decide(self, run_id, *, approval, outcome, idempotency_key):
+        return self.call("workflow.decide", {"runId": run_id, "approval": approval,
+                                            "outcome": outcome, "idempotencyKey": idempotency_key})
+
+    def artifact(self, run_id, digest):
+        result = self.call("workflow.artifact", {"runId": run_id, "digest": digest})
+        content = base64.b64decode(result["contentBase64"], validate=True)
+        verify_blob(content, digest, result["byteLength"])
+        return content
+
     def __init__(self, driver_command):
         self.process = subprocess.Popen(driver_command, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE)

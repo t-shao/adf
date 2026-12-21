@@ -50,6 +50,16 @@ export async function executeCli(args: readonly string[]): Promise<number> {
   process.env.LANGSMITH_TRACING = 'false';
   process.env.LANGCHAIN_TRACING_V2 = 'false';
   if (args[0] === 'run' && args[1] === 'ticket-import') return runTicketImport(args.slice(2));
+  if (
+    args[0] === 'submit' ||
+    args[0] === 'describe' ||
+    (args[0] &&
+      ['status', 'resume', 'cancel'].includes(args[0]) &&
+      args.some(arg => arg === '--registry' || arg.startsWith('--registry=')))
+  ) {
+    const { taskCli } = await import('./task-cli.js');
+    return taskCli(args[0], args.slice(1));
+  }
   if (args[0] === 'serve-stdio') {
     const { serveStdio } = await import('./stdio.js');
     return serveStdio(args.slice(1));

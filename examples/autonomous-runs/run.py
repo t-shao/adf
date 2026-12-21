@@ -1,0 +1,89 @@
+"""Run two independent ADF processes, with a shared owner registry and results directory."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO / "clients/python"))
+import adf_client as adf
+
+CLI = [shutil.which("node") or "node", str(REPO / "packages/cli/dist/bin.js")]
+TASKS = [
+    ("offset", "x 0 + 3 4 + + 1 *", 3),
+    ("scale", "x 1 * 2 4 * *", 2),
+]
+
+
+def write(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def configure(root):
+    """Only the owner constructs grants, from this fixed example and before any client starts."""
+    registry = root / "registry.json"
+    policy = root / "policy.json"
+    python = str(Path(sys.executable).resolve())
+    write(root / "opt.json", {
+        "template": "compiler-opt", "budget": {"maxIterations": 4},
+        "generator": {"runner": "shell-exec", "command": {
+            "executable": python, "args": ["-I", "-c", (HERE / "optimize.py").read_text()],
+        }},
+        "evalSpec": {
+            "metric": "instructions", "direction": "minimize", "aggregation": "exact",
+            "verifierExecutable": python, "toolchainVersion": "u8-stack/v1",
+            "compilerArgs": [], "verifier": {"text": (HERE / "verify.py").read_text()},
+            "testSet": {"text": "256"}, "referenceOutput": {"text": "task/source"},
+        },
+    })
+    write(registry, {"bytecode": {
+        "config": "opt.json", "policy": "policy.json", "title": "8 位指令优化",
+        "task": {"inputs": {"source": {"kind": "text", "entry": True, "roles": ["evaluate"]}}},
+    }})
+    write(policy, {"trustedExecution": []})
+    description = json.loads(subprocess.check_output(
+        CLI + ["describe", "--registry", str(registry), "--profile", "bytecode"]))
+    write(policy, {"trustedExecution": description["trustedExecution"]})
+    return registry
+
+
+def run(root, task):
+    name, source, rounds = task
+    workspace = root / "state"
+    with adf.Client.local(workspace=workspace, executable=CLI) as client:
+        result = client.run(profile="bytecode", inputs={"source": source},
+                            metadata={"suite": "u8", "wave": "v1", "case_id": name},
+                            budget={"rounds": rounds}, idempotency_key=f"u8.v1.{name}")
+        status = result["status"]
+        if "consumed" not in status:
+            raise RuntimeError(f"{name} did not deliver a verified artifact: {status['status']}")
+        output = client.artifact(result["runId"], status["consumed"]["digest"]).decode().strip()
+        return {"case": name, "runId": result["runId"], "result": output,
+                "metrics": status["winner"]["evaluation"]["metrics"], "status": status["status"]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--directory", type=Path, help="a new directory for the complete demo")
+    args = parser.parse_args()
+    if args.directory:
+        root = args.directory.resolve()
+        root.mkdir(mode=0o700)
+    else:
+        root = Path(tempfile.mkdtemp(prefix="adf-example-")).resolve()
+    registry = configure(root)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda task: run(root, task), TASKS))
+    web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state")]
+    print(json.dumps({"directory": str(root), "results": results,
+                      "web": shlex.join(web)}, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

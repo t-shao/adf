@@ -1,0 +1,238 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hostPython } from '@adf/runtime';
+import { expect, it, onTestFinished } from 'vitest';
+import { ownerTask, submission } from '../src/task-request.js';
+import { taskDefinition } from '../src/workflow-definition.js';
+import { executeWorkflowHost } from '../src/workflow-host.js';
+import { ownerProfiles, Workspace } from '../src/workspace.js';
+
+const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+const demo = fileURLToPath(new URL('../../../examples/autonomous-runs/run.py', import.meta.url));
+
+function directory() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'adf-submission-')));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function repairProfile(automatic = true) {
+  const root = directory();
+  const registry = join(root, 'registry.json');
+  const policy = join(root, 'policy.json');
+  const config = join(root, 'repair.json');
+  const executable = join(root, 'codex');
+  const dataDir = join(root, 'state');
+  const resource = join(root, 'inputs');
+  mkdirSync(resource);
+  writeFileSync(join(resource, 'spec'), 'case-1');
+  const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.174.0"; exit 0; fi
+if test -f diagnosis; then
+  test ! -e task/spec || exit 22
+  cat reproduction > candidate
+else
+  test "$(cat task/spec)" = case-1 || exit 21
+  cat reproduction > diagnosis
+fi
+`;
+  writeFileSync(executable, script, { mode: 0o700 });
+  const agent = { runner: 'codex', executable, prompt: 'Use the supplied files.' };
+  writeFileSync(
+    config,
+    JSON.stringify({
+      template: 'bug-triage',
+      budget: { maxIterations: 3 },
+      reproduce: { executable: '/bin/cp', args: ['{{input.source}}', '{{output.reproduction}}'] },
+      diagnose: agent,
+      fix: agent,
+      verify: { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
+    }),
+  );
+  const profile = {
+    config,
+    policy,
+    runners: { codex: { executable } },
+    task: {
+      inputs: {
+        source: { kind: 'text', entry: true },
+        spec: { kind: 'file', mode: 'reference', root: 'inputs', roles: ['diagnose'] },
+        options: { kind: 'json', roles: ['fix'] },
+      },
+      autonomous: automatic ? ['diagnose', 'fix'] : [],
+    },
+  };
+  const register = (authorization?: string) =>
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        repair: { ...profile, task: { ...profile.task, authorization } },
+      }),
+    );
+  register();
+  writeFileSync(policy, JSON.stringify({ trustedExecution: [] }));
+  function describe() {
+    const owner = ownerProfiles(registry).get('repair')!;
+    return taskDefinition({ ...owner, task: owner.task! }).description;
+  }
+  writeFileSync(
+    policy,
+    JSON.stringify({
+      trustedExecution: describe().trustedExecution,
+      debugCredentials: { codex: { OPENAI_API_KEY: 'synthetic-noncredential' } },
+    }),
+  );
+  const { revision } = describe();
+  if (automatic) register(revision);
+  const state = new Workspace(dataDir, registry, true);
+  const task = {
+    inputs: { source: 'fixed', spec: { path: 'spec' }, options: { retry: true } },
+    budget: { rounds: 1 },
+    metadata: { team: 'language', area: { library: 'parse' } },
+  };
+  const submit = (key: string, request = task) =>
+    state.write(writer => writer.submit('repair', key, { task: request }));
+  return {
+    state,
+    register,
+    revision,
+    task,
+    submit,
+    registry,
+    dataDir,
+    executable,
+    config,
+    resource,
+    script,
+  };
+}
+
+it('rejects unknown inputs, raw executable fields, excess budget and changed code before creating an observable run', async () => {
+  const { state, submit, task, register, executable, script, config } = repairProfile();
+  expect(() =>
+    submission({ profile: 'repair', idempotencyKey: 'same', autonomous: ['fix'] }),
+  ).toThrow();
+  expect(() => submission({ profile: 'repair', idempotencyKey: 'same', metadata: null })).toThrow();
+  expect(() =>
+    ownerTask('repair', '/', {
+      inputs: { source: { kind: 'file', mode: 'reference', entry: true } },
+    }),
+  ).toThrow();
+  await expect(submit('same', { ...task, budget: { rounds: 4 } })).rejects.toThrow(/budget/);
+  const tampered = { ...task.inputs, executable };
+  await expect(submit('same', { ...task, inputs: tampered })).rejects.toThrow(/input/);
+  writeFileSync(executable, `${script}\n`);
+  await expect(submit('same')).rejects.toThrow(/exact owner grant/);
+  writeFileSync(executable, script);
+  writeFileSync(
+    config,
+    readFileSync(config, 'utf8').replace('Use the supplied files.', 'Modified prompt'),
+  );
+  await expect(submit('same')).rejects.toThrow(/exact owner grant/);
+  register('a'.repeat(64));
+  expect(state.runs()).toEqual([]);
+});
+
+it('[os-agent] preauthorizes only the declared roles, preserves diagnosis review and stops on revocation', async () => {
+  const { state, submit, task, register, revision, resource } = repairProfile();
+  const first = await submit('case-1');
+  const { status, runId } = first;
+  expect(status).toMatchObject({
+    status: 'waiting_approval',
+    approval: { diagnosis: { kind: 'file' } },
+    task: { metadata: task.metadata, reproducible: false, autonomous: ['diagnose', 'fix'] },
+    delivery: { state: 'running' },
+  });
+  expect(JSON.stringify(status)).not.toContain(resource);
+  const approval = status.approval?.id;
+  if (!approval) throw new Error('Missing diagnosis review');
+  rmSync(resource, { recursive: true });
+  expect(await submit('case-1')).toEqual(first);
+  await expect(submit('case-1', { ...task, budget: { rounds: 2 } })).rejects.toThrow(
+    /idempotency_conflict/,
+  );
+  register();
+  const decide = () => state.write(writer => writer.decide(runId, approval, 'approve', 'sign-off'));
+  await expect(decide()).rejects.toThrow(/exact owner grant/);
+  register(revision);
+  expect(await decide()).toMatchObject({
+    status: 'verified',
+    delivery: { state: 'delivered', usage: { rounds: 1 } },
+  });
+  const { owner } = state.binding(runId);
+  const marker = join(owner.dataDir, 'workflow-manifest.json');
+  const altered = JSON.parse(readFileSync(marker, 'utf8'));
+  delete altered.task;
+  writeFileSync(marker, JSON.stringify(altered));
+  await expect(executeWorkflowHost({ ...owner, action: 'resume' })).rejects.toThrow(/manifest/);
+}, 30000);
+
+it('[os-agent] does not upgrade an ordinary approval profile, and changed inputs cannot enter the approved envelope', async () => {
+  const { submit, state, resource } = repairProfile(false);
+  const { runId, status } = await submit('case-2');
+  expect(status.approval?.value).toMatchObject({ kind: 'agent_execution', step: 'diagnose' });
+  const approval = status.approval!.id!;
+  writeFileSync(join(resource, 'spec'), 'changed');
+  await expect(
+    state.write(writer => writer.decide(runId, approval, 'approve', 'decision')),
+  ).rejects.toThrow();
+  const current = await executeWorkflowHost({ ...state.binding(runId).owner, action: 'status' });
+  expect(current.status).not.toBe('verified');
+}, 30000);
+
+it('[os-candidate] runs two inputs through the Python client and uses the CLI to replay or reject an invalid candidate', () => {
+  const root = directory();
+  const dir = join(root, 'demo');
+  const results = JSON.parse(
+    execFileSync(hostPython(), [demo, '--directory', dir], { encoding: 'utf8', timeout: 45000 }),
+  ).results;
+  expect(results).toMatchObject([
+    { case: 'offset', result: 'x 7 +', metrics: { instructions: 3, reduction: 66.67 } },
+    { case: 'scale', result: 'x 8 *', metrics: { instructions: 3, reduction: 57.14 } },
+  ]);
+  const request = join(dir, 'request.json');
+  const submit = (source: string, key: string) => {
+    writeFileSync(
+      request,
+      JSON.stringify({
+        profile: 'bytecode',
+        idempotencyKey: key,
+        inputs: { source },
+        metadata: { suite: 'u8', wave: 'v1', case_id: 'scale' },
+        budget: { rounds: 2 },
+      }),
+    );
+    return JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          cli,
+          'submit',
+          '--data-dir',
+          join(dir, 'state'),
+          '--registry',
+          join(dir, 'registry.json'),
+          '--request',
+          request,
+        ],
+        { encoding: 'utf8' },
+      ),
+    );
+  };
+  expect(submit('x 1 * 2 4 * *', 'u8.v1.scale')).toMatchObject({
+    runId: results[1].runId,
+    status: {
+      status: 'budget_exhausted',
+      delivery: { state: 'delivered', usage: { rounds: 2 }, metrics: { instructions: 3 } },
+    },
+  });
+  const rejected = submit('bad', 'invalid-example');
+  expect(rejected.status).toMatchObject({
+    status: 'no_valid_candidate',
+    delivery: { state: 'failed', usage: { rounds: 2 } },
+  });
+  expect(rejected.status).not.toHaveProperty('winner');
+}, 60000);

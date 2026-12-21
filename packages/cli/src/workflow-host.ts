@@ -1,28 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
-  closeSync,
-  constants,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import {
-  type ArtifactPointer,
-  type ArtifactRef,
-  canonicalJson,
-  computeCanonicalDigest as digest,
-} from '@adf/kernel';
+import { type ArtifactPointer, canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import {
-  admittedAgent,
   admittedRunner,
   BlobStore,
   bugTriageWorkerOperations,
@@ -32,7 +21,6 @@ import {
   createHostCompiler,
   createLocalWorker,
   deploymentOf,
-  ExecutionDeclined,
   FileLock,
   linkWorkflowRun,
   loadHostPolicy,
@@ -45,19 +33,28 @@ import {
   type RunnerGrants,
   readMemoryActivity,
   recordMemoryActivity,
-  resolveRunnerRole,
   reviewAgent,
   validateRunnerCredentials,
-  type WorkerPort,
   type WorkflowWorker,
+  workflowWorker,
 } from '@adf/runtime/host';
-import { Command, interrupt, type StateSnapshot } from '@langchain/langgraph';
+import { Command, type StateSnapshot } from '@langchain/langgraph';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
-import { TemplateAssets } from './templates/assets.js';
-import { bugTriageExecutionNodes } from './templates/bug-triage.js';
-import { compilerOptExecution } from './templates/compiler-opt.js';
+import {
+  bindRunners,
+  type Descriptor,
+  type Fingerprints,
+  type prepareTask,
+  readWorkflow,
+  type Steps,
+  workerNodes,
+} from './workflow-definition.js';
+
+export type { Descriptor } from './workflow-definition.js';
+export { runnerBindings } from './workflow-definition.js';
+
+import { type TaskManifest, taskSummary } from './task-request.js';
 import { choice } from './templates/validation.js';
-import { parseWorkflowTemplate } from './templates/workflow.js';
 import { inspectGraph } from './workflow-inspection.js';
 
 const version = 'adf.workflow-manifest/v1';
@@ -84,88 +81,27 @@ export function parseRunnerFlags(flags: readonly string[] = []): RunnerGrants {
   return Object.fromEntries(runners);
 }
 
-type Fingerprints = Map<string, { version: string; digest: string }>;
-
-export function runnerBindings(runners: RunnerGrants) {
-  return bindRunners(runners);
-}
-
-function bindRunners(runners: RunnerGrants, cache?: Fingerprints) {
-  return Object.fromEntries(
-    Object.entries(runners).map(([id, { executable }]) => {
-      const { version } = admittedRunner(id);
-      if (!executable || resolve(executable) !== executable)
-        throw new Error('Agent requires an absolute path to a regular executable');
-      return [id, { version, executable, digest: executableFingerprint(executable, cache) }];
-    }),
-  );
-}
-
-function readWorkflow(
-  file: string,
-  sourceText: string,
-  runners: RunnerGrants,
-  owner?: MemoryPolicy,
-) {
-  const { raw, kind, maxIterations } = parseWorkflowTemplate(sourceText);
-  const assets = new TemplateAssets({
-    resolveRelease(role, node, id) {
-      if (!owner) throw new Error('RSI release requires an owner project');
-      const project = MemoryHost.open(owner);
-      try {
-        return project.rsi.resolve({ workflow: kind, role, node }, id);
-      } finally {
-        project.close();
-      }
-    },
-    readFile: input => {
-      const resolved = resolve(dirname(file), input);
-      if (!lstatSync(resolved).isFile()) throw new Error('Template asset must be a regular file');
-      return readFileSync(resolved);
-    },
-  });
-  const source = assets.entry(raw.input);
-  const steps =
-    kind === 'bug-triage'
-      ? ({ kind, nodes: bugTriageExecutionNodes(raw, assets) } as const)
-      : ({ kind, ...compilerOptExecution(raw, assets) } as const);
-  for (const node of workerNodes(steps)) {
-    const role = resolveRunnerRole(node.runner, runners);
-    if (
-      !role ||
-      (role === 'agent' &&
-        (!('executable' in node.config) ||
-          node.config.executable !== runners[node.runner.id]?.executable))
-    )
-      throw new Error('Unsupported runner or executable missing from the workflow host grant');
-  }
-  const pins = Object.keys(assets.releases).length ? { releases: assets.releases } : {};
-  return { descriptor: { source, maxIterations, steps, ...pins }, assets };
-}
-export type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
-type Steps = Descriptor['steps'];
-function workerNodes(steps: Steps) {
-  return steps.kind === 'bug-triage'
-    ? Object.values(steps.nodes)
-    : [steps.prepareBaseline, steps.generate, steps.evaluate, steps.consumeWinner];
-}
-
-function memoryRequest(descriptor: Descriptor, runId: string): MemoryRunRequest | undefined {
+function memoryRequest(
+  descriptor: Descriptor,
+  runId: string,
+  task?: TaskManifest,
+): MemoryRunRequest | undefined {
   const { steps, source } = descriptor;
   const roles =
     steps.kind === 'compiler-opt'
       ? { generate: steps.generate }
       : { diagnose: steps.nodes.diagnose, fix: steps.nodes.fix };
   if (!Object.values(roles).some(node => node.config.memory !== undefined)) return;
-  return { runId, workflow: steps.kind, roles, taskDigest: source.digest };
+  return { runId, workflow: steps.kind, roles, taskDigest: task?.inputDigest ?? source.digest };
 }
 
 async function freezeMemory(
   descriptor: Descriptor,
   owner: MemoryPolicy | undefined,
   blobs: BlobStore,
+  task?: TaskManifest,
 ) {
-  const request = memoryRequest(descriptor, randomUUID());
+  const request = memoryRequest(descriptor, randomUUID(), task);
   if (!request) return;
   if (!owner) throw new Error('Memory requires an owner policy');
   const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
@@ -182,8 +118,9 @@ function restoreMemory(
   pinned: MemoryManifest | undefined,
   blobs: BlobStore,
   readOnly: boolean,
+  task?: TaskManifest,
 ) {
-  const request = memoryRequest(descriptor, pinned?.runId ?? '');
+  const request = memoryRequest(descriptor, pinned?.runId ?? '', task);
   if (!request && !pinned) return;
   if (!request || !pinned || !owner) throw new Error('Missing or unexpected memory manifest');
   // Approvals, status and retries only consult the immutable run. Open the project on feedback.
@@ -204,96 +141,6 @@ function restoreMemory(
           }
         },
   );
-}
-
-function pointerKey(ref: ArtifactPointer): string {
-  return digest([ref.id, ref.version, ref.digest]);
-}
-
-function workflowWorker(
-  runner: WorkerPort | undefined,
-  receipts: ReceiptStore,
-  blobs: BlobStore,
-  runId: string,
-  manifestDigest: string,
-  memory?: MemoryRun,
-): WorkflowWorker {
-  const record = async (artifact: ArtifactRef) => {
-    const { digest: descriptor } = await blobs.putBytes(Buffer.from(canonicalJson(artifact)));
-    receipts.recordArtifact(pointerKey(artifact), descriptor);
-    return descriptor;
-  };
-  const load = (identity: string): ArtifactRef => {
-    const artifact = JSON.parse(blobs.read(identity, 64 * 1024).toString()) as ArtifactRef;
-    if (receipts.artifactDescriptor(pointerKey(artifact)) !== identity)
-      throw new Error('Unknown artifact descriptor');
-    return artifact;
-  };
-  return {
-    async executeStep(request) {
-      if (!runner) throw new Error('Status cannot execute steps');
-      let expectedEnvelopeDigest: string | undefined;
-      const agent = admittedAgent(request.node.runner);
-      if (agent) {
-        const { promptRef, skills, memories, executable, model, sandbox } = request.node.config;
-        const asset = (ref: unknown) => {
-          if (
-            !ref ||
-            typeof ref !== 'object' ||
-            !('digest' in ref) ||
-            typeof ref.digest !== 'string'
-          )
-            throw new Error('Missing agent approval asset');
-          return blobs.read(ref.digest, 64 * 1024).toString('utf8');
-        };
-        expectedEnvelopeDigest = runner.previewEnvelopeDigest({
-          ...request,
-          runId,
-          manifestDigest,
-        });
-        const requestReview = {
-          kind: 'agent_execution',
-          runner: agent,
-          step: request.role,
-          executable,
-          model: model ?? `${agent.id} default`,
-          permissions: sandbox,
-          inputs: Object.keys(request.inputs),
-          prompt: asset(promptRef),
-          ...(Array.isArray(skills) && skills.length ? { skills: skills.map(asset) } : {}),
-          memories: [
-            ...(Array.isArray(memories) ? memories.map(asset) : []),
-            ...(memory && request.node.config.memory ? [memory.preview(request.role)] : []),
-          ],
-          envelopeDigest: expectedEnvelopeDigest,
-          binding: digest([manifestDigest, request, expectedEnvelopeDigest]),
-        };
-        const response: unknown = interrupt(requestReview);
-        if (!response || typeof response !== 'object' || !('decision' in response))
-          throw new Error('Invalid agent execution approval');
-        const { decision, ...choice } = response;
-        if (canonicalJson(choice) !== canonicalJson(requestReview))
-          throw new Error('Agent approval does not match the exact execution');
-        if (decision === 'reject') throw new ExecutionDeclined();
-        if (decision !== 'approve') throw new Error('Invalid agent execution approval');
-      }
-      const result = await runner.executeStep({
-        ...request,
-        runId,
-        manifestDigest,
-        ...(expectedEnvelopeDigest === undefined ? {} : { expectedEnvelopeDigest }),
-      });
-      for (const artifact of Object.values(result.outputs)) await record(artifact);
-      return result;
-    },
-    resolveArtifact: async pointer => {
-      const identity = receipts.artifactDescriptor(pointerKey(pointer));
-      if (!identity) throw new Error('Unknown artifact');
-      return load(identity);
-    },
-    resolveIdentity: async identity => load(identity),
-    recordIdentity: record,
-  };
 }
 
 type Action = 'run' | 'status' | 'resume' | 'decide' | 'cancel';
@@ -477,6 +324,40 @@ async function optimize(
   };
 }
 
+function delivery(
+  workflow: Descriptor,
+  result: Awaited<ReturnType<typeof optimize> | ReturnType<typeof triage>>['result'],
+  snapshot: StateSnapshot,
+) {
+  const end = snapshot.next.length === 0 && Boolean(snapshot.config.configurable?.checkpoint_id);
+  const rounds = typeof snapshot.values.iteration === 'number' ? snapshot.values.iteration : 0;
+  const usage = { rounds };
+  const finish = (
+    output?: { digest: string },
+    metrics?: Readonly<Record<string, number>>,
+    targetMet?: boolean,
+  ) => ({
+    usage,
+    state: !end ? ('running' as const) : output ? ('delivered' as const) : ('failed' as const),
+    ...(output && end ? { artifact: output.digest } : {}),
+    ...(metrics && end ? { metrics } : {}),
+    ...(targetMet === undefined || !end ? {} : { targetMet }),
+  });
+  if (result.workflow === 'bug-triage')
+    return finish(result.status === 'verified' ? result.candidate : undefined);
+  if (!result.consumed || !result.winner) return finish();
+  if (
+    result.consumed.digest !== result.winner.candidate.ref.digest ||
+    !result.winner.evaluation.hardPassed
+  )
+    throw new Error('Invalid delivered evaluation');
+  const target =
+    workflow.steps.kind === 'compiler-opt' && workflow.steps.threshold !== undefined
+      ? result.status === 'target_met'
+      : undefined;
+  return finish(result.consumed, result.winner.evaluation.metrics, target);
+}
+
 export async function executeWorkflowCli(args: readonly string[]): Promise<number> {
   const parsed = parseArgs({
     args: [...args],
@@ -493,7 +374,8 @@ export async function executeWorkflowCli(args: readonly string[]): Promise<numbe
     },
   });
   if (parsed.values.help || parsed.positionals.length === 0) {
-    process.stdout.write(usage);
+    const { taskUsage } = await import('./task-cli.js');
+    process.stdout.write(usage + taskUsage);
     return 0;
   }
   if (parsed.positionals.length !== 1) throw new Error('Expected one workflow host operation');
@@ -533,6 +415,8 @@ export interface WorkflowHostRequest extends ReviewArgs {
   readonly config?: string;
   /** Checked against the files actually parsed and executable bindings used for this run. */
   readonly expectedProfile?: string;
+  readonly prepared?: ReturnType<typeof prepareTask>;
+  readonly checkTask?: (task: TaskManifest) => void;
   readonly runId?: string;
   readonly runners?: RunnerGrants;
 }
@@ -544,7 +428,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
 
 export type WorkflowOwner = Pick<
   WorkflowHostRequest,
-  'dataDir' | 'policyPath' | 'runners' | 'runId'
+  'dataDir' | 'policyPath' | 'runners' | 'runId' | 'checkTask'
 >;
 
 /** Reuse executable digests only while inspecting one local workspace. Writes always hash afresh. */
@@ -584,6 +468,12 @@ async function performWorkflow(
       digest([source, policyDigest, bindings]) !== request.expectedProfile
     )
       throw new RpcFault('stale_conflict', 'Profile changed before dispatch');
+    if (request.prepared) {
+      if (!request.checkTask || !request.expectedProfile)
+        throw new Error('Task requires an owner registration');
+      request.checkTask(request.prepared.task);
+      return request.prepared;
+    }
     return readWorkflow(file, source, runners, policy.memory);
   }
   if (initial && !policy.memory && memoryRequest(initial.descriptor, requestedId)) {
@@ -623,7 +513,12 @@ async function performWorkflow(
       ) {
         throw new Error('Workflow contains a node absent from the host policy');
       }
-      const memory = await freezeMemory(initial.descriptor, policy.memory, blobs);
+      const memory = await freezeMemory(
+        initial.descriptor,
+        policy.memory,
+        blobs,
+        request.prepared?.task,
+      );
       const manifest = {
         version,
         workflow: initial.descriptor,
@@ -631,6 +526,7 @@ async function performWorkflow(
         runId: requestedId,
         runners: bindings,
         ...(memory ? { memory } : {}),
+        ...(request.prepared ? { task: request.prepared.task } : {}),
       };
       writeFileSync(marker, canonicalJson(manifest), { flag: 'wx', mode: 0o600, flush: true });
     }
@@ -641,6 +537,7 @@ async function performWorkflow(
       runId: string;
       runners: typeof bindings;
       memory?: MemoryManifest;
+      task?: TaskManifest;
     };
     if (
       manifest.version !== version ||
@@ -657,12 +554,23 @@ async function performWorkflow(
     const receipts = new ReceiptStore(receiptPath, action === 'status');
     try {
       const memoryKey = digest(['adf.memory-run/v1', runId]);
-      const pinned = manifest.memory || workflow.releases;
+      const { task } = manifest;
+      const pinned = manifest.memory || workflow.releases || task;
       if (initial && pinned) receipts.recordArtifact(memoryKey, manifestDigest);
       if (receipts.artifactDescriptor(memoryKey) !== (pinned ? manifestDigest : undefined))
         throw new Error('Workflow memory manifest changed or release pin invalid');
-      const memory = restoreMemory(workflow, policy.memory, manifest.memory, blobs, readOnly);
+      if (task && (task.version !== 'adf.task/v1' || task.budget.rounds !== workflow.maxIterations))
+        throw new Error('Invalid task manifest');
+      const checkTask = () => {
+        if (!task) return;
+        if (!request.checkTask)
+          throw new Error('Task execution requires the original owner registry');
+        request.checkTask(task);
+      };
+      if (!readOnly) checkTask();
+      const memory = restoreMemory(workflow, policy.memory, manifest.memory, blobs, readOnly, task);
       const memoryStatus = () => ({
+        ...(task ? { task: taskSummary(task) } : {}),
         ...(workflow.releases ? { releases: workflow.releases } : {}),
         ...(memory
           ? {
@@ -677,6 +585,7 @@ async function performWorkflow(
         blobs,
         receipts,
         runners,
+        task?.inputs,
       );
       let evidence = await worker.queryRun(runId);
       if (action === 'cancel') {
@@ -721,6 +630,7 @@ async function performWorkflow(
           runId,
           manifestDigest,
           memory,
+          task ? { inputs: task.inputs, autonomous: task.autonomous, check: checkTask } : undefined,
         );
         const { result, snapshot, history } =
           workflow.steps.kind === 'bug-triage'
@@ -754,6 +664,7 @@ async function performWorkflow(
           status: {
             ...(cancellation ?? result),
             ...memoryStatus(),
+            ...(task && !cancellation ? { delivery: delivery(workflow, result, snapshot) } : {}),
             executions: (await worker.queryRun(runId)).executions,
           },
           inspection: inspect
@@ -763,6 +674,7 @@ async function performWorkflow(
                   snapshot,
                   inspect.history ? history() : undefined,
                 )),
+                ...(task ? { source: task.inputDigest, definition: task.revision } : {}),
                 ...(decided ? { decisionRecorded: true } : {}),
               }
             : undefined,
@@ -778,39 +690,12 @@ async function performWorkflow(
   }
 }
 
-function executableFingerprint(path: string, cache?: Fingerprints) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const revision = () => {
-      const file = fstatSync(fd, { bigint: true });
-      if (!file.isFile())
-        throw new Error('Agent requires an absolute path to a regular executable');
-      return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('.');
-    };
-    const version = revision();
-    const saved = cache?.get(path);
-    if (saved?.version === version) return saved.digest;
-    const hash = createHash('sha256');
-    const chunk = Buffer.allocUnsafe(1024 * 1024);
-    for (;;) {
-      const bytes = readSync(fd, chunk);
-      if (!bytes) break;
-      hash.update(chunk.subarray(0, bytes));
-    }
-    if (revision() !== version) throw new Error('Agent executable changed during inspection');
-    const digest = hash.digest('hex');
-    cache?.set(path, { version, digest });
-    return digest;
-  } finally {
-    closeSync(fd);
-  }
-}
-
 export type WorkflowHostStatus = Awaited<ReturnType<typeof executeWorkflowHost>>;
 
 /** Export only artifacts published by the status result, not arbitrary CAS objects. */
 type PublishedOutput = { kind: 'candidate' | 'report' | 'result'; ref: ArtifactPointer };
 export function workflowOutputs(status: WorkflowHostStatus): PublishedOutput[] {
+  if (status.task && (!('delivery' in status) || status.delivery?.state !== 'delivered')) return [];
   if ('candidate' in status && status.candidate)
     return [{ kind: 'candidate', ref: status.candidate }];
   if (!('winner' in status) || !status.winner) return [];

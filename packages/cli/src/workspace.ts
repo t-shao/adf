@@ -20,8 +20,21 @@ import {
   type RunnerGrants,
   TaskBindingConflict,
 } from '@adf/runtime/host';
+import {
+  ownerTask,
+  type TaskManifest,
+  type TaskProfile,
+  type TaskRequest,
+} from './task-request.js';
 import { object, string } from './templates/validation.js';
-import { executeWorkflowHost, runnerBindings } from './workflow-host.js';
+import {
+  assertAuthority,
+  type Fingerprints,
+  prepareTask,
+  runnerBindings,
+  taskDefinition,
+} from './workflow-definition.js';
+import { executeWorkflowHost } from './workflow-host.js';
 
 export interface Profile {
   config: string;
@@ -29,6 +42,7 @@ export interface Profile {
   runners: RunnerGrants;
   title: string;
   description: string;
+  task?: TaskProfile;
 }
 
 /** Read the same template and policy at preview and submission. Never resolve inputs on a listing. */
@@ -39,16 +53,27 @@ export function profileFiles(profile: Profile) {
   }
   const source = read(profile.config);
   const policy = read(profile.policyPath);
-  return { source, policy, revision: digest([source, policy]) };
+  return {
+    source,
+    policy,
+    revision: profile.task ? digest([source, policy, profile.task]) : digest([source, policy]),
+  };
 }
 
-function ownerProfiles(file: string) {
-  const root = dirname(resolve(file));
+export function ownerProfiles(file: string) {
+  const root = realpathSync(dirname(resolve(file)));
   const body = object(JSON.parse(readFileSync(file, 'utf8')), 'registry');
   const profiles = new Map<string, Profile>();
   for (const [name, value] of Object.entries(body)) {
     if (!/^[a-zA-Z0-9_-]{1,60}$/.test(name)) throw new Error('Invalid owner profile name');
-    const profile = object(value, name, ['config', 'policy', 'runners', 'title', 'description']);
+    const profile = object(value, name, [
+      'config',
+      'policy',
+      'runners',
+      'title',
+      'description',
+      'task',
+    ]);
     const path = (value: unknown) => resolve(root, string(value, 'path'));
     const runners = Object.fromEntries(
       Object.entries(object(profile.runners === undefined ? {} : profile.runners, 'runners')).map(
@@ -69,6 +94,7 @@ function ownerProfiles(file: string) {
       runners,
       title,
       description,
+      ...(profile.task === undefined ? {} : { task: ownerTask(name, root, profile.task) }),
     });
   }
   return profiles;
@@ -110,7 +136,11 @@ export class Workspace {
     }
   }
 
-  constructor(directory: string, registry: string, initialize: boolean) {
+  constructor(
+    directory: string,
+    private readonly registry: string,
+    initialize: boolean,
+  ) {
     this.profiles = ownerProfiles(registry);
     const requested = resolve(directory);
     if (initialize) mkdirSync(requested, { recursive: true, mode: 0o700 });
@@ -154,6 +184,20 @@ export class Workspace {
     return profile;
   }
 
+  /** Check current owner grants at every dispatch. A pending approval cannot outlive a revocation. */
+  authority(name: string) {
+    const cache: Fingerprints = new Map();
+    return (manifest: TaskManifest) => {
+      const current = ownerProfiles(this.registry).get(name);
+      if (!current?.task || name !== manifest.profile)
+        throw new RpcFault('stale_conflict', 'Workflow registration was withdrawn');
+      const { description } = taskDefinition({ ...current, task: current.task }, cache);
+      if (description.revision !== manifest.revision)
+        throw new RpcFault('stale_conflict', 'Workflow authority changed');
+      assertAuthority(current.task, description.revision);
+    };
+  }
+
   runs() {
     return readdirSync(join(this.root, 'bindings')).filter(id => runName.test(id));
   }
@@ -178,7 +222,7 @@ export class Workspace {
     return {
       name,
       registeredAt: stat.mtime.toISOString(),
-      owner: { dataDir, policyPath, runners, runId },
+      owner: { dataDir, policyPath, runners, runId, checkTask: this.authority(name) },
     };
   }
 
@@ -191,7 +235,11 @@ export class Workspace {
   }
 
   async write<T>(work: (writer: WorkspaceWriter) => Promise<T>): Promise<T> {
-    if (this.busy()) throw new RpcFault('driver_busy');
+    // A simultaneous probe can briefly hold the legacy lock.
+    for (let retry = 0; this.busy(); retry++) {
+      if (retry >= 3) throw new RpcFault('driver_busy');
+      await delay(5);
+    }
     // ReceiptStore serializes just the claim and finish transactions. No transaction
     // spans a model call. The per-run host.lock guards graph mutations.
     const receipts = new ReceiptStore(this.database);
@@ -229,22 +277,46 @@ export class WorkspaceWriter {
     name: string,
     key: string,
     options?: {
-      revision: string;
-      accepted(runId: string): void;
+      revision?: string;
+      accepted?(runId: string): void;
+      task?: TaskRequest;
     },
   ): Promise<Submission> {
     const profile = this.workspace.profile(name);
     const { config, policyPath, runners } = profile;
     const { source, policy, revision } = profileFiles(profile);
-    if (options && options.revision !== revision) throw new RpcFault('stale_conflict');
+    if (options?.revision !== undefined && options.revision !== revision)
+      throw new RpcFault('stale_conflict');
     const runId = submissionId(key);
     const bindings = runnerBindings(runners);
+    const task = options?.task;
+    if (task && !profile.task)
+      throw new RpcFault('invalid_params', 'Profile has no task input contract');
+    const expectedProfile = digest([source, digest(policy), bindings]);
     const binding = {
       key: runId,
-      inputDigest: digest(name),
+      inputDigest: profile.task
+        ? digest(['stdio/task/v1', name, task ?? null, profile.task])
+        : digest(name),
       // The existing stdio ledger binds the original policy text.
       manifestDigest: digest([source, policy, bindings]),
     };
+    const previous = this.claim(binding, false);
+    if (previous?.state === 'completed') return previous.result as Submission;
+    if (previous)
+      throw new RpcFault(
+        'driver_busy',
+        'Submission needs explicit reconciliation; not resubmitted',
+      );
+    const prepared = profile.task
+      ? prepareTask(
+          { ...profile, task: profile.task },
+          task ?? { inputs: {}, metadata: {} },
+          expectedProfile,
+        )
+      : undefined;
+    const checkTask = this.workspace.authority(name);
+    if (prepared) checkTask(prepared.task);
     const claim = this.claim(binding);
     if (claim?.state === 'completed') return claim.result as Submission;
     if (claim?.state !== 'new')
@@ -258,10 +330,11 @@ export class WorkspaceWriter {
       mode: 0o600,
       flush: true,
     });
-    options?.accepted(runId);
+    options?.accepted?.(runId);
     const status = await executeWorkflowHost({
       action: 'run',
-      expectedProfile: digest([source, digest(policy), bindings]),
+      expectedProfile,
+      ...(prepared ? { prepared, checkTask } : {}),
       runId,
       dataDir,
       config,

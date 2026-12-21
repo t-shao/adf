@@ -12,10 +12,31 @@ paths, shell commands, uploaded graph modules or policy. The handshake uses `adf
 frame limit. It does not negotiate an IR version. The Python client checks
 `initialize.capabilities.workflow == "adf.workflow/v1"` before calling these methods:
 
-- `workflow.submit`: `profile`, `idempotencyKey`.
+- `workflow.submit` takes `profile` and `idempotencyKey`. Profiles with a [task contract](../docs/design/workflow-host.md#按任务绑定输入) also accept `inputs`, `metadata` and `budget` when `capabilities.tasks == "adf.task/v1"`.
 - `workflow.status` / `workflow.resume`: `runId`.
 - `workflow.decide`: `runId`, `approval`, `outcome`, `idempotencyKey`.
 - `workflow.artifact`: `runId`, `digest`; bounded inline data for a published output.
+
+The [two-process example](../examples/autonomous-runs/run.py) creates an isolated local workspace.
+Use one client per concurrent call. With no explicit registry, the client reads
+`registry.json` next to the workspace directory. `executable` accepts a command name or a list
+such as `["node", "packages/cli/dist/bin.js"]`.
+
+```python
+import adf_client as adf
+
+with adf.Client.local(workspace="demo/state", executable="adf") as client:
+    run = client.run(profile="bytecode", inputs={"source": "x 0 + 2 4 * *"},
+                     metadata={"suite": "u8", "case_id": "power", "wave": "v2"},
+                     budget={"rounds": 2}, idempotency_key="u8.v2.power")
+    status = run["status"]
+    if status["delivery"]["state"] == "delivered":
+        print(client.artifact(run["runId"], status["delivery"]["artifact"]))
+```
+
+The call returns the initial completion or interruption. Use `client.locate(key)`,
+`client.status(run_id)`, `client.decide(...)` or `client.resume(run_id)` for later changes.
+Replaying the initial submission returns the original response.
 
 For agent tasks the host adds `"runners":{"codex":{"executable":"/absolute/path/to/codex"}}`
 to the profile. Check `approval.value.kind == "agent_execution"` and inspect

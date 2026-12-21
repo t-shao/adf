@@ -173,7 +173,10 @@ export function summarize(
   const score =
     'winner' in status && Number.isFinite(status.winner?.score) ? status.winner?.score : undefined;
   const comparisonGroup =
-    objective && score !== undefined && (current === 'target_met' || current === 'budget_exhausted')
+    status.task?.reproducible !== false &&
+    objective &&
+    score !== undefined &&
+    (current === 'target_met' || current === 'budget_exhausted')
       ? digest([
           scope,
           inspection.source,
@@ -248,6 +251,8 @@ export function compare(left: ViewedRun, right: ViewedRun): Comparison {
     (run.phase === 'target_met' || run.phase === 'budget_exhausted');
   const comparable =
     same.source &&
+    left.status.task?.reproducible !== false &&
+    right.status.task?.reproducible !== false &&
     same.evaluator &&
     measured(first) &&
     measured(second) &&
