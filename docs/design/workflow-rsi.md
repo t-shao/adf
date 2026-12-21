@@ -60,8 +60,32 @@ try {
 
 - `nodes.generate` 始终传入原始节点。一次只变更一份静态 Skill 或 `{kind: 'prompt', text}` 对应的完整节点 Prompt。Skill 的 `text` 为 `SKILL.md`，可附加 `references: { 'references/limits.md': checkedText }`。宿主显式传入文本，框架按相对名排序后以 Markdown 小节附在正文末尾，一起计算摘要、评测和审批，总计上限 64 KiB。已存在的 Skill 保留位置和模式，新增 Skill 按 `required` 注入。不会读取任意路径、安装脚本、开放工具或改写全局系统提示词。
 - `controlsDigest` 由宿主绑定策略、工具链、可执行文件、资源条件和试次。辅助函数再固定节点、输入、评测与共享快照，调用原有编译图完成准备。配置动态 Memory 时两侧必须使用同一份只读 `MemoryRun`，未配置时省略 `memory`。保存并恢复同一检查点、运行 CAS、回执与审批记录。重复读取完成的对照不会重新派发。
-- 留出任务摘要和 EvalSpec 必须与开发记录分离，包括未命中策略标签、已撤回和已纠正的记录。对于早期 v1 自动反馈，固定事实后缀中的 EvalSpec 仅用于排除重叠，不参与策略提名。宿主负责防止同源样本伪装成不同输入，以及将留出任务误标为开发数据。所有计划在生成前冻结。可增加多组对照与防退化任务，至少一组要求正向提升。要求两侧硬门禁通过、逐组指标和限制都达标。一次有效拒绝不能改交另一组报告。
+- 留出任务摘要和 EvalSpec 必须与开发记录分离，包括未命中策略标签、已撤回和已纠正的记录。对于早期 v1 自动反馈，固定事实后缀中的 EvalSpec 仅用于排除重叠，不参与策略提名。宿主负责防止同源样本伪装成不同输入，以及将留出任务误标为开发数据。所有计划在生成前冻结。默认数值门禁可增加多组对照与防退化任务，至少一组要求正向提升。默认要求两侧硬门禁通过、逐组指标和限制都达标。一次有效拒绝不能改交另一组报告。
 - 自定义工作流使用 `rsi.variants(target, draft.id)` 取得受控的 `baseline`、`proposed` 及 `tests`。宿主负责把 `texts` 写入 CAS，对实际节点独立授权，核对真实回执与实验身份，按计划顺序提交 `HoldoutPair[]`。框架复核报告、血缘、检查点绑定和门禁。仅凭两份自报分数无法完成验收。嵌入方是信任边界，不接收来自 Agent 的任意实验臂或发布请求。
+
+## 由工作流定义验收规则
+
+原有数值路径保留版本和判定语义。工作流也可在受信 TypeScript 宿主登记一个确定性的同步规则。下面的示例要求至少一项原本失败的修复变为通过。两侧验证报告可以使用空的 `metrics`。真实修复需由宿主把受信验证器的退出状态、产物与执行回执绑定到报告。
+
+```ts
+const registered = rsi.registerRule(target, {
+  id: 'more-repairs',
+  revision: trustedModuleDigest,
+  allowFailedBaseline: true,
+  evaluate(pairs) {
+    return pairs.some(({baseline, proposed}) => !baseline.passed && proposed.passed)
+      ? { decision: 'accept', reason: 'more_repaired' }
+      : { decision: 'reject', reason: 'no_improvement' };
+  },
+});
+const holdouts = roster.map(({evalSpecDigest, ...item}) => ({
+  ...item, gate: {...registered, evalSpecDigest},
+}));
+```
+
+- `revision` 由宿主绑定模块、依赖和固定配置的完整摘要。登记摘要还覆盖目标、函数源码、名称、是否允许基线失败和 `requiredMetrics`。规则需无副作用，不得依赖可变闭包。提案、评审与发布进程分别登记相同代码。变更后不能沿用旧评审。客户端不能提供脚本、规则函数或通过结论。
+- 同一提案使用一种门禁。规则覆盖整份预登记名单。共用 `freezeComparison` 核验双方绑定、评测器、Memory、候选与报告归属，RSI 另核对检查点、覆盖范围和重复证据。规则只收到冻结的两侧 `passed` 和已核验的 `metrics`，看不到原文、日志或报告。不能借助规则绕过硬约束。
+- 提案侧必须全部通过硬验证。默认要求基线同样通过。显式设置 `allowFailedBaseline` 仅允许验证器确认的 `correctness_failed` 基线，超时、中止和缺少证据仍然阻断。可声明 `requiredMetrics`，逐对核对双方指标是否完整。规则使用静态小写原因码。报错、异步返回或非法结论记为拒绝，不能人工覆盖。规则在项目写事务外执行，提交前重新核对当前基线、规则身份及全部开发来源。
 
 ## 发布、固定和撤销
 

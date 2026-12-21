@@ -25,6 +25,7 @@ export function syntheticPair(
   cost = 8,
   hardPassed = true,
   quality = 99,
+  binary?: { baselineFailure?: 'correctness_failed' | 'timeout' },
 ): HoldoutPair {
   const { plan, sourceCheckpoint, experimentDigest } = test;
   function arm(side: 'baseline' | 'proposed'): ExperimentArm {
@@ -35,13 +36,15 @@ export function syntheticPair(
       envelopeDigest: digest(name),
       ...(plan.memoryDigest ? { memoryDigest: plan.memoryDigest } : {}),
     };
+    const failure = side === 'baseline' ? binary?.baselineFailure : undefined;
     const payload = {
       candidatePointer: candidate.ref,
       generatorEnvelopeDigest: candidate.envelopeDigest,
       evaluator: { ...plan.evaluator, envelopeDigest: digest([name, 'evaluate']) },
       evalSpecDigest: plan.gate.evalSpecDigest,
-      hardGatePassed: side === 'baseline' || hardPassed,
-      metrics: side === 'baseline' ? { cost: 10, quality: 99 } : { cost, quality },
+      hardGatePassed: !failure && (side === 'baseline' || hardPassed),
+      ...(failure ? { failureCategory: failure } : {}),
+      metrics: binary ? {} : side === 'baseline' ? { cost: 10, quality: 99 } : { cost, quality },
     };
     const attemptId = `${name}-evaluate`;
     const report: ArtifactRef = {

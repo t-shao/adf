@@ -20,6 +20,7 @@ import {
   type ProjectMemory,
   type RsiRequest,
   type StrategyRule,
+  type WorkflowRule,
   withMemory,
 } from '../src/host/index.js';
 import { syntheticHoldout, syntheticPair } from './fixtures/rsi.js';
@@ -210,6 +211,124 @@ it('deduplicates feedback, freezes a shared snapshot and publishes only one comp
     for (const child of children) if (child.exitCode === null) child.kill();
   }
 }, 30000);
+
+const ruleCode: WorkflowRule = {
+  id: 'repair-more',
+  revision: digest('repair-rule-module-v1'),
+  allowFailedBaseline: true,
+  evaluate(pairs) {
+    if (
+      pairs.some(
+        item =>
+          !Object.isFrozen(item.baseline.metrics) ||
+          'report' in item ||
+          Object.keys(item.baseline.metrics).length,
+      )
+    )
+      throw new Error('unexpected evidence');
+    return pairs.some(item => !item.baseline.passed && item.proposed.passed)
+      ? { decision: 'accept', reason: 'new_repair' }
+      : { decision: 'reject', reason: 'no_improvement' };
+  },
+};
+
+function withRule(code: WorkflowRule) {
+  const gate = project.rsi.registerRule(target, code);
+  return {
+    ...request,
+    holdouts: request.holdouts.map(test => ({
+      ...test,
+      gate: { ...gate, evalSpecDigest: test.gate.evalSpecDigest },
+    })),
+  };
+}
+
+it('pins a trusted workflow rule across process restarts and verifies the whole roster before invoking it', () => {
+  const input = withRule(ruleCode);
+  const draft = project.rsi.propose(input);
+  const [first, second] = draft.tests;
+  const left = syntheticPair(first!, 8, true, 99, { baselineFailure: 'correctness_failed' });
+  const right = syntheticPair(second!, 8, true, 99, {});
+  expect(() => project.rsi.review(draft.id, [left])).toThrow(/Incomplete/);
+  expect(() => project.rsi.review(draft.id, [left, left])).toThrow(/checkpoint/);
+  expect(() => project.rsi.review(draft.id, [right, left])).toThrow(/checkpoint/);
+  expect(() =>
+    project.rsi.review(draft.id, [
+      left,
+      {
+        ...right,
+        proposed: {
+          ...right.proposed,
+          variantDigest: right.baseline.variantDigest,
+        },
+      },
+    ]),
+  ).toThrow(/frozen/);
+  const review = project.rsi.review(draft.id, [left, right]);
+  expect(review.verdict).toBe('requires_owner_review');
+  expect(review.results.map(item => item.reason)).toEqual(['new_repair', 'new_repair']);
+  project.close();
+  project = open();
+  project.rsi.registerRule(target, {
+    ...ruleCode,
+    evaluate: () => ({ decision: 'reject', reason: 'changed' }),
+  });
+  expect(() => project.rsi.publish(review.id, decision)).toThrow(/changed trusted/);
+  project.rsi.registerRule(target, ruleCode);
+  expect(project.rsi.publish(review.id, decision).active).toBe(draft.id);
+});
+
+it('does not mix numeric gates, code revisions, extra verdicts or other targets', () => {
+  const first = withRule(ruleCode).holdouts[0]!;
+  const second = withRule({ ...ruleCode, revision: digest('v2') }).holdouts[1]!;
+  for (const other of [
+    request.holdouts[0]!,
+    second,
+    { ...second, gate: { ...first.gate, decision: 'accept' } },
+  ])
+    expect(() => project.rsi.propose({ ...request, holdouts: [first, other] })).toThrow(
+      /one workflow rule/,
+    );
+  const missing = { ...first, gate: { ...first.gate, rule: digest('not-registered') } };
+  expect(() => project.rsi.propose({ ...request, holdouts: [missing] })).toThrow(/trusted/);
+  expect(() =>
+    project.rsi.propose({ ...request, target: { ...target, role: 'fix' }, holdouts: [first] }),
+  ).toThrow(/trusted/);
+  expect(project.rsi.history(target)).toEqual([]);
+});
+
+it.each([
+  ['proposed_hard_gate_failed', false, 'correctness_failed'],
+  ['baseline_hard_gate_failed', true, 'timeout'],
+  ['missing_metric', true, 'correctness_failed'],
+  ['rule_error', true, 'correctness_failed'],
+  ['no_improvement', true, undefined],
+] as const)(
+  'blocks publication on %s despite manual approval',
+  (reason, passed, baselineFailure) => {
+    const input = withRule({
+      ...ruleCode,
+      ...(reason === 'missing_metric' ? { requiredMetrics: ['latency'] } : {}),
+      ...(reason === 'rule_error'
+        ? {
+            evaluate: () => {
+              throw new Error('private case contents');
+            },
+          }
+        : {}),
+    });
+    const { rsi } = project;
+    const draft = rsi.propose(input);
+    const pairs = draft.tests.map(test =>
+      syntheticPair(test, 8, passed, 99, baselineFailure ? { baselineFailure } : {}),
+    );
+    const review = rsi.review(draft.id, pairs);
+    expect(review.verdict).toBe('reject');
+    expect(review.results[0]?.reason).toBe(reason);
+    expect(JSON.stringify(review)).not.toContain('private case contents');
+    expect(() => rsi.publish(review.id, decision)).toThrow(/did not pass/);
+  },
+);
 
 it('keeps stable, explicit and legacy pins separate, revokes aliases and skips revoked rollback destinations', () => {
   const { rsi } = project;

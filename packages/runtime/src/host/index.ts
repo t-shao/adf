@@ -75,6 +75,7 @@ export type {
   RsiRevocation,
 } from './rsi/journal.js';
 export type { ProjectRsi, ReleaseSelector, RsiRequest } from './rsi/project.js';
+export type { RuleGate, VerifiedComparison, WorkflowRule } from './rsi/rules.js';
 export {
   assessStrategy,
   type StrategyRule,

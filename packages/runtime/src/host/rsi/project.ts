@@ -10,7 +10,13 @@ import {
   strategyIds,
 } from '../feedback/scope.js';
 import { type AssetChange, materialize, type RsiTarget, revise, targetKey } from './assets.js';
-import { evaluateHoldouts, freezeHoldouts, type Holdout, type HoldoutPair } from './gate.js';
+import {
+  evaluateHoldouts,
+  freezeHoldouts,
+  type Holdout,
+  type HoldoutPair,
+  ruleGate,
+} from './gate.js';
 import type {
   OwnerDecision,
   openRsiStore,
@@ -19,6 +25,7 @@ import type {
   RsiReview,
   RsiRevocation,
 } from './journal.js';
+import { type RuleGate, RuleRegistry, type WorkflowRule } from './rules.js';
 import { assessMeasurements, type StrategyRule } from './strategy.js';
 
 /** A bare digest retains the v1 current-head check. Historic use is always explicit. */
@@ -31,7 +38,7 @@ export interface RsiRequest {
   readonly basis: StrategyRule | 'observations';
   readonly change: AssetChange;
   readonly summary: string;
-  readonly holdouts: readonly Holdout[];
+  readonly holdouts: readonly (Holdout | Holdout<RuleGate>)[];
 }
 
 function approval(input: OwnerDecision) {
@@ -52,6 +59,12 @@ export class ProjectRsi {
     private readonly policy: FeedbackPolicy,
     private readonly store: ReturnType<typeof openRsiStore>,
   ) {}
+
+  private readonly rules = new RuleRegistry();
+
+  registerRule(target: RsiTarget, input: WorkflowRule) {
+    return this.rules.register(targetKey(this.policy.project, target), input);
+  }
 
   private evidence(scope: MemorySelection, basis: RsiRequest['basis']) {
     if (basis !== 'observations') strategyIds([basis.strategy], this.policy.strategyMetrics ?? []);
@@ -99,12 +112,16 @@ export class ProjectRsi {
       draft.tests.map(test => test.taskDigest),
       draft.tests.map(test => test.plan.gate.evalSpecDigest),
     );
+    const gate = ruleGate(draft.tests.map(test => test.plan));
+    if (gate) return this.rules.lookup(draft.target, gate);
   }
 
   propose(input: RsiRequest) {
     const { target, topics, basis, summary, change, holdouts } = normalizeJsonValue(input);
     const { workflow, role, node } = target;
     const key = targetKey(this.policy.project, target);
+    const rule = ruleGate(holdouts);
+    if (rule) this.rules.lookup(key, rule);
     const scope = { workflow, role, topics: memoryTopics(topics, this.policy.topics) };
     const hasMemory = node.config.memory !== undefined;
     if (hasMemory && digest(declaredTopics(node, this.policy.topics)) !== digest(scope.topics))
@@ -178,17 +195,23 @@ export class ProjectRsi {
   }
 
   review(proposalId: string, pairs: readonly HoldoutPair[]) {
-    return traceOperation('rsi', 'review', span =>
-      this.store.transaction(journal => {
+    return traceOperation('rsi', 'review', span => {
+      const { draft, rule } = this.store.transaction(journal => {
         const draft = journal.read(proposalId);
         if (draft.kind !== 'proposal') throw new Error('Expected RSI proposal');
         journal.baseline(draft);
-        this.checkEvidence(draft);
-        const results = evaluateHoldouts(draft.tests, normalizeJsonValue(pairs));
-        const verdict = results.every(test => test.decision === 'accept')
-          ? 'requires_owner_review'
-          : 'reject';
-        span.setAttribute('adf.outcome', verdict);
+        return { draft, rule: this.checkEvidence(draft) };
+      }, 'read');
+      // Trusted workflow code must not run under the shared project write lock.
+      const results = evaluateHoldouts(draft.tests, normalizeJsonValue(pairs), rule);
+      const verdict = results.every(test => test.decision === 'accept')
+        ? 'requires_owner_review'
+        : 'reject';
+      span.setAttribute('adf.outcome', verdict);
+      return this.store.transaction(journal => {
+        const current = journal.proposal(proposalId, draft.target);
+        journal.baseline(current);
+        this.checkEvidence(current);
         return journal.append<RsiReview>({
           kind: 'review',
           target: draft.target,
@@ -196,8 +219,8 @@ export class ProjectRsi {
           results,
           verdict,
         });
-      }),
-    );
+      });
+    });
   }
 
   /** The caller authenticated the owner for this exact review. Recheck inside the write transaction. */

@@ -4,6 +4,7 @@ import {
   captureEvaluation,
   type ExperimentArm,
   type ExperimentPlan,
+  freezeComparison,
   freezeExperiment,
 } from '../src/index.js';
 
@@ -72,6 +73,30 @@ function arm(
 const baseline = arm('baseline', { latency: 12, quality: 95, cost: 4 });
 const good = { latency: 10, quality: 95, cost: 5 };
 const proposed = arm('proposed', good);
+
+it('checks the same provenance for numeric and workflow gates without declaring a winner', () => {
+  const proof = freezeComparison(plan);
+  expect(proof.experimentDigest).toBe(digest(['adf-experiment/v1', plan]));
+  expect(proof.verify(baseline, proposed)).toEqual({ comparable: true });
+  expect(proof.verify(proposed, baseline)).toEqual({
+    comparable: false,
+    reason: 'binding_mismatch',
+  });
+  const changed = freezeComparison({
+    ...plan,
+    gate: { kind: 'workflow', rule: digest('v1'), evalSpecDigest: gate.evalSpecDigest },
+  });
+  expect(changed.verify(baseline, proposed).comparable).toBe(false);
+  const bound = { ...baseline, experimentDigest: changed.experimentDigest };
+  const candidate = { ...proposed, experimentDigest: changed.experimentDigest };
+  expect(changed.verify(bound, candidate)).toEqual({ comparable: true });
+  expect(() =>
+    changed.verify(bound, {
+      ...candidate,
+      evaluation: { ...candidate.evaluation, hardPassed: false },
+    }),
+  ).toThrow(/provenance/);
+});
 
 it('freezes the objective, scope and independent quality and resource limits', () => {
   const mutable = structuredClone(gate);
