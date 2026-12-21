@@ -1,5 +1,5 @@
 import type { ExecStepNode } from '@adf/kernel';
-import { commandRunner, generatorIds, generatorOptions } from '@adf/runtime/host';
+import { commandRunner, generatorIds, generatorOptions, withMemory } from '@adf/runtime/host';
 import type { TemplateAssets } from './assets.js';
 import { choice, object, positiveInteger, string, strings } from './validation.js';
 
@@ -67,6 +67,8 @@ export function generatorNode(
     'runner',
     'prompt',
     'memories',
+    'memory',
+    'release',
     'permissions',
     'executable',
     'model',
@@ -83,7 +85,7 @@ export function generatorNode(
     ['workspace-write', 'read-only'],
   );
   const { runner: agent, sandbox, outputSpec } = generatorOptions(runner, permissions, output);
-  return {
+  const node: ExecStepNode = {
     kind: 'exec',
     runner: agent,
     activationMode: 'explicit',
@@ -115,4 +117,6 @@ export function generatorNode(
       successOutcome: 'ok',
     },
   };
+  const base = config.memory === undefined ? node : withMemory(node, config.memory);
+  return assets.pin(nodeId, base, config.release);
 }

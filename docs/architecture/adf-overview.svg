@@ -87,8 +87,8 @@
   <text x="783" y="751">受控对照   /   EvalGate 独立验收</text>
   <text x="783" y="777" class="note">冻结基线和口径，核对两侧证据后判定</text>
   <text x="43" y="853" class="head">共享基础</text>
-  <text x="168" y="853">宿主隔离  ·  CAS  ·  血缘  ·  OTel 观测</text>
+  <text x="168" y="853">隔离 · CAS · 血缘 · Memory · OTel</text>
   <path d="M601 832v32" stroke="#b5c5d6" stroke-width="2"/>
-  <text x="638" y="853" class="head">外部演化</text>
-  <text x="762" y="853">GEPA 仅使用开发证据提出候选策略</text>
+  <text x="638" y="853" class="head">RSI</text>
+  <text x="713" y="853">开发证据提名 → 留出验收 → 所有者显式发布</text>
 </svg>

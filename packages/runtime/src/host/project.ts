@@ -1,0 +1,263 @@
+import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
+import { traceOperation } from '../observability/tracing.js';
+import type { BlobStore } from '../storage/blob-store.js';
+import {
+  developmentExport,
+  type MemoryObservation,
+  type MemorySelection,
+} from './feedback/evidence.js';
+import { FeedbackLedger, type TransferResolution } from './feedback/ledger.js';
+import { fields } from './feedback/scope.js';
+import {
+  type MemorySnapshot,
+  type SnapshotScope,
+  selectionCounts,
+  selectSnapshot,
+} from './memory/catalog.js';
+import { describe, type MemoryObserver, notify, traceSelection } from './memory/events.js';
+import { hindsightProvider } from './memory/hindsight.js';
+import { type MemoryPolicy, memoryPolicy } from './memory/policy.js';
+import { type Provider, recall, retain, validateProvider } from './memory/provider.js';
+import { type MemoryManifest, MemoryRun, type MemoryRunRequest, scopes } from './memory/run.js';
+import { openRsiStore } from './rsi/journal.js';
+import { ProjectRsi } from './rsi/project.js';
+
+/** Owner-only. Local development feedback is authoritative even when enrichment fails. */
+export class ProjectMemory {
+  private readonly policy: MemoryPolicy;
+  private readonly provider: Provider | undefined;
+  private readonly ledger: FeedbackLedger;
+  private evolution?: ProjectRsi;
+
+  get rsi() {
+    this.evolution ??= new ProjectRsi(this.policy, openRsiStore(this.ledger));
+    return this.evolution;
+  }
+
+  constructor(
+    owner: MemoryPolicy,
+    provider?: Provider,
+    private readonly observer?: MemoryObserver,
+  ) {
+    this.policy = memoryPolicy(owner);
+    if (provider && (!this.policy.allowExport || this.policy.hindsight)) {
+      throw new Error('Memory export requires an explicit owner grant and one provider');
+    }
+    this.provider = provider ?? (this.policy.hindsight && hindsightProvider(this.policy.hindsight));
+    if (this.provider) validateProvider(this.provider);
+    this.ledger = new FeedbackLedger(this.policy);
+  }
+
+  close() {
+    this.ledger.close();
+  }
+
+  async observe(input: MemoryObservation) {
+    return this.record(input);
+  }
+
+  async correct(
+    id: string,
+    correction: Pick<MemoryObservation, 'runId' | 'fact' | 'summary' | 'reportDigest'>,
+  ) {
+    if (!fields(correction, ['runId', 'fact', 'summary', 'reportDigest'])) {
+      throw new Error('A correction must inherit the original feedback scope');
+    }
+    const { workflow, role, topics, taskDigest } = this.ledger.document(id).document;
+    const input = {
+      ...correction,
+      partition: 'development' as const,
+      workflow,
+      role,
+      topics,
+      ...(taskDigest === undefined ? {} : { taskDigest }),
+    };
+    return this.record(input, id);
+  }
+
+  retract(id: string, reason: string) {
+    traceOperation('memory', 'retract', () => this.ledger.retract(id, reason));
+    notify(this.observer, { event: 'retracted', id });
+  }
+
+  retention(id: string) {
+    return this.ledger.document(id).state;
+  }
+
+  /** Owner audit only. Withdrawn sources are never returned by Recall or development export. */
+  inspect(id: string) {
+    return this.ledger.transaction(() => {
+      const { document, state, retired, provider, operation } = this.ledger.document(id);
+      const reconciliation = this.ledger.reconciliation(id);
+      const evalSpecDigest =
+        document.implementation?.evalSpecDigest ?? this.ledger.evaluationSpec(id);
+      return {
+        id,
+        document,
+        state,
+        retired,
+        ...(evalSpecDigest && { evalSpecDigest }),
+        ...(provider && { providerId: provider }),
+        ...(operation && { operationId: operation }),
+        ...(reconciliation && { reconciliation }),
+      };
+    }, 'read');
+  }
+
+  /** Stop the original sender and verify the remote receipt before resolving an ambiguous send. */
+  reconcile(id: string, resolution: TransferResolution) {
+    return traceOperation('memory', 'reconcile', span => {
+      const state = this.ledger.reconcile(id, this.provider?.id, resolution);
+      span.setAttribute('adf.outcome', state);
+      return state;
+    });
+  }
+
+  retentionCounts() {
+    return this.ledger.retentionCounts();
+  }
+
+  private record(input: MemoryObservation, supersedes?: string) {
+    return traceOperation('memory', supersedes ? 'correct' : 'observe', async span => {
+      const { runId, role } = input;
+      const { id, state: recorded } = this.ledger.append(input, this.provider?.id, supersedes);
+      const state = recorded === 'queued' && this.provider ? await this.retain(id) : recorded;
+      span.setAttribute('adf.outcome', state);
+      notify(this.observer, {
+        event: 'feedback',
+        runId,
+        role,
+        id,
+        kind: supersedes ? 'correction' : 'fact',
+        state,
+      });
+      return id;
+    });
+  }
+
+  private async retain(id: string) {
+    const provider = this.provider;
+    if (!provider || !this.ledger.claim(id, provider.id)) return this.retention(id);
+    const { document } = this.ledger.document(id);
+    let operation: string | undefined;
+    try {
+      operation = await traceOperation('memory', 'retain', () => retain(provider, id, document));
+    } catch {
+      this.ledger.finish(id, 'unknown');
+      return 'unknown' as const;
+    }
+    const state = operation ? 'submitted' : 'completed';
+    this.ledger.finish(id, state, operation);
+    return state;
+  }
+
+  /** Development facts and explicit corrections only. No model suggestions or publish capability. */
+  exportDevelopment(selection: MemorySelection) {
+    return developmentExport([...this.ledger.development(selection)]);
+  }
+
+  private async select(targets: SnapshotScope[], runId: string) {
+    const provider = this.provider;
+    const sources = this.ledger.forRun(targets, runId, provider?.id);
+    const batches =
+      provider &&
+      (await Promise.all(
+        sources.map(
+          ({ scope, transfers }) =>
+            transfers &&
+            recall(provider, scope, transfers, (job, state) => {
+              if (this.ledger.confirm(job.id, job.operation, state))
+                notify(this.observer, { event: 'confirmed', id: job.id, state });
+            }),
+        ),
+      ));
+    return this.ledger.transaction(
+      () =>
+        sources.map(({ scope, rows, lookup }, index) => {
+          const counts = selectionCounts();
+          const batch = batches?.[index] ?? { retrieval: 'local' as const };
+          const snapshot = traceSelection(counts, () =>
+            selectSnapshot(scope, rows, counts, batch, lookup),
+          );
+          return { role: scope.role, counts, snapshot };
+        }),
+      'read',
+    );
+  }
+
+  async freeze(input: MemoryRunRequest, blobs: BlobStore): Promise<MemoryRun> {
+    return traceOperation('memory', 'freeze', () => this.freezeRun(input, blobs));
+  }
+
+  private async freezeRun(input: MemoryRunRequest, blobs: BlobStore) {
+    const request = structuredClone(input);
+    const { runId } = request;
+    const targets = scopes(request, this.policy);
+    const binding = digest([targets, this.provider?.id ?? null]);
+    let stored = this.ledger.frozen(runId, binding);
+    if (!stored) {
+      const entries = await this.select(Object.values(targets), runId);
+      const selected = canonicalJson(
+        Object.fromEntries(entries.map(item => [item.role, item.snapshot])),
+      );
+      stored = this.ledger.commit(runId, binding, selected);
+      if (stored === selected && this.observer) {
+        for (const { role, counts, snapshot } of entries)
+          notify(this.observer, {
+            event: 'selection',
+            runId,
+            role,
+            counts,
+            catalog: describe(snapshot),
+            snapshot: digest(snapshot),
+          });
+      }
+    }
+    const snapshots: Record<string, MemorySnapshot> = JSON.parse(stored);
+    const references: Record<string, string> = {};
+    for (const [role, snapshot] of Object.entries(snapshots)) {
+      references[role] = (await blobs.putBytes(Buffer.from(canonicalJson(snapshot)))).digest;
+    }
+    const manifest: MemoryManifest = {
+      version: 'adf.memory-run/v1',
+      runId,
+      binding: digest(targets),
+      snapshots: references,
+    };
+    return new MemoryRun(this.policy, request, manifest, blobs, feedback => this.observe(feedback));
+  }
+
+  /** Check the local run and export destination before attaching a writer after restart. */
+  assertFrozen(request: MemoryRunRequest, manifest: MemoryManifest) {
+    const targets = scopes(request, this.policy);
+    const binding = digest([targets, this.provider?.id ?? null]);
+    const stored = this.ledger.frozen(request.runId, binding);
+    if (!stored) throw new Error('Missing frozen memory run');
+    const snapshots: Record<string, MemorySnapshot> = JSON.parse(stored);
+    const references = Object.fromEntries(
+      Object.entries(snapshots).map(([role, snapshot]) => [role, digest(snapshot)]),
+    );
+    if (
+      manifest.version !== 'adf.memory-run/v1' ||
+      manifest.runId !== request.runId ||
+      manifest.binding !== digest(targets) ||
+      canonicalJson(references) !== canonicalJson(manifest.snapshots)
+    )
+      throw new Error('Memory manifest does not match the frozen run');
+  }
+
+  resume(request: MemoryRunRequest, manifest: MemoryManifest, blobs: BlobStore) {
+    const run = new MemoryRun(this.policy, request, manifest, blobs, feedback =>
+      this.observe(feedback),
+    );
+    this.assertFrozen(request, manifest);
+    return run;
+  }
+}
+
+/** Open the owner's project. All workflows use the same frozen-run and feedback contracts. */
+export const MemoryHost = {
+  open(owner: MemoryPolicy, provider?: Provider, observer?: MemoryObserver) {
+    return new ProjectMemory(owner, provider, observer);
+  },
+};

@@ -23,6 +23,22 @@ export function inspectorSnapshot(status: WorkflowHostStatus) {
     workflow: status.workflow,
     status: status.status,
     executions: status.executions,
+    ...(status.releases ? { releases: status.releases } : {}),
+    ...(status.memory && status.memoryActivity
+      ? {
+          memory: {
+            partial: status.memoryActivity.partial,
+            roles: Object.entries(status.memory.roles).map(([role, snapshot]) => ({
+              role,
+              entries: snapshot.entries,
+              retrieval: snapshot.retrieval,
+              suggestions: snapshot.suggestions,
+              corrections: snapshot.corrections,
+              ...status.memoryActivity?.roles[role],
+            })),
+          },
+        }
+      : {}),
     ...(status.nextStage ? { nextStage: status.nextStage } : {}),
     pendingApproval: 'approval' in status && Boolean(status.approval),
     ...('winner' in status && status.winner ? { score: status.winner.score } : {}),
@@ -44,6 +60,9 @@ function availableApproval(status: WorkflowHostStatus) {
     typeof preview.model !== 'string' ||
     typeof preview.permissions !== 'string' ||
     typeof preview.prompt !== 'string' ||
+    (preview.skills !== undefined &&
+      (!Array.isArray(preview.skills) ||
+        !preview.skills.every(item => typeof item === 'string'))) ||
     !Array.isArray(preview.inputs) ||
     !preview.inputs.every(item => typeof item === 'string') ||
     !Array.isArray(preview.memories) ||
@@ -58,6 +77,7 @@ function availableApproval(status: WorkflowHostStatus) {
       model: preview.model,
       permissions: preview.permissions,
       prompt: preview.prompt,
+      ...(preview.skills ? { skills: preview.skills as string[] } : {}),
       inputs: preview.inputs as string[],
       memories: preview.memories as string[],
     },

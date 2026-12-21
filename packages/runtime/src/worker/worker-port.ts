@@ -25,6 +25,7 @@ export interface SucceededWorkerStep {
   readonly attemptId: string;
   readonly envelopeDigest: string;
   readonly outcome: string;
+  readonly exitCode?: number;
   readonly outputs: Readonly<Record<string, ArtifactRef>>;
 }
 

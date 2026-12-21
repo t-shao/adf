@@ -7,7 +7,15 @@ import {
 } from '../plugins/agent-adapters.js';
 import { PluginRegistry } from '../plugins/registry.js';
 import type { BlobStore } from '../storage/blob-store.js';
-import { admitted, admittedAgent, commandRunner, evaluationRunner } from './runner-identities.js';
+import type { MemoryRun } from './memory/run.js';
+import { agentMemory } from './memory/tool.js';
+import {
+  admitsAgentInput,
+  admitted,
+  admittedAgent,
+  commandRunner,
+  evaluationRunner,
+} from './runner-identities.js';
 
 type Runner = ExecStepNode['runner'];
 
@@ -19,14 +27,24 @@ export function admittedRunner(id: string) {
   return runner;
 }
 
-export function createHostCompiler(blobs: BlobStore, runners: RunnerGrants) {
+export function createHostCompiler(blobs: BlobStore, runners: RunnerGrants, memory?: MemoryRun) {
   const toolchains = Object.fromEntries(
     Object.entries(runners).map(([id, { executable }]) => [
       admittedRunner(id).id,
       { executables: [executable] },
     ]),
   );
-  return new Compiler(new PluginRegistry(), blobs, { toolchains });
+  const tools = memory && agentMemory(memory, blobs.dataDir);
+  const registry = tools
+    ? PluginRegistry.withAgents(plugin => {
+        if (!Object.hasOwn(runners, plugin.id) || !admitsAgentInput(plugin, 'memory'))
+          return plugin;
+        const bind = agentAdapter(plugin)?.withMemory;
+        if (!bind) throw new Error('Agent has no memory adapter');
+        return bind(tools);
+      })
+    : new PluginRegistry();
+  return new Compiler(registry, blobs, { toolchains });
 }
 
 export function reviewAgent(value: unknown) {

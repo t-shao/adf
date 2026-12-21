@@ -117,6 +117,8 @@ export type PluginExecuteResult =
       readonly status: 'succeeded';
       readonly outcome: string;
       readonly outputs: Readonly<Record<string, ArtifactRef>>;
+      /** For commands with a nonzero outcome, retain the distinction between exit statuses. */
+      readonly exitCode?: number;
       readonly lateBoundObservations?: readonly string[];
     }
   | {

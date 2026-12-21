@@ -10,6 +10,7 @@ import type { BlobStore } from '../storage/blob-store.js';
 import type { SucceededWorkerStep, WorkerStep } from '../worker/worker-port.js';
 import type { BugTriageOperations } from './bug-triage.js';
 import type { CompilerOptExecutor } from './compiler-opt.js';
+import { evaluationFeedback, verificationFeedback, type WorkflowMemory } from './feedback.js';
 
 // A workflow receives no cancellation, backend selection or recovery authority.
 export interface WorkflowWorker {
@@ -34,7 +35,9 @@ function output(receipt: SucceededWorkerStep, port: string): ArtifactRef {
 export function bugTriageWorkerOperations(
   worker: WorkflowWorker,
   nodes: Readonly<Record<'reproduce' | 'diagnose' | 'fix' | 'verify', ExecStepNode>>,
+  options: { readonly memory?: WorkflowMemory } = {},
 ): BugTriageOperations {
+  const { memory } = options;
   async function run(
     key: string,
     role: keyof typeof nodes,
@@ -48,7 +51,8 @@ export function bugTriageWorkerOperations(
         ]),
       ),
     );
-    return worker.executeStep({ key, role, node: nodes[role], inputs });
+    const request = { key, role, node: nodes[role], inputs };
+    return worker.executeStep(memory ? memory.bind(request) : request);
   }
   return {
     reproduce: async ({ key, source }) =>
@@ -62,10 +66,37 @@ export function bugTriageWorkerOperations(
           'candidate',
         ),
       ),
-    verify: async ({ key, candidate }) => {
-      const { outcome } = await run(key, 'verify', { candidate });
+    verify: async ({ key, candidate, diagnosis }) => {
+      if (memory && !memory.readOnly && !diagnosis)
+        throw new Error('Missing verification diagnosis');
+      const { outcome, attemptId, envelopeDigest, exitCode } = await run(key, 'verify', {
+        candidate,
+      });
       if (outcome !== 'pass' && outcome !== 'reject') {
         throw new Error('Unexpected verification outcome');
+      }
+      // Only 0 and 1 convey a verdict. A verifier error must not drive retries or feedback.
+      if (exitCode !== undefined && exitCode !== (outcome === 'pass' ? 0 : 1)) return 'abort';
+      // Legacy shell receipts have no exit code. Preserve their route without learning
+      // from an ambiguous rejection on replay.
+      if (exitCode === undefined && outcome === 'reject' && nodes.verify.config.nonZeroExitOutcome)
+        return outcome;
+      if (memory && !memory.readOnly && diagnosis) {
+        const repair = await worker.resolveIdentity(candidate);
+        const analysis = await worker.resolveIdentity(diagnosis);
+        memory.assertOutput('diagnose', analysis);
+        memory.assertOutput('fix', repair);
+        if (!repair.parents.some(parent => matches(parent, analysis))) {
+          throw new Error('Diagnosis does not match the verified repair');
+        }
+        const feedback = verificationFeedback(
+          { attemptId, envelopeDigest, outcome },
+          repair,
+          analysis,
+        );
+        for (const role of ['diagnose', 'fix']) {
+          await memory.observe(role, feedback);
+        }
       }
       return outcome;
     },
@@ -88,6 +119,15 @@ function assertEvalSpec(
 
 /** Reusable normal-run operation. No baseline, optimizer or gate is required. */
 export function evaluationOperation(worker: WorkflowWorker, blobs: BlobStore, node: ExecStepNode) {
+  return createEvaluation(worker, blobs, node);
+}
+
+function createEvaluation(
+  worker: WorkflowWorker,
+  blobs: BlobStore,
+  node: ExecStepNode,
+  memory?: WorkflowMemory,
+) {
   return async ({
     spec,
     operationKey,
@@ -104,6 +144,12 @@ export function evaluationOperation(worker: WorkflowWorker, blobs: BlobStore, no
     const artifact = await worker.resolveArtifact(candidate.ref);
     if (!matches(artifact, candidate.ref) || artifact.producerAttemptId !== candidate.attemptId)
       throw new Error('Evaluation candidate has a different producer');
+    if (memory) {
+      if (candidate.memoryDigest !== memory.manifest.snapshots.generate) {
+        throw new Error('Evaluation candidate has a different memory snapshot');
+      }
+      memory.assertOutput('generate', artifact);
+    }
     const receipt = await worker.executeStep({
       key: operationKey,
       role: 'evaluate',
@@ -122,6 +168,12 @@ export function evaluationOperation(worker: WorkflowWorker, blobs: BlobStore, no
     );
     if (receipt.outcome !== (evidence.hardPassed ? passOutcome : failOutcome))
       throw new Error('Evaluation outcome mismatch');
+    if (memory && !memory.readOnly) {
+      await memory.observe(
+        'generate',
+        evaluationFeedback(spec, evidence, report, memory.strategyMetrics),
+      );
+    }
     return evidence;
   };
 }
@@ -135,9 +187,15 @@ export function compilerOptWorkerOperations(
     readonly evaluate: ExecStepNode;
     readonly consumeWinner: ExecStepNode;
   },
-  options: { readonly baselinePort?: 'baseline' | 'draft' } = {},
+  options: { readonly baselinePort?: 'baseline' | 'draft'; readonly memory?: WorkflowMemory } = {},
 ): CompilerOptExecutor {
   const baselinePort = options.baselinePort ?? 'baseline';
+  const { memory } = options;
+  const evaluate = createEvaluation(worker, blobs, nodes.evaluate, memory);
+  const memoryDigest = memory?.manifest.snapshots.generate;
+  if (memory && (!memoryDigest || !nodes.generate.config.memory)) {
+    throw new Error('Compiler memory requires an approved generator snapshot');
+  }
   async function resolve(pointer: ArtifactPointer): Promise<ArtifactRef> {
     const artifact = await worker.resolveArtifact(pointer);
     if (!matches(artifact, pointer)) {
@@ -147,6 +205,9 @@ export function compilerOptWorkerOperations(
   }
 
   return {
+    ...(memory && memoryDigest
+      ? { memory: { digest: memoryDigest, readOnly: memory.readOnly } }
+      : {}),
     prepare: async ({ operationKey, spec }) => {
       assertEvalSpec(blobs, spec, nodes.evaluate);
       const receipt = await worker.executeStep({
@@ -158,7 +219,7 @@ export function compilerOptWorkerOperations(
       return output(receipt, 'baseline');
     },
     generate: async ({ operationKey, baseline, incumbent }) => {
-      const receipt = await worker.executeStep({
+      const request = {
         key: operationKey,
         role: 'generate',
         node: nodes.generate,
@@ -166,14 +227,18 @@ export function compilerOptWorkerOperations(
           [baselinePort]: await resolve(baseline),
           ...(incumbent ? { incumbent: await resolve(incumbent) } : {}),
         },
-      });
+      };
+      const receipt = await worker.executeStep(memory ? memory.bind(request) : request);
+      const ref = output(receipt, 'candidate');
+      memory?.assertOutput('generate', ref);
       return {
-        ref: output(receipt, 'candidate'),
+        ref,
         attemptId: receipt.attemptId,
         envelopeDigest: receipt.envelopeDigest,
+        ...(memoryDigest ? { memoryDigest } : {}),
       };
     },
-    evaluate: evaluationOperation(worker, blobs, nodes.evaluate),
+    evaluate,
     consume: async ({ operationKey, winner }) =>
       output(
         await worker.executeStep({

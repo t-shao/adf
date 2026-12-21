@@ -1,0 +1,80 @@
+# 从 Memory 到稳定资产
+
+[Memory](workflow-memory.md) 持续记录可核验的开发反馈。RSI 的职责是判断一项具体变更能否进入稳定资产。入口是受信宿主的 `MemoryHost.open(policy).rsi`。它复用项目 SQLite、运行 CAS、LangGraph 和 [EvalGate](../../packages/experiment/src/gate.ts)。只有第一次访问 `project.rsi` 才会创建项目内的发布记录。普通运行不启动优化器、后台服务或额外模型调用。
+
+| 时机 | 宿主操作 | 结果 |
+|---|---|---|
+| 开发验证完成 | `project.observe` 或内置工作流自动记录 | 下一次运行可见，本次快照不变 |
+| 发现反复有效的做法 | `rsi.assess(scope, rule)` | 独立候选及其全部文档 ID，或未入选原因 |
+| 拟议调整一份资产 | `rsi.propose(request)` | 固定开发证据、原始节点、当前版本、候选和所有留出对照 |
+| 独立验收 | `rsi.review(proposalId, pairs)` | 拒绝或等待所有者审核，不能直接上线 |
+| 确认使用 | `rsi.publish(reviewId, decision)` | 新版本摘要。宿主另行授权节点，工作流显式选用 |
+| 发现回归 | `rsi.rollback(releaseId, decision)` | 生成指回上一份获批内容的新版本，保留审计历史 |
+
+## 哪些证据可以提名
+
+`compiler-opt.generate` 使用[受信 verifier 标出的实现特征](workflow-memory.md#关联实现策略与评测结果)。相同项目、工作流、角色及完整主题集合下，所有含指定策略的有效记录一起参与。硬门禁失败、缺失测量、同一候选混用不同任务、同一任务混用评测规格、混合多个标签、重复报告或尝试都会阻止提名。按项目内的 `(runId, attemptId)` 识别尝试。不同运行目录可以使用相同的工作流运行名，跨运行复用同一报告摘要仍会被拒绝。重复生成相同实现只算一个候选，全部测量都影响判断。每次测量必须严格优于 `trialThreshold`，每个候选的中位数必须达到 `medianThreshold`。两个阈值使用原指标单位，按 `direction` 判定。
+
+`assessStrategy(scope, exported, roster)` 也可离线重放。带预登记名单时逐项核对运行、任务、评测、候选、生成信封一致性和精确试次数，缺样本即拒绝。见[历史对照](../../benchmarks/memory-hindsight/README.md#稳定资产验收)。普通观察记录无法证明缺失的失败样本或策略因果性。需要这种保证时，宿主应先核验完整名单和原始回执。
+
+对于 `bug-triage` 等没有策略指标的工作流，所有者可显式选择 `basis: 'observations'`，提出待验证假设。绑定同一范围的全部有效开发事实和纠正，要求每条都有 `taskDigest`，不宣称策略有效。两条路径都不把 Hindsight 建议当作测量值，也不会把记忆正文自动拼成 Prompt。候选文本由宿主提供，可来自人工撰写或受控优化器。
+
+## 编译优化的最小接入
+
+下例展示嵌入式宿主的调用顺序。阈值为示例。宿主先准备独立的留出输入、固定的评测器与工具环境、受信 `WorkflowWorker`、运行 CAS 和持久化检查点。完整可执行示例见[隔离集成测试](../../packages/cli/tests/workflow-rsi.test.ts)。
+
+```ts
+import { MemoryHost, prepareCompilerHoldout } from '@adf/runtime/host';
+
+const project = MemoryHost.open(owner.memory);
+try {
+  const { rsi } = project;
+  const scope = { workflow: 'compiler-opt', role: 'generate', topics: ['arm64', 'histogram'] };
+  const rule = {
+    strategy: 'multi-bank-counters', metric: 'speedup', direction: 'maximize' as const,
+    trialThreshold: 1, medianThreshold: 1.1, minTasks: 4, minCandidatesPerTask: 2, minTrials: 3,
+  };
+  const result = rsi.assess(scope, rule);
+  if (result.eligible) {
+    const test = await prepareCompilerHoldout({
+      worker, blobs, checkpointer, nodes, source, controlsDigest, memory: readOnlyMemory,
+      gate: {
+        gateId: 'hot-histogram', evalSpecDigest, objectiveMetric: 'speedup',
+        direction: 'maximize', minImprovement: 0.05,
+      },
+    });
+    const draft = rsi.propose({
+      target: { workflow: scope.workflow, role: scope.role, node: nodes.generate },
+      topics: scope.topics, basis: rule, summary: '仅在长序列和热点桶场景提示分组计数',
+      change: { kind: 'skill', id: 'hot-histogram', text: reviewedSkillMarkdown },
+      holdouts: [test.holdout],
+    });
+    const pair = await test.run(rsi, draft.id);
+    const review = rsi.review(draft.id, [pair]);
+    console.log(review.id, review.verdict);
+  }
+} finally {
+  project.close();
+}
+```
+
+- `nodes.generate` 始终传入原始节点。一次只变更一份静态 Skill 或 `{kind: 'prompt', text}` 对应的完整节点 Prompt。Skill 的 `text` 为 `SKILL.md`，可附加 `references: { 'references/limits.md': checkedText }`。宿主显式传入文本，框架按相对名排序后以 Markdown 小节附在正文末尾，一起计算摘要、评测和审批，总计上限 64 KiB。已存在的 Skill 保留位置和模式，新增 Skill 按 `required` 注入。不会读取任意路径、安装脚本、开放工具或改写全局系统提示词。
+- `controlsDigest` 由宿主绑定策略、工具链、可执行文件、资源条件和试次。辅助函数再固定节点、输入、评测与共享快照，调用原有编译图完成准备。配置动态 Memory 时两侧必须使用同一份只读 `MemoryRun`，未配置时省略 `memory`。保存并恢复同一检查点、运行 CAS、回执与审批记录。重复读取完成的对照不会重新派发。
+- 留出任务摘要和 EvalSpec 必须与开发记录分离，包括未命中策略标签、已撤回和已纠正的记录。对于早期 v1 自动反馈，固定事实后缀中的 EvalSpec 仅用于排除重叠，不参与策略提名。宿主负责防止同源样本伪装成不同输入，以及将留出任务误标为开发数据。所有计划在生成前冻结。可增加多组对照与防退化任务，至少一组要求正向提升。要求两侧硬门禁通过、逐组指标和限制都达标。一次有效拒绝不能改交另一组报告。
+- 自定义工作流使用 `rsi.variants(target, draft.id)` 取得受控的 `baseline`、`proposed` 及 `tests`。宿主负责把 `texts` 写入 CAS，对实际节点独立授权，核对真实回执与实验身份，按计划顺序提交 `HoldoutPair[]`。框架复核报告、血缘、检查点绑定和门禁。仅凭两份自报分数无法完成验收。嵌入方是信任边界，不接收来自 Agent 的任意实验臂或发布请求。
+
+## 发布、固定和撤销
+
+`rsi.history(target)` 查询记录，`rsi.inspect(id)` 按摘要读回提案、评审或发布。通过提案的 `documentIds` 使用 `project.inspect(id)` 追溯开发来源。评审保留对照、报告引用、尝试和判定，原始留出报告留在评测宿主，禁止交给提案生成或反思。
+
+仅在宿主验证所有者身份并获得对该评审的明确批准后，调用 `rsi.publish(reviewId, {owner, reason})`。这两个字段用于审计，身份认证由宿主负责。发布在同一写事务中核对当前版本、开发证据和留出隔离。提案记录的 `documentIds` 与 `evidenceDigest` 在评审期间保持不变。
+
+- 量化策略允许新增支持性测量。原始文档必须全部有效，包含新测量在内的完整集合仍须满足原规则。即使新结果足以单独通过，也不能替代已纠正或撤回的原始证据。
+- `basis: 'observations'` 没有可区分正反例的量化规则，要求同范围证据集合保持不变。
+- 原版本已被并行更新或留出样本进入了开发记录时，旧提案失效。评审不通过时保留已有版本。发布后发生的负面反馈可触发人工复核，不能悄悄修改既有版本。
+
+提名和计算摘要使用只读快照，写入提案前再次核对发布版本和全部来源。大型项目应在独立的宿主进程中离线提名，避免同步扫描历史占用工作流线程。提案和复核开销随匹配记录数增长，日常运行无需触发提名。
+
+[Workflow Host](workflow-host.md#选用已发布的-prompt-和-skill) 在原节点保留 `prompt` 等字段，添加 `release` 并填入发布结果的完整 `id`。嵌入宿主调用 `rsi.resolve(target, releaseId)`，将返回的 `texts` 写入运行 CAS，并对返回的 `node` 按原有策略准入和逐次审批。版本仅对原项目、工作流、角色及原始节点生效。没有自动跟随最新版本的别名。
+
+回滚须审批当前版本，用 `rsi.rollback(releaseId, {owner, reason})` 得到新的固定摘要。发布或回滚的响应丢失时，只要结果仍为当前版本，使用同一操作、摘要和审批记录重试就能获得原结果。已失效的固定摘要不能启动新运行。已有运行从自己的清单和 CAS 恢复，回滚不追溯改变在途审批。需要立即停止时取消受影响的运行。备份、恢复和权限沿用[项目库约定](workflow-memory.md#单机运行与恢复)。

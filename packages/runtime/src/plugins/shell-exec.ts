@@ -106,7 +106,12 @@ async function collect(
         ...(spec.schemaRef ? { schemaRef: spec.schemaRef } : {}),
       };
     }
-    return { status: 'succeeded', outcome, outputs };
+    return {
+      status: 'succeeded',
+      outcome,
+      outputs,
+      ...(config.nonZeroExitOutcome === undefined ? {} : { exitCode: result.exitCode }),
+    };
   } catch (error) {
     return { status: 'failed', error: String(error) };
   }

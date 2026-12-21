@@ -1,0 +1,115 @@
+import { isEvalGateSpec } from '@adf/experiment';
+import {
+  type ArtifactPointer,
+  computeCanonicalDigest as digest,
+  normalizeJsonValue,
+} from '@adf/kernel';
+import type { BaseCheckpointSaver } from '@langchain/langgraph';
+import { isDigest } from '../host/feedback/scope.js';
+import type { Holdout, HoldoutPair, HoldoutSource } from '../host/rsi/gate.js';
+import type { BlobStore } from '../storage/blob-store.js';
+import { createCompilerPromptCohort, readCompilerPromptReport } from './compiler-prompt-pair.js';
+import type { WorkflowMemory } from './feedback.js';
+import { compilerOptWorkerOperations, type WorkflowWorker } from './worker-operations.js';
+
+interface CompilerHoldoutInput {
+  readonly source: ArtifactPointer;
+  readonly nodes: Parameters<typeof compilerOptWorkerOperations>[2];
+  readonly gate: Holdout['gate'];
+  readonly controlsDigest: string;
+  readonly worker: WorkflowWorker;
+  readonly blobs: BlobStore;
+  readonly checkpointer: BaseCheckpointSaver;
+  readonly memory?: WorkflowMemory;
+}
+
+/** Freeze one post-prepare checkpoint. Reuse the existing compiler graph and trusted worker
+ * for the two arms, including recovery, evidence verification and read-only memory. */
+export async function prepareCompilerHoldout(input: CompilerHoldoutInput) {
+  const { worker, blobs, checkpointer, memory, controlsDigest } = input;
+  const { prepareBaseline, generate, evaluate, consumeWinner } = input.nodes;
+  const nodes = normalizeJsonValue({ prepareBaseline, generate, evaluate, consumeWinner });
+  const { gate, source } = normalizeJsonValue({ gate: input.gate, source: input.source });
+  if (
+    !isDigest(controlsDigest) ||
+    !isDigest(source.digest) ||
+    !isEvalGateSpec(gate) ||
+    (nodes.generate.config.memory !== undefined) !== !!memory ||
+    (memory && !memory.readOnly)
+  )
+    throw new Error('Invalid compiler holdout controls or writable memory');
+  const options = memory ? { memory } : {};
+  const operations = compilerOptWorkerOperations(worker, blobs, nodes, options);
+  const memoryDigest = operations.memory?.digest;
+  const identity = digest([
+    'adf.compiler-holdout/v1',
+    controlsDigest,
+    nodes,
+    source,
+    gate,
+    memoryDigest ?? null,
+  ]);
+  const cohort = createCompilerPromptCohort(
+    identity,
+    {
+      source,
+      metric: gate.objectiveMetric,
+      direction: gate.direction,
+      evalSpecDigest: gate.evalSpecDigest,
+    },
+    checkpointer,
+    operations.prepare,
+    memoryDigest,
+  );
+  const sourceCheckpoint = await cohort.prepareSource();
+  const holdout: Holdout = {
+    taskDigest: source.digest,
+    sourceCheckpoint,
+    controlsDigest: identity,
+    gate,
+    evaluator: nodes.evaluate.runner,
+    ...(memoryDigest ? { memoryDigest } : {}),
+  };
+
+  async function run(rsi: HoldoutSource, proposalId: string): Promise<HoldoutPair> {
+    const target = { workflow: 'compiler-opt', role: 'generate', node: nodes.generate };
+    const variants = rsi.variants(target, proposalId);
+    const test = variants.tests.find(
+      item =>
+        item.sourceCheckpoint === sourceCheckpoint &&
+        item.plan.controlsDigest === digest([identity, item.proposal]),
+    );
+    if (
+      !test ||
+      test.taskDigest !== source.digest ||
+      test.plan.memoryDigest !== memoryDigest ||
+      digest(test.plan.gate) !== digest(gate) ||
+      digest(test.plan.evaluator) !== digest(nodes.evaluate.runner)
+    )
+      throw new Error('Unplanned compiler holdout');
+    const { experimentDigest, plan } = test;
+    async function measure(side: 'baseline' | 'proposed') {
+      const revision = variants[side];
+      const variantDigest = digest(revision.node);
+      if (variantDigest !== plan.variants[side]) throw new Error('RSI variant mismatch');
+      for (const text of revision.texts) await blobs.putBytes(Buffer.from(text));
+      const arm = await cohort.runArm(digest([experimentDigest, side]), sourceCheckpoint, () =>
+        compilerOptWorkerOperations(worker, blobs, { ...nodes, generate: revision.node }, options),
+      );
+      const report = await readCompilerPromptReport(arm, gate.evalSpecDigest, ref =>
+        worker.resolveArtifact(ref),
+      );
+      return {
+        candidate: arm.candidate,
+        evaluation: arm.evaluation,
+        report,
+        sourceCheckpoint,
+        experimentDigest,
+        variantDigest,
+      };
+    }
+    return { baseline: await measure('baseline'), proposed: await measure('proposed') };
+  }
+
+  return { holdout: structuredClone(holdout), run };
+}

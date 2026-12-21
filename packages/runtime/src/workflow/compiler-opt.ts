@@ -35,6 +35,7 @@ interface Winner {
 /** Operations must return authenticated succeeded receipts from the trusted executor.
  * Each operation key must commit once; retrying the key must return the same receipt. */
 export interface CompilerOptExecutor {
+  readonly memory?: { readonly digest: string; readonly readOnly: boolean };
   prepare(input: Operation): Promise<CompilerArtifact>;
   generate(
     input: Operation & {

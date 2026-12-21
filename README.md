@@ -9,10 +9,10 @@ ADF 是基于 LangGraph JS 的本机 Agent 执行与评测框架。以编译优�
 | 核心诉求 | 负责的层与组件 | 当前能力与边界 |
 |---|---|---|
 | **流程管控** | L2 Workflow Host · L3 [StateGraph](packages/runtime/src/workflow/compiler-opt.ts) | 显式状态转换、条件路由、有界迭代、人工审批和检查点恢复。给定相同的执行结果和审批决定，模板按固定规则推进。模型输出可能变化。 |
-| **资产统筹** | L5 [AssetRef](packages/kernel/src/types.ts) 与 CAS · L4 [Compiler](packages/runtime/src/compiler.ts) 和 RunnerPlugin | 资产按 ID、版本和内容摘要引用，编译时核验并显式注入。[Codex](packages/runtime/src/plugins/codex.ts) 支持 Prompt、Skill、Memory。当前 YAML 只开放 Prompt 和 Memory，版本固定为 1，按摘要区分内容。尚无统一发布或自动记忆治理。 |
+| **资产统筹** | L5 [AssetRef](packages/kernel/src/types.ts) 与 CAS · L4 [Compiler](packages/runtime/src/compiler.ts) 和 RunnerPlugin | [Codex](packages/runtime/src/plugins/codex.ts) 支持按摘要绑定 Prompt、Skill 和静态 Memory。内置工作流和嵌入式 SDK 可启用[跨运行反馈](docs/design/workflow-memory.md)，按角色冻结目录，由 Agent 按需 Recall。默认使用本地记录，可选接入 [Hindsight](docs/design/workflow-memory.md#可选-hindsight)。 |
 | **安全防护** | L2 [HostPolicy](packages/runtime/src/policy.ts) · L4 [TaskWorker](packages/runtime/src/worker/task-worker.ts) 和 [LocalProcessBackend](packages/runtime/src/worker/local-backend.ts) | 宿主单向授予节点和凭据权限，监管进程与独立工作区。Agent 和 Candidate 分别要求对应的 OS 隔离。普通 Shell 执行宿主审核的命令，不能假定它具有相同的沙箱边界。 |
 | **外部交互（A2X）** | L1 [Python / stdio](clients/README.md) · L4 [RunnerPlugin 与 ExecutionCapabilities](packages/plugin-sdk/src/types.ts) · L5 ArtifactRef | 外部程序按登记的配置调用 ADF。工作流通过受管命令和产物引用对接 Agent、编译器与评测器。业务系统需要专用适配器，外部写入的幂等和对账由集成方保证。 |
-| **可观测与自我改进（RSI）** | 跨层 [OTel](docs/engineering/tracing.md) · L5 [ReceiptStore](packages/runtime/src/storage/receipt-store.ts) 与 [EvaluationEvidence](packages/experiment/src/evidence.ts) · [EvalGate](packages/experiment/src/gate.ts) | 追踪节点与执行耗时，按版本、摘要和血缘归因。用检查点、回执和报告离线复核，在受控实验中独立验收。暂不提供通用全事件 Replay 或策略自动晋升。 |
+| **可观测与自我改进（RSI）** | [OTel](docs/engineering/tracing.md) · [ReceiptStore](packages/runtime/src/storage/receipt-store.ts) · [评测证据](packages/experiment/src/evidence.ts) · [EvalGate](packages/experiment/src/gate.ts) | 通过状态和 Inspector 区分目录、实际 Recall 和反馈写入。[宿主 RSI](docs/design/workflow-rsi.md) 从开发证据提名，独立留出验收，显式发布或回滚节点 Prompt 和 Skill。新运行按摘要选用。 |
 
 [一次运行如何推进](docs/architecture/overview.md) · [本机运行指南](docs/design/workflow-host.md) · [Python 客户端](clients/README.md)
 

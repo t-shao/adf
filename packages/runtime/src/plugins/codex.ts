@@ -10,6 +10,7 @@ import {
   type PluginExecuteResult,
   type RunnerPlugin,
 } from '@adf/plugin-sdk';
+import { type AgentMemory, validMemoryPort } from './agent-memory.js';
 import { validateAgentBlob } from './agent-output.js';
 import { normalizeSafeRelative, pointers } from './process-envelope.js';
 
@@ -24,6 +25,7 @@ interface CodexOutput {
 }
 
 interface CodexConfig {
+  readonly memory?: unknown;
   readonly executable?: string;
   readonly sandbox?: 'read-only' | 'workspace-write';
   readonly model?: string;
@@ -54,6 +56,8 @@ function validConfig(
 ): boolean {
   if (
     node.activationMode !== 'explicit' ||
+    (config.memory !== undefined &&
+      !validMemoryPort(node.inputs, config.inputFiles, config.stdinInputs)) ||
     (config.executable !== undefined &&
       (typeof config.executable !== 'string' ||
         !(config.executable === 'codex' || isAbsolute(config.executable)))) ||
@@ -120,8 +124,13 @@ function body(input: PluginCompileInput, ref: AssetRef): string {
   return resolved.content;
 }
 
-function compile(input: PluginCompileInput): CompiledEnvelope {
+function compile(input: PluginCompileInput, run?: AgentMemory): CompiledEnvelope {
   const config = input.config as unknown as CodexConfig;
+  if (config.memory !== undefined && !run) throw new Error('Missing approved memory run');
+  const memory =
+    config.memory === undefined
+      ? undefined
+      : run!.authorize(input.nodeId, input.bindings, config.memory);
   const codexVersion = input.frozenToolchainFacts?.codexVersion;
   if (!codexVersion) {
     throw new Error('Codex version not frozen by Runtime');
@@ -131,6 +140,7 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
     ...(config.promptRef ? [body(input, config.promptRef)] : []),
     ...(config.skills ?? []).map(ref => body(input, ref)),
     ...(config.memories ?? []).map(ref => body(input, ref)),
+    memory?.catalog ?? '',
     ...Object.entries(config.inputFiles ?? {})
       .filter(([port]) => input.bindings.some(binding => binding.consumerPort === port))
       .map(([port, path]) => `Input ${port}: ${normalizeSafeRelative(path)}`),
@@ -152,6 +162,9 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
     ...(input.logicalWorkspaceSpec ? { workspaceSpec: input.logicalWorkspaceSpec } : {}),
     toolPermissions: {
       ...input.permissionPolicy,
+      ...(memory
+        ? { memory: { role: input.nodeId, digest: memory.digest, limits: memory.limits } }
+        : {}),
       codex: {
         sandbox: config.sandbox ?? 'workspace-write',
         ...(input.runMode === 'debug'
@@ -234,8 +247,10 @@ async function collect(
 async function execute(
   envelope: CompiledEnvelope,
   capabilities: ExecutionCapabilities,
+  memory?: AgentMemory,
 ): Promise<PluginExecuteResult> {
   const config = configOf(envelope);
+  if (config.memory !== undefined && !memory) throw new Error('Missing approved memory run');
   for (const [port, path] of Object.entries(config.inputFiles ?? {})) {
     const binding = envelope.inputs.find(binding => binding.consumerPort === port);
     if (!binding) {
@@ -263,27 +278,36 @@ async function execute(
   const stdin = config.stdinInputs?.length
     ? await stdinPrompt(envelope, config.stdinInputs, capabilities)
     : undefined;
-  const result = await capabilities.runManagedProcess({
-    executable: String(envelope.payload.executable),
-    args: [
-      'exec',
-      '--skip-git-repo-check',
-      '--ephemeral',
-      '--ignore-user-config',
-      '--ignore-rules',
-      '-s',
-      config.sandbox ?? 'workspace-write',
-      '-C',
-      capabilities.workspaceDir,
-      '-o',
-      join(capabilities.workspaceDir, lastMessage),
-      ...(config.model ? ['-m', config.model] : []),
-      ...(stdin === undefined ? ['--', envelope.instructions ?? ''] : ['-']),
-    ],
-    ...(stdin === undefined ? {} : { stdin }),
-    timeoutMs: config.timeoutMs ?? DEFAULT_CODEX_TIMEOUT_MS,
-  });
-  return collect(envelope, result, capabilities);
+  const server =
+    memory && config.memory !== undefined
+      ? await memory.start(envelope, capabilities.attemptId)
+      : undefined;
+  try {
+    const result = await capabilities.runManagedProcess({
+      executable: String(envelope.payload.executable),
+      args: [
+        'exec',
+        ...(server ? ['-c', `mcp_servers.memory={url="${server.url}", required=true}`] : []),
+        '--skip-git-repo-check',
+        '--ephemeral',
+        '--ignore-user-config',
+        '--ignore-rules',
+        '-s',
+        config.sandbox ?? 'workspace-write',
+        '-C',
+        capabilities.workspaceDir,
+        '-o',
+        join(capabilities.workspaceDir, lastMessage),
+        ...(config.model ? ['-m', config.model] : []),
+        ...(stdin === undefined ? ['--', envelope.instructions ?? ''] : ['-']),
+      ],
+      ...(stdin === undefined ? {} : { stdin }),
+      timeoutMs: config.timeoutMs ?? DEFAULT_CODEX_TIMEOUT_MS,
+    });
+    return collect(envelope, result, capabilities);
+  } finally {
+    server?.close();
+  }
 }
 
 export const codexPlugin: RunnerPlugin = {
@@ -297,3 +321,11 @@ export const codexPlugin: RunnerPlugin = {
   execute,
   collectResult: collect,
 };
+
+export function codexWithMemory(memory: AgentMemory): RunnerPlugin {
+  return {
+    ...codexPlugin,
+    compile: input => compile(input, memory),
+    execute: (envelope, capabilities) => execute(envelope, capabilities, memory),
+  };
+}

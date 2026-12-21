@@ -37,8 +37,10 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 [组件总览](../../README.md#分层组件架构)按职责分层。扩展时先定位流程、能力适配、执行环境或评测标准中需要变化的部分。
 
 - L1 CLI、stdio、Inspector 将请求交给 L2 Workflow Host。JS/TS 嵌入方也可以通过 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 组合组件，此时由嵌入方承担宿主授权和审批责任。
-- L3 工作流通过操作接口请求任务，只看到受限的 `WorkflowWorker`。L4 的 `TaskWorker` 负责核对任务身份、调用编译器、检查回执与产物。它依赖 `ExecutionBackend` 契约，进程监管和工作区管理留在本机后端。
+- L3 工作流通过 `WorkflowWorker` 请求任务。启用反馈时，[`WorkflowMemory`](../../packages/runtime/src/workflow/feedback.ts) 负责绑定输入、核对产物和提交验证结果。L4 的 `TaskWorker` 负责核对任务身份、调用编译器、检查回执与产物。它依赖 `ExecutionBackend` 契约，进程监管和工作区管理留在本机后端。
 - L5 共享版本化引用和持久化证据。资产存储在按内容寻址的 CAS 中，运行清单和执行信封绑定输入。流程恢复读取图检查点，外部操作核对回执，受控实验复核产物与报告。
+- [项目宿主](../../packages/runtime/src/host/project.ts) 组合 [Memory](../design/workflow-memory.md) 和 [RSI](../design/workflow-rsi.md)。两者共享[开发证据](../../packages/runtime/src/host/feedback/evidence.ts)，保持同一事务内的复核和发布。Memory 按角色冻结目录与详情，Agent 适配器只获得目录授权和只读 Recall 工具。状态与 Inspector 区分选入目录、实际读取、拒绝和反馈写入。
+- RSI 只读有效开发证据，单独追加提案、评审与发布记录。受控对照固定两侧输入与只读记忆，独立核验报告。通过后由所有者显式发布或回滚节点 Prompt 和 Skill。新运行按发布摘要选用，仍须授权实际节点和信封。
 - `@adf/runtime` 组合图工厂、插件和宿主执行能力。`@adf/plugin-sdk` 定义插件接口，`@adf/experiment` 定义提案与验收规则。二者依赖零运行时依赖的 `@adf/kernel`，后者保留数据、摘要、校验和证据投影。调度已交给 LangGraph。
 - 宿主掌握凭据、权限、隔离和启动许可。图并行度只控制流程推进，设备排队、配额与独占属于执行后端。LangGraph JS 1.8.1 动态 Send 可能在 `maxConcurrency: 1` 下漏派，维持该组合的拒绝规则。
 - [GEPA](../../benchmarks/gepa-compiler-prompt/README.md) 仅用开发证据提出策略，留出评测独立进行。完整开发记录由宿主持久保存。当前基准不默认将整段会话注入反思。[可选 OTel](../engineering/tracing.md) 只输出观测信号，关闭或丢失采样不改变调度、恢复与验收。
@@ -49,7 +51,7 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 
 1. **实现插件。** 按 `id@version` 实现 `validateConfig`、纯函数 `compile` 和 `execute`。可选 `dryRun` 只读，`collectResult` 只恢复结果，禁止重新执行。命令参数、输入资产和输出解析留在插件内。Shell 等普通命令由[注册表](../../packages/runtime/src/plugins/registry.ts)直接登记。
 2. **声明 Agent 的宿主适配。** 在[受信适配器目录](../../packages/runtime/src/plugins/agent-adapters.ts)登记插件、模板能力、凭据作用域、工具链探测、隔离启动与清理路径。编译器冻结工具链事实，执行器按同一版本准备进程，取消路径也按该描述清理。已知 Agent 的未知版本拒绝执行。宿主代码随构建发布，工作流无权加载新适配器或传入启动钩子。
-3. **单独授权。** [准入清单](../../packages/runtime/src/host/runner-identities.ts)固定 Runner 版本。[宿主准入规则](../../packages/runtime/src/host/runner-policy.ts)决定哪些版本可以执行和产生可评测候选。注册 AGY 可以验证、编译其配置，不能获得 Codex 授权。当前 Agent 只准入 Codex@1。CLI、Inspector 和 stdio 统一按 Runner ID 绑定程序和凭据，见[本机授权与审批](../design/workflow-host.md#agent-授权与审批)。审批身份包含版本，运行清单另绑定路径和文件摘要。
+3. **单独授权。** [准入清单](../../packages/runtime/src/host/runner-identities.ts)固定 Runner 版本和允许的 `memory`、`textAssets` 输入。离线评审只读这份声明。宿主仅为获准使用 Memory 且本次已授权的 Agent 绑定 `withMemory` 适配器。[宿主准入规则](../../packages/runtime/src/host/runner-policy.ts)决定哪些版本可以执行和产生可评测候选。注册 AGY 可以验证、编译其配置，不能获得 Codex 授权。当前 Agent 只准入 Codex@1。CLI、Inspector 和 stdio 统一按 Runner ID 绑定程序和凭据，见[本机授权与审批](../design/workflow-host.md#agent-授权与审批)。审批身份包含版本，运行清单另绑定路径和文件摘要。
 
 嵌入运行时使用 `new Compiler(registry, blobs, { toolchains: { codex: { executables: [path] } } })`。每个适配器的 `bind` 独立创建探测与启动函数，工具链只接受显式配置的程序。策略与 Git 验证器分别通过 `policy`、`gitVerifier` 选项传入。启动 Codex 时，TaskWorker 另需 `RunnerGrants` 中的 `{ codex: { executable: path } }` 授权。Shell 与评测器仍需通过宿主节点准入。
 

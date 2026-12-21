@@ -6,6 +6,8 @@ import { computeCanonicalDigest, type ExecStepNode, type WorkflowBundle } from '
 import { RpcFault } from '@adf/protocol';
 import type { PolicyProvider } from './compiler.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
+import { declaredTopics } from './host/agent-inputs.js';
+import { type MemoryPolicy, memoryPolicy } from './host/memory/policy.js';
 import { type AdapterDebugCredentials, agentAdapters } from './plugins/agent-adapters.js';
 import { isEvaluator } from './plugins/evaluators.js';
 import type { BlobStore } from './storage/blob-store.js';
@@ -256,6 +258,7 @@ export function assertTrustedOnlyBundle(policy: TrustedOnlyPolicy, bundle: Workf
 }
 
 export interface HostPolicy {
+  readonly memory?: MemoryPolicy;
   readonly policy: PolicyProvider;
   readonly allowsExecutionNode?: (node: ExecStepNode, blobs: BlobStore | undefined) => boolean;
   readonly debugCredentials: AdapterDebugCredentials;
@@ -289,6 +292,7 @@ export function loadHostPolicy(path: string): HostPolicy {
         'debugCredentials',
         'deployment',
         'trustedBundles',
+        'memory',
       ].includes(key),
     ) ||
     (raw.deployment !== undefined &&
@@ -298,6 +302,7 @@ export function loadHostPolicy(path: string): HostPolicy {
     (raw.deployment === 'trusted-only'
       ? !Array.isArray(raw.trustedBundles) || !raw.trustedBundles.every(isDigest)
       : raw.trustedBundles !== undefined) ||
+    (raw.memory !== undefined && raw.deployment !== undefined && raw.deployment !== 'standard') ||
     !Array.isArray(raw.trustedExecution) ||
     !raw.trustedExecution.every(validRule) ||
     (raw.trustedEvaluators !== undefined &&
@@ -308,6 +313,7 @@ export function loadHostPolicy(path: string): HostPolicy {
   const rules: readonly TrustedNode[] = raw.trustedExecution;
   const evaluators = raw.trustedEvaluators as readonly string[] | undefined;
   const debugCredentials = readCredentials(raw.debugCredentials);
+  const memory = raw.memory === undefined ? undefined : memoryPolicy(raw.memory);
   const unisolated =
     raw.deployment === 'unisolated'
       ? readUnisolatedConsent(join(dirname(path), 'consent.json'))
@@ -315,6 +321,14 @@ export function loadHostPolicy(path: string): HostPolicy {
   const allowsExecutionNode = (node: ExecStepNode, blobs: BlobStore | undefined): boolean => {
     if (node.runner.id === 'builtin:router' && node.runner.version === 1) return true;
     if (!trustedNode(node, rules)) return false;
+    if (node.config.memory !== undefined) {
+      if (!memory) return false;
+      try {
+        declaredTopics(node, memory.topics);
+      } catch {
+        return false;
+      }
+    }
     if (evaluators === undefined) return true;
     if (
       !isEvaluator(node.runner) &&
@@ -341,6 +355,7 @@ export function loadHostPolicy(path: string): HostPolicy {
     policy,
     allowsExecutionNode,
     debugCredentials,
+    ...(memory === undefined ? {} : { memory }),
     ...(unisolated === undefined ? {} : { unisolated }),
     ...(raw.deployment === 'trusted-only'
       ? {

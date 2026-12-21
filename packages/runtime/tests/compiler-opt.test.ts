@@ -5,6 +5,7 @@ import {
   type CompilerOptSpec,
   createCompilerOptGraph,
 } from '../src/workflow/compiler-opt.js';
+import { createCompilerPromptCohort } from '../src/workflow/compiler-prompt-pair.js';
 
 const ref = (id: string, digest = 'a'.repeat(64)) => ({ id, version: 1, digest });
 const spec: CompilerOptSpec = {
@@ -113,4 +114,41 @@ it('rejects wrong candidate identity even when both artifacts have the same byte
     createCompilerOptGraph(executor, new MemorySaver()).invoke({ spec }, config),
   ).rejects.toThrow('attribution mismatch');
   expect(executor.consume).not.toHaveBeenCalled();
+});
+
+it('requires a single read-only development snapshot before dispatching any controlled arm', async () => {
+  const executor = fixture([1]);
+  const memoryDigest = 'e'.repeat(64);
+  expect(() =>
+    createCompilerPromptCohort('c'.repeat(64), spec, new MemorySaver(), executor.prepare, [
+      memoryDigest,
+    ] as unknown as string),
+  ).toThrow(/identity/);
+  const cohort = createCompilerPromptCohort(
+    'c'.repeat(64),
+    spec,
+    new MemorySaver(),
+    executor.prepare,
+    memoryDigest,
+  );
+  const checkpoint = await cohort.prepareSource();
+  for (const memory of [
+    { digest: memoryDigest, readOnly: false },
+    { digest: 'd'.repeat(64), readOnly: true },
+  ]) {
+    await expect(
+      cohort.runArm('proposed', checkpoint, () => ({ ...executor, memory })),
+    ).rejects.toThrow(/read-only/);
+  }
+  await expect(cohort.runArm('baseline', checkpoint, () => executor)).rejects.toThrow(/read-only/);
+  expect(executor.generate).not.toHaveBeenCalled();
+  const shared: CompilerOptExecutor = {
+    ...executor,
+    memory: { digest: memoryDigest, readOnly: true },
+    generate: async input => ({ ...(await executor.generate(input)), memoryDigest }),
+  };
+  const result = await cohort.runArm('baseline', checkpoint, () => shared);
+  expect(result.candidate.memoryDigest).toBe(memoryDigest);
+  expect(executor.evaluate).toHaveBeenCalledTimes(1);
+  expect((await cohort.readArm('baseline', checkpoint)).candidate.memoryDigest).toBe(memoryDigest);
 });

@@ -4,6 +4,7 @@ export { Compiler } from '../compiler.js';
 export { withWorkflowOtel } from '../observability/otel.js';
 export { linkWorkflowRun } from '../observability/trace-run.js';
 export { traceApproval, traceDevelopment, traceOperation } from '../observability/tracing.js';
+export type { MemoryLimits } from '../plugins/agent-memory.js';
 export { PluginRegistry } from '../plugins/registry.js';
 export { deploymentOf, loadHostPolicy } from '../policy.js';
 export { BlobStore } from '../storage/blob-store.js';
@@ -26,6 +27,7 @@ export type {
   WorkerPort,
 } from '../worker/worker-port.js';
 export { createBugTriageGraph } from '../workflow/bug-triage.js';
+export { prepareCompilerHoldout } from '../workflow/compiler-holdout.js';
 export { type CompilerOptSpec, createCompilerOptGraph } from '../workflow/compiler-opt.js';
 export {
   bugTriageWorkerOperations,
@@ -33,7 +35,43 @@ export {
   evaluationOperation,
   type WorkflowWorker,
 } from '../workflow/worker-operations.js';
+export { withMemory } from './agent-inputs.js';
+export type {
+  DevelopmentEvidence,
+  DevelopmentExport,
+  FeedbackDocument,
+  MemoryObservation,
+  MemoryScope,
+  MemorySelection,
+  StrategyEvidence,
+} from './feedback/evidence.js';
+export type { TransferResolution } from './feedback/ledger.js';
+export {
+  type MemoryActivity,
+  readMemoryActivity,
+  recordMemoryActivity,
+} from './memory/activity.js';
+export type { RecallEvent, SelectionCounts } from './memory/catalog.js';
+export type { MemoryEvent, MemoryObserver } from './memory/events.js';
+export type { MemoryPolicy } from './memory/policy.js';
+export type {
+  AsyncMemoryProvider,
+  MemoryProvider,
+  MemoryQuery,
+  MemoryRecord,
+} from './memory/provider.js';
+export { type MemoryManifest, MemoryRun, type MemoryRunRequest } from './memory/run.js';
+export { MemoryHost, type ProjectMemory } from './project.js';
 export { ExecutionDeclined } from './review.js';
+export type { AssetChange, Revision, RsiTarget } from './rsi/assets.js';
+export type { FrozenHoldout, Holdout, HoldoutPair } from './rsi/gate.js';
+export type { OwnerDecision, RsiProposal, RsiRelease, RsiReview } from './rsi/journal.js';
+export type { ProjectRsi, RsiRequest } from './rsi/project.js';
+export {
+  assessStrategy,
+  type StrategyRule,
+  type StrategyScope,
+} from './rsi/strategy.js';
 export { admittedAgent, commandRunner, evaluationRunner } from './runner-identities.js';
 export {
   admittedRunner,

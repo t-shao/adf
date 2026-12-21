@@ -5,17 +5,22 @@ import { evaluators } from './evaluators.js';
 import { routerPlugin } from './router.js';
 import { shellExecPlugin } from './shell-exec.js';
 
+const builtins = [routerPlugin, shellExecPlugin, ...evaluators];
+const defaults = [...builtins, ...agentAdapters.map(adapter => adapter.plugin)];
+
 export class PluginRegistry {
   private readonly plugins = new Map<string, RunnerPlugin>();
 
-  constructor(
-    plugins: readonly RunnerPlugin[] = [
-      routerPlugin,
-      shellExecPlugin,
-      ...evaluators,
-      ...agentAdapters.map(adapter => adapter.plugin),
-    ],
-  ) {
+  static withAgents(bind: (plugin: RunnerPlugin) => RunnerPlugin) {
+    return new PluginRegistry([...builtins, ...agentAdapters.map(adapter => bind(adapter.plugin))]);
+  }
+
+  /** Compatibility for hosts that supply their own Codex plugin. */
+  static withCodex(plugin: RunnerPlugin) {
+    return PluginRegistry.withAgents(current => (current.id === 'codex' ? plugin : current));
+  }
+
+  constructor(plugins: readonly RunnerPlugin[] = defaults) {
     for (const plugin of plugins) {
       const key = this.key(plugin);
       if (this.plugins.has(key)) {
