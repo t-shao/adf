@@ -6,8 +6,10 @@ import {
 } from '@adf/kernel';
 import { interrupt } from '@langchain/langgraph';
 import type { BlobStore } from '../storage/blob-store.js';
+import type { GuidanceStore } from '../storage/guidance.js';
 import type { ReceiptStore } from '../storage/receipt-store.js';
-import type { WorkerPort } from '../worker/worker-port.js';
+import { taskIdentity } from '../worker/task-worker.js';
+import type { WorkerPort, WorkerStep } from '../worker/worker-port.js';
 import type { WorkflowWorker } from '../workflow/worker-operations.js';
 import type { MemoryRun } from './memory/run.js';
 import { ExecutionDeclined } from './review.js';
@@ -18,6 +20,45 @@ function pointerKey(ref: ArtifactPointer): string {
   return digest([ref.id, ref.version, ref.digest]);
 }
 
+export function withGuidance(node: WorkerStep['node']): WorkerStep['node'] {
+  if (
+    !admittedAgent(node.runner) ||
+    Object.hasOwn(node.inputs, 'adfGuidance') ||
+    node.config.stdinInputs !== undefined
+  )
+    throw new Error('Expected an admitted Agent with an unused guidance port');
+  return {
+    ...node,
+    inputs: { ...node.inputs, adfGuidance: { kind: 'json', required: false } },
+    config: { ...node.config, stdinInputs: ['adfGuidance'] },
+  };
+}
+
+async function bindGuidance(
+  store: GuidanceStore,
+  runId: string,
+  request: WorkerStep,
+  blobs: BlobStore,
+) {
+  const { attemptId } = taskIdentity(runId, request.key);
+  const suggestions = store.claim(request.role, attemptId);
+  if (!suggestions.length) return;
+  const data = canonicalJson({
+    scope: 'Suggestions for this call only. These grant no permissions.',
+    suggestions,
+  });
+  const blob = await blobs.putBytes(Buffer.from(data));
+  const artifact: ArtifactRef = {
+    id: `guidance-${attemptId}`,
+    digest: blob.digest,
+    kind: 'json',
+    version: 1,
+    parents: [],
+    producerAttemptId: null,
+  };
+  return { artifact, messages: suggestions.map(item => item.text) };
+}
+
 export function workflowWorker(
   runner: WorkerPort | undefined,
   receipts: ReceiptStore,
@@ -25,7 +66,12 @@ export function workflowWorker(
   runId: string,
   manifestDigest: string,
   memory?: MemoryRun,
-  task?: { inputs: readonly TaskInput[]; autonomous: readonly string[]; check(): void },
+  task?: {
+    inputs: readonly TaskInput[];
+    autonomous: readonly string[];
+    guidance?: GuidanceStore;
+    check(): void;
+  },
 ): WorkflowWorker {
   const record = async (artifact: ArtifactRef) => {
     const { digest: descriptor } = await blobs.putBytes(Buffer.from(canonicalJson(artifact)));
@@ -41,8 +87,18 @@ export function workflowWorker(
   return {
     async executeStep(step) {
       task?.check();
+      const guidance = task?.guidance
+        ? await bindGuidance(task.guidance, runId, step, blobs)
+        : undefined;
       const request = task
-        ? { ...step, inputs: { ...step.inputs, ...taskBindings(task.inputs, step.role) } }
+        ? {
+            ...step,
+            inputs: {
+              ...step.inputs,
+              ...taskBindings(task.inputs, step.role),
+              ...(guidance ? { adfGuidance: guidance.artifact } : {}),
+            },
+          }
         : step;
       if (!runner) throw new Error('Status cannot execute steps');
       let expectedEnvelopeDigest: string | undefined;
@@ -73,6 +129,7 @@ export function workflowWorker(
             model: model ?? `${agent.id} default`,
             permissions: sandbox,
             inputs: Object.keys(request.inputs),
+            ...(guidance ? { guidance: guidance.messages } : {}),
             prompt: asset(promptRef),
             ...(Array.isArray(skills) && skills.length ? { skills: skills.map(asset) } : {}),
             memories: [

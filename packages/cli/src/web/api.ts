@@ -61,6 +61,19 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, app:
     if (!body || Object.keys(body).length !== 1) return send(response, 400, 'Invalid view');
     return json(response, app.saveView(body.view));
   }
+  if (request.method === 'POST' && id && operation === 'suggest' && app.grants.guidance) {
+    const body = await jsonBody(request, 4096).catch(() => undefined);
+    if (
+      !body ||
+      typeof body.key !== 'string' ||
+      !/^[0-9a-f-]{36}$/.test(body.key) ||
+      typeof body.text !== 'string' ||
+      (body.role !== undefined && typeof body.role !== 'string') ||
+      Object.keys(body).some(key => !['key', 'text', 'role'].includes(key))
+    )
+      return send(response, 400, 'Invalid suggestion');
+    return json(response, await app.suggest(id, `web/v1/${body.key}`, body.text, body.role));
+  }
   const action = path === '/api/workspace/runs' ? 'run' : operation;
   if (
     request.method !== 'POST' ||
@@ -112,6 +125,7 @@ export async function workspaceRequest(
       return send(response, 413, 'Use the CLI for this file');
     if (code === 'invalid_params') return send(response, 400, 'Invalid request');
     if (code === 'driver_busy') return json(response, { error: 'busy' }, 409);
+    if (code === 'idempotency_conflict') return json(response, { error: 'conflict' }, 409);
     if (code === 'stale_conflict') return json(response, { error: 'stale' }, 409);
     return json(response, { error: 'unconfirmed' }, 409);
   }

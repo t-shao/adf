@@ -16,12 +16,16 @@ import type {
   WorkerPort,
 } from './worker-port.js';
 
+export function taskIdentity(runId: string, operation: string) {
+  const key = computeCanonicalDigest(['adf.task/v1', runId, operation]);
+  return { key, attemptId: `attempt-${key}` };
+}
+
 function identity(request: TaskRequest) {
   if (!request.runId || !request.key || !/^[a-f0-9]{64}$/.test(request.manifestDigest))
     throw new Error('Task worker requires a bound owner request');
   // Keep existing durable IDs across backend refactoring.
-  const key = computeCanonicalDigest(['adf.task/v1', request.runId, request.key]);
-  return { key, attemptId: `attempt-${key}` };
+  return taskIdentity(request.runId, request.key);
 }
 
 function bind(request: TaskRequest, envelopeDigest: string, bindings: BackendTask['bindings']) {

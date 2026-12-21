@@ -20,7 +20,7 @@ export function dismiss() {
   current?.remove();
 }
 
-function show(title: string, ...content: HTMLElement[]) {
+export function show(title: string, ...content: HTMLElement[]) {
   dismiss();
   const heading = el('h2', '', title);
   heading.id = 'dialog-title';
@@ -196,6 +196,8 @@ export function help(data: Dashboard) {
   const grants = data.grants;
   const allowed = [
     grants.run && '启动',
+    grants.views && '保存视图',
+    grants.guidance && '发送建议',
     grants.decide && '审批',
     grants.resume && '继续',
     grants.cancel && '停止',

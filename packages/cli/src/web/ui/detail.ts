@@ -2,6 +2,7 @@ import type { Dashboard, Output, RunDetail, Stage } from '../contracts.js';
 import { agentPreview } from './approval.js';
 import { trend } from './chart.js';
 import { badge, button, el, icon, link, writeButton } from './elements.js';
+import { type SendSuggestion, suggest, suggestionHistory } from './guidance.js';
 import {
   currentRound,
   description,
@@ -22,6 +23,7 @@ import { timeline } from './timeline.js';
 
 export interface Operations {
   start: OpenPreset;
+  suggest: SendSuggestion;
   act: (choice: 'approve' | 'reject' | 'resume' | 'cancel') => void;
   download: (digest: string, name: string) => void;
   preview: (output: Output, name: string) => void;
@@ -203,6 +205,9 @@ export function runPage(
     menu.append(
       writeButton('再运行一次', () => ops.start(preset), 'button small', 'refresh', 'start'),
     );
+  const inbox = run.guidance;
+  if (inbox && !inbox.closed && data.access === 'write' && data.grants.guidance)
+    menu.append(button('提供建议', () => suggest(inbox, ops.suggest), 'button small', 'plus'));
   if (run.canCancel && !run.phase.startsWith('cancel_'))
     menu.append(
       writeButton('停止任务', () => ops.act('cancel'), 'plain destructive', 'stop', 'cancel'),
@@ -250,5 +255,6 @@ export function runPage(
     }
     if (run.memory) page.append(experience(run.memory));
   }
+  if (inbox?.messages.length) page.append(suggestionHistory(inbox));
   return page;
 }

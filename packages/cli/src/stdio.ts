@@ -15,12 +15,13 @@ import { RunCatalog } from './analysis/catalog.js';
 import { query } from './analysis/model.js';
 import { listViews, resolveView, saveView } from './analysis/views.js';
 import { submission } from './task-request.js';
-import { executeWorkflowHost, workflowOutputs } from './workflow-host.js';
+import { executeWorkflowHost, suggestWorkflow, workflowOutputs } from './workflow-host.js';
 import { submissionId, Workspace } from './workspace.js';
 
 type Params = Readonly<Record<string, unknown>>;
 const extensions = {
   'workflow.submit': 'write',
+  'workflow.suggest': 'write',
   'workflow.query': 'read',
   'workflow.views': 'read',
   'workflow.save_view': 'write',
@@ -62,6 +63,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
           workflow: WORKFLOW_VERSION,
           tasks: 'adf.task/v1',
           views: 'adf.view/v1',
+          guidance: 'adf.guidance/v1',
           blobStaging: false,
           preview: false,
           durableExecution: true,
@@ -114,6 +116,15 @@ class WorkflowRpcHandler implements RpcMethodHandler {
       return executeWorkflowHost({
         action: method === 'workflow.status' ? 'status' : 'resume',
         ...owner,
+      });
+    }
+    if (method === 'workflow.suggest') {
+      only(params, ['runId', 'idempotencyKey', 'text', 'role']);
+      if (typeof params.text !== 'string') throw new RpcFault('invalid_params');
+      return suggestWorkflow(owner, {
+        key: text(params, 'idempotencyKey'),
+        text: params.text,
+        ...(params.role === undefined ? {} : { role: text(params, 'role') }),
       });
     }
     if (method === 'workflow.decide') {

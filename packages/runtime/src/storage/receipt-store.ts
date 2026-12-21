@@ -5,8 +5,8 @@ import { canonicalJson, computeCanonicalDigest } from '@adf/kernel';
 import type { ExecutionRow } from '../execution/execution-record.js';
 import type { ExternalExecutionStore } from '../execution/external.js';
 import type { SupervisorMarker } from '../execution/supervisor.js';
-
 import type { TaskBinding, TaskState } from '../worker/worker-port.js';
+import { GuidanceStore } from './guidance.js';
 export type TaskReceipt =
   | { readonly state: 'new' | 'pending' | 'unknown'; readonly id: string }
   | { readonly state: 'completed'; readonly id: string; readonly result: unknown };
@@ -102,6 +102,10 @@ export class ReceiptStore implements ExternalExecutionStore {
         run_id TEXT PRIMARY KEY, phase TEXT NOT NULL CHECK(phase IN ('cancel_requested','cancel_needs_recovery','cancelled')));
       CREATE TABLE artifact_index (
         pointer TEXT PRIMARY KEY, descriptor TEXT NOT NULL);`);
+  }
+
+  guidance(runId: string, roles: readonly string[], initialize = false) {
+    return new GuidanceStore(this.#db, action => this.#atomic(action), runId, roles, initialize);
   }
 
   recordArtifact(pointer: string, descriptor: string): void {

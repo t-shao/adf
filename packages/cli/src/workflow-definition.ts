@@ -23,6 +23,7 @@ import {
   resolveRunnerRole,
   taskArtifact,
   taskNode,
+  withGuidance,
 } from '@adf/runtime/host';
 import {
   inputIdentity,
@@ -92,11 +93,15 @@ export function readWorkflow(
   const declared = [
     ...Object.values(ports).flatMap(port => port.roles),
     ...(task?.autonomous ?? []),
+    ...(task?.guidance ?? []),
   ];
   if (declared.some(role => !nodes.has(role))) throw new Error('Unknown task role');
   if (task?.autonomous.some(role => !admittedAgent(nodes.get(role)!.runner)))
     throw new Error('Only Agent roles may be preauthorized');
-  const extend = (role: string) => taskNode(nodes.get(role)!, role, ports);
+  function extend(role: string) {
+    const node = taskNode(nodes.get(role)!, role, ports);
+    return task?.guidance?.includes(role) ? withGuidance(node) : node;
+  }
   const bound =
     steps.kind === 'bug-triage'
       ? {
@@ -194,6 +199,7 @@ export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) 
     tools,
     inputs,
     autonomous,
+    ...(task.guidance ? [task.guidance] : []),
   ]);
   const description = {
     profile: name,
@@ -202,6 +208,7 @@ export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) 
     inputs,
     maxRounds: descriptor.maxIterations,
     autonomous,
+    ...(task.guidance ? { guidance: task.guidance } : {}),
     tools,
     trustedExecution: nodes.map(node => ({ runner: node.runner, nodeDigest: digest(node) })),
   };
@@ -235,6 +242,7 @@ export function prepareTask(
     revision,
     autonomous,
     metadata: request.metadata,
+    ...(profile.task.guidance ? { guidance: profile.task.guidance } : {}),
     ...(profile.task.labels ? { labels: profile.task.labels } : {}),
     budget: { rounds },
     inputs,

@@ -110,6 +110,13 @@ class Client:
     def resume(self, run_id):
         return self.call("workflow.resume", {"runId": run_id})
 
+    def suggest(self, run_id, text, *, idempotency_key, role=None):
+        self._require("guidance", "adf.guidance/v1")
+        params = {"runId": run_id, "idempotencyKey": idempotency_key, "text": text}
+        if role is not None:
+            params["role"] = role
+        return self.call("workflow.suggest", params)
+
     def decide(self, run_id, *, approval, outcome, idempotency_key):
         return self.call("workflow.decide", {"runId": run_id, "approval": approval,
                                             "outcome": outcome, "idempotencyKey": idempotency_key})

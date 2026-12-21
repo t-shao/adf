@@ -18,6 +18,7 @@ export interface TaskProfile {
   readonly inputs: TaskPorts;
   readonly autonomous: readonly string[];
   readonly labels?: Record<string, Metric>;
+  readonly guidance?: readonly string[];
   readonly authorization?: string;
 }
 
@@ -37,6 +38,7 @@ export interface TaskManifest {
   readonly budget: { rounds: number };
   readonly autonomous: readonly string[];
   readonly labels?: Record<string, Metric>;
+  readonly guidance?: readonly string[];
 }
 
 function port(root: string, raw: unknown): TaskPort {
@@ -67,7 +69,13 @@ function port(root: string, raw: unknown): TaskPort {
 }
 
 export function ownerTask(name: string, root: string, raw: unknown): TaskProfile {
-  const task = object(raw, 'task', ['inputs', 'autonomous', 'authorization', 'metrics']);
+  const task = object(raw, 'task', [
+    'inputs',
+    'autonomous',
+    'authorization',
+    'metrics',
+    'guidance',
+  ]);
   const ports = Object.entries(object(task.inputs ?? {}, 'inputs')).map(([key, value]) => {
     if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(key)) throw new Error('Invalid task input name');
     return [key, port(root, value)] as const;
@@ -80,6 +88,9 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
     throw new Error('Too many or conflicting task inputs');
   const autonomous = strings(task.autonomous ?? [], 'autonomous');
   if (autonomous.length !== new Set(autonomous).size) throw new Error('Duplicate autonomous role');
+  const guidance = task.guidance === undefined ? undefined : strings(task.guidance, 'guidance');
+  if (guidance && (!guidance.length || new Set(guidance).size !== guidance.length))
+    throw new Error('Specify one or more distinct Agent roles for guidance');
   const authorization =
     task.authorization === undefined ? undefined : string(task.authorization, 'authorization');
   if (authorization && (!autonomous.length || !/^[a-f0-9]{64}$/.test(authorization)))
@@ -90,6 +101,7 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
     ...(task.metrics === undefined ? {} : { labels: readMetrics(task.metrics) }),
     autonomous,
     ...(authorization ? { authorization } : {}),
+    ...(guidance ? { guidance } : {}),
   };
 }
 

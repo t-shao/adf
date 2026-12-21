@@ -8,6 +8,7 @@ const inputNames: Record<string, string> = {
   diagnosis: '诊断',
   previous: '上轮修复',
   incumbent: '当前最佳方案',
+  adfGuidance: '本次建议',
   adfMemory: '经验目录',
 };
 
@@ -119,6 +120,12 @@ export function agentPreview(agent: AgentPreview) {
       el('span', '', permission),
     ),
     el('p', 'muted', `将使用${inputs.join('、') || '预设任务资料'}。授权仅对本次调用有效。`),
+    agent.guidance?.length &&
+      fold(
+        '本次调用将收到的建议',
+        'suggestions-approval',
+        ...agent.guidance.map(message => el('p', 'suggestion-text', message)),
+      ),
     fold(
       '查看完整指令',
       'prompt',

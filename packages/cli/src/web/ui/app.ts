@@ -144,6 +144,17 @@ function operations(data: Dashboard, run?: RunDetail): Operations {
       if (sending.has('start')) return;
       choosePreset(data, item => submit(() => api.start(item)), preset, Boolean(run));
     },
+    suggest: async (role, text, key) => {
+      if (!run || !connected || root.classList.contains('offline')) throw new Error('Disconnected');
+      try {
+        await api.suggest(run.id, text, role, key);
+        if (run.id === lastSelection) note('建议已记录，下一次匹配的调用将收到它。');
+        void load();
+      } catch (error) {
+        sessionExpired(error);
+        throw error;
+      }
+    },
     act: choice => {
       if (!run) return;
       const perform = () => {

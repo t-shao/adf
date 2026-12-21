@@ -79,6 +79,8 @@ export function client(token: string) {
           key: crypto.randomUUID(),
         })
       ).json(),
+    suggest: (id: string, text: string, role: string, key: string) =>
+      request(`/runs/${id}/suggest`, { role, text, key }),
     action: (
       id: string,
       operation: 'cancel' | 'resume' | 'decide',

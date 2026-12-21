@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { hostPython } from '@adf/runtime';
 import { expect, it, onTestFinished } from 'vitest';
 import { ownerTask, submission } from '../src/task-request.js';
+import { Workbench } from '../src/web/workbench.js';
 import { taskDefinition } from '../src/workflow-definition.js';
-import { executeWorkflowHost } from '../src/workflow-host.js';
+import { executeWorkflowHost, suggestWorkflow } from '../src/workflow-host.js';
 import { ownerProfiles, Workspace } from '../src/workspace.js';
 
 const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
@@ -19,7 +20,7 @@ function directory() {
   return root;
 }
 
-function repairProfile(automatic = true) {
+function repairProfile(automatic = true, guided = false) {
   const root = directory();
   const registry = join(root, 'registry.json');
   const policy = join(root, 'policy.json');
@@ -33,7 +34,7 @@ function repairProfile(automatic = true) {
 if [ "$1" = "--version" ]; then echo "codex-cli 0.174.0"; exit 0; fi
 if test -f diagnosis; then
   test ! -e task/spec || exit 22
-  cat reproduction > candidate
+  ${guided ? 'case "$(cat)" in *smaller*diff*) printf "guided" > candidate ;; *) exit 23 ;; esac' : 'cat reproduction > candidate'}
 else
   test "$(cat task/spec)" = case-1 || exit 21
   cat reproduction > diagnosis
@@ -63,6 +64,7 @@ fi
         options: { kind: 'json', roles: ['fix'] },
       },
       autonomous: automatic ? ['diagnose', 'fix'] : [],
+      ...(guided ? { guidance: ['fix', 'diagnose'] } : {}),
     },
   };
   const register = (authorization?: string) =>
@@ -236,3 +238,65 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
   });
   expect(rejected.status).not.toHaveProperty('winner');
 }, 60000);
+
+it('[os-agent] delivers through the actual stdin port on the next matching call and marks later advice undelivered', async () => {
+  const { state, submit, dataDir, registry } = repairProfile(false, true);
+  const { runId, status } = await submit('guided');
+  const { owner } = state.binding(runId);
+  const read = () => executeWorkflowHost({ ...owner, action: 'status' });
+  expect(status.guidance).toMatchObject({ roles: ['fix', 'diagnose'], messages: [] });
+  const decide = async () => {
+    const current = await read();
+    await state.write(writer =>
+      writer.decide(runId, current.approval!.id!, 'approve', current.approval!.id!),
+    );
+    return read();
+  };
+  const modulePath = fileURLToPath(new URL('../../../clients/python', import.meta.url));
+  const feedback = execFileSync(
+    hostPython(),
+    [
+      '-c',
+      `import sys
+sys.path.insert(0,sys.argv[1])
+from adf_client import Client
+with Client.local(executable=sys.argv[2:4],workspace=sys.argv[4],registry=sys.argv[5]) as client:
+    first=client.suggest(sys.argv[6], "smaller diff", idempotency_key="advice")
+    assert first==client.suggest(sys.argv[6], "smaller diff", idempotency_key="advice")
+    print(first["role"])`,
+      modulePath,
+      process.execPath,
+      cli,
+      dataDir,
+      registry,
+      runId,
+    ],
+    { encoding: 'utf8' },
+  );
+  expect(feedback.trim()).toBe('fix');
+  expect((await read()).approval).toEqual(status.approval);
+  const review = await decide();
+  expect(review.approval?.diagnosis).toBeDefined();
+  expect(review.guidance?.messages).toMatchObject([{ role: 'fix', state: 'pending' }]);
+  const approval = await decide();
+  expect(approval.approval?.value).toMatchObject({ step: 'fix', guidance: ['smaller diff'] });
+  const app = new Workbench(state, { run: false, decide: false, cancel: false, resume: false });
+  const id = (await app.dashboard()).runs[0]!.id;
+  expect(JSON.stringify(await app.read(id, true))).not.toContain('smaller diff');
+  const late = { role: 'fix', text: 'one more', key: 'late' };
+  await suggestWorkflow(owner, late);
+  expect((await read()).approval).toEqual(approval.approval);
+  const completed = await decide();
+  expect(completed).toMatchObject({
+    status: 'verified',
+    guidance: {
+      closed: true,
+      messages: [
+        { role: 'fix', state: 'entered', call: 1 },
+        { role: 'fix', state: 'undelivered' },
+      ],
+    },
+  });
+  expect(await suggestWorkflow(owner, late)).toMatchObject({ role: 'fix' });
+  await expect(suggestWorkflow(owner, { ...late, key: 'other' })).rejects.toThrow(/closed/);
+}, 40000);

@@ -60,6 +60,9 @@ export function availableApproval(status: WorkflowHostStatus): Review | undefine
     (preview.skills !== undefined &&
       (!Array.isArray(preview.skills) ||
         !preview.skills.every(item => typeof item === 'string'))) ||
+    (preview.guidance !== undefined &&
+      (!Array.isArray(preview.guidance) ||
+        !preview.guidance.every(item => typeof item === 'string'))) ||
     !Array.isArray(preview.inputs) ||
     !preview.inputs.every(item => typeof item === 'string') ||
     !Array.isArray(preview.memories) ||
@@ -77,6 +80,7 @@ export function availableApproval(status: WorkflowHostStatus): Review | undefine
       ...(preview.skills ? { skills: preview.skills as string[] } : {}),
       inputs: preview.inputs as string[],
       memories: preview.memories as string[],
+      ...(preview.guidance ? { guidance: preview.guidance as string[] } : {}),
     },
   };
 }
@@ -138,6 +142,16 @@ export function detail(run: ViewedRun, grants: Grants): RunDetail {
     summary.phase === 'target_met';
   return {
     ...summary,
+    ...(status.guidance
+      ? {
+          guidance: {
+            ...status.guidance,
+            messages: status.guidance.messages.map(({ text, ...item }) =>
+              grants.guidance ? { text, ...item } : item,
+            ),
+          },
+        }
+      : {}),
     outputs: deliver
       ? workflowOutputs(status).map(({ kind, ref }) => ({ kind, digest: ref.digest }))
       : [],

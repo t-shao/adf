@@ -2,7 +2,11 @@ import { RpcFault } from '@adf/protocol';
 import { BlobStore } from '@adf/runtime/host';
 import { handle, RunCatalog } from '../analysis/catalog.js';
 import { listViews, saveView } from '../analysis/views.js';
-import { executeWorkflowHost, type WorkflowOwner as Owner } from '../workflow-host.js';
+import {
+  executeWorkflowHost,
+  type WorkflowOwner as Owner,
+  suggestWorkflow,
+} from '../workflow-host.js';
 import { Workspace, type WorkspaceWriter } from '../workspace.js';
 import type { Action, Dashboard, Grants } from './contracts.js';
 import { compare, describePreset, detail } from './projection.js';
@@ -69,6 +73,12 @@ export class Workbench {
     }
     if (!canWrite) view.canCancel = false;
     return view;
+  }
+
+  async suggest(id: string, key: string, text: string, role?: string) {
+    if (!this.grants.guidance) throw new RpcFault('invalid_params');
+    const { owner } = this.catalog.binding(id);
+    return suggestWorkflow(owner, { key, text, ...(role !== undefined ? { role } : {}) });
   }
 
   async compare(left: string, right: string) {

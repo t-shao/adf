@@ -34,6 +34,7 @@ import {
   readMemoryActivity,
   recordMemoryActivity,
   reviewAgent,
+  type Suggestion,
   validateRunnerCredentials,
   type WorkflowWorker,
   workflowWorker,
@@ -63,7 +64,7 @@ const usage =
   'adf status|resume|cancel --data-dir DIR --policy FILE\n' +
   'adf decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
   'adf web --data-dir DIR --policy FILE [--open] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
-  'adf web --registry FILE --data-dir DIR [--allow-run] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
+  'adf web --registry FILE --data-dir DIR [--allow-run] [--allow-views] [--allow-guidance] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
   'adf serve-stdio --registry FILE --data-dir DIR\n' +
   'adf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\n' +
   `Agents require --runner-executable ID=ABSOLUTE_PATH.\n`;
@@ -569,7 +570,11 @@ async function performWorkflow(
       };
       if (!readOnly) checkTask();
       const memory = restoreMemory(workflow, policy.memory, manifest.memory, blobs, readOnly, task);
-      const memoryStatus = () => ({
+      const guidance = task?.guidance
+        ? receipts.guidance(runId, task.guidance, Boolean(initial))
+        : undefined;
+      const memoryStatus = (terminal = false) => ({
+        ...(guidance ? { guidance: guidance.read(terminal) } : {}),
         ...(task ? { task: taskSummary(task) } : {}),
         ...(workflow.releases ? { releases: workflow.releases } : {}),
         ...(memory
@@ -610,9 +615,10 @@ async function performWorkflow(
         nextStage: undefined,
         approval: undefined,
       };
+      if (cancellation && action === 'cancel') guidance?.close();
       if (cancellation && !inspect) {
         return {
-          status: { ...cancellation, executions: evidence.executions, ...memoryStatus() },
+          status: { ...cancellation, executions: evidence.executions, ...memoryStatus(true) },
           inspection: undefined,
         };
       }
@@ -630,7 +636,14 @@ async function performWorkflow(
           runId,
           manifestDigest,
           memory,
-          task ? { inputs: task.inputs, autonomous: task.autonomous, check: checkTask } : undefined,
+          task
+            ? {
+                inputs: task.inputs,
+                autonomous: task.autonomous,
+                check: checkTask,
+                ...(guidance ? { guidance } : {}),
+              }
+            : undefined,
         );
         const { result, snapshot, history } =
           workflow.steps.kind === 'bug-triage'
@@ -655,6 +668,10 @@ async function performWorkflow(
                 request,
                 memory,
               );
+        const terminal =
+          Boolean(cancellation) ||
+          (snapshot.next.length === 0 && result.status !== 'pending' && !result.approval);
+        if (terminal && !readOnly) guidance?.close();
         // A decision can be durable even when the checkpoint has not advanced yet.
         const gate = inspect && !cancellation ? result.approval : undefined;
         const decided =
@@ -663,7 +680,7 @@ async function performWorkflow(
         return {
           status: {
             ...(cancellation ?? result),
-            ...memoryStatus(),
+            ...memoryStatus(terminal),
             ...(task && !cancellation ? { delivery: delivery(workflow, result, snapshot) } : {}),
             executions: (await worker.queryRun(runId)).executions,
           },
@@ -687,6 +704,21 @@ async function performWorkflow(
     }
   } finally {
     lock?.release();
+  }
+}
+
+export async function suggestWorkflow(owner: WorkflowOwner, suggestion: Suggestion) {
+  const status = await executeWorkflowHost({ ...owner, action: 'status' });
+  const { guidance, runId } = status;
+  if (!guidance) throw new RpcFault('invalid_params', 'No suggestion recipients');
+  const receipts = new ReceiptStore(join(owner.dataDir, 'receipts.sqlite'));
+  try {
+    const store = receipts.guidance(runId, guidance.roles);
+    // A crash after the terminal checkpoint but before closing the inbox must not reopen it.
+    if (guidance.closed) store.close();
+    return store.send(suggestion);
+  } finally {
+    receipts.close();
   }
 }
 

@@ -37,7 +37,7 @@ describe('durable receipts', () => {
           '--input-type=module',
           '-e',
           `
-        import { ReceiptStore } from ${JSON.stringify(new URL('../src/storage/receipt-store.ts', import.meta.url).href)};
+        import { ReceiptStore } from '@adf/runtime/host';
         import assert from 'node:assert/strict';
         const db = new ReceiptStore(${JSON.stringify(path)});
         const b = ${JSON.stringify(binding)};
@@ -69,6 +69,17 @@ describe('durable receipts', () => {
         assert.deepEqual(db.recentProcesses('other'), {
           truncated:false, entries:['not_confirmed'],
         });
+      `);
+      run(`
+        const inbox = db.guidance('target', ['generate'], true);
+        inbox.send({key:'issue',text:'Try the other order'});
+        assert.equal(inbox.claim('generate', 'target20').length, 1);
+      `);
+      run(`
+        const inbox = db.guidance('target', ['generate']);
+        assert.equal(inbox.claim('generate', 'target20')[0].text, 'Try the other order');
+        assert.equal(inbox.read().messages[0].state, 'uncertain');
+        assert.deepEqual(inbox.claim('generate', 'next'), []);
       `);
       run("assert.equal(db.claimTask(b).state, 'new');");
       run(`

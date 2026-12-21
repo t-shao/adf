@@ -168,6 +168,7 @@ export async function serveInspector(args: readonly string[]) {
       registry: { type: 'string' },
       'allow-run': { type: 'boolean' },
       'allow-views': { type: 'boolean' },
+      'allow-guidance': { type: 'boolean' },
       'allow-resume': { type: 'boolean' },
       port: { type: 'string' },
       open: { type: 'boolean' },
@@ -179,7 +180,7 @@ export async function serveInspector(args: readonly string[]) {
   });
   if (values.help) {
     process.stdout.write(
-      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
+      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views] [--allow-guidance]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
     );
     return 0;
   }
@@ -195,6 +196,7 @@ export async function serveInspector(args: readonly string[]) {
     );
   const grants = {
     run: Boolean(values['allow-run']),
+    ...(values.registry && values['allow-guidance'] ? { guidance: true } : {}),
     ...(values.registry && values['allow-views'] ? { views: true } : {}),
     resume: Boolean(values['allow-resume']),
     decide: Boolean(values['allow-decisions']),

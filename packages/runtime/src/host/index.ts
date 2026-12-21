@@ -8,6 +8,7 @@ export type { MemoryLimits } from '../plugins/agent-memory.js';
 export { PluginRegistry } from '../plugins/registry.js';
 export { deploymentOf, loadHostPolicy } from '../policy.js';
 export { BlobStore } from '../storage/blob-store.js';
+export type { GuidanceState, GuidanceStore, Suggestion } from '../storage/guidance.js';
 export { FileLock } from '../storage/owner-lock.js';
 export { ReceiptStore, TaskBindingConflict } from '../storage/receipt-store.js';
 export { createLocalWorker } from '../worker/local-backend.js';
@@ -92,4 +93,4 @@ export {
   taskBindings,
   taskNode,
 } from './task-inputs.js';
-export { workflowWorker } from './workflow-worker.js';
+export { withGuidance, workflowWorker } from './workflow-worker.js';

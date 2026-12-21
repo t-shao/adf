@@ -64,6 +64,24 @@ or saved ID in `view`, plus `offset` and `limit` (1–200). The wire form uses
 `groupBy`, `compareBy` and `version: "adf.view/v1"`. See the
 [view specification](../docs/design/workflow-host.md#成果视图) for supported fields.
 
+### Suggestions while a run is active
+
+The owner can declare `task.guidance` with an ordered list of Agent roles.
+For example, `["fix","diagnose"]` defaults to the repair step. Use a second local
+client while the first is running since stdio processes requests serially.
+
+```python
+message = client.suggest(run_id, "Preserve existing error messages.",
+                         idempotency_key="feedback-1", role="fix")
+inbox = client.status(run_id)["guidance"]
+```
+
+`workflow.suggest` requires `adf.guidance/v1`, `runId`, `text` (1–2048 UTF-8 bytes)
+and `idempotencyKey`. Reuse that key to retry exactly the same message. A reply
+acknowledges storage. Check `guidance.messages` by ID to see whether a subsequent
+matching call actually received it. Calls already awaiting approval keep their
+original inputs. Suggestions do not grant permissions or change Memory.
+
 ### Agent tasks
 
 For agent tasks the host adds `"runners":{"codex":{"executable":"/absolute/path/to/codex"}}`

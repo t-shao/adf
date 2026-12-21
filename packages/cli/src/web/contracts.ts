@@ -5,7 +5,7 @@ import type { History, Stage } from '../workflow-inspection.js';
 export type { History, Stage, StepEvidence } from '../workflow-inspection.js';
 export type Workflow = 'bug-triage' | 'compiler-opt';
 export type Action = 'run' | 'decide' | 'cancel' | 'resume';
-export type Grants = Readonly<Record<Action, boolean> & { views?: boolean }>;
+export type Grants = Readonly<Record<Action, boolean> & { views?: boolean; guidance?: boolean }>;
 
 export interface Preset {
   name: string;
@@ -75,6 +75,7 @@ export interface AgentPreview {
   prompt: string;
   skills?: string[];
   memories: string[];
+  guidance?: string[];
 }
 export type Review =
   | { approval: string; agent: AgentPreview }
@@ -111,7 +112,21 @@ export interface Output {
   digest: string;
 }
 
+export interface Guidance {
+  closed: boolean;
+  roles: readonly string[];
+  messages: {
+    id: string;
+    role: string;
+    text?: string;
+    call?: number;
+    created: string;
+    state: 'pending' | 'reserved' | 'entered' | 'uncertain' | 'undelivered';
+  }[];
+}
+
 export interface RunDetail extends RunSummary {
+  guidance?: Guidance;
   outputs: Output[];
   review?: Review;
   canCancel: boolean;

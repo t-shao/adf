@@ -68,7 +68,15 @@ adf resume --registry registry.json --data-dir state --run-id ID
 - `budget.rounds` 是正整数，至多为模板的 `maxIterations`。请求绑定覆盖输入描述、元数据、预算、配置、策略、角色与程序身份。已完成请求重放不重新解析可变输入，同键异参冲突。任务清单摘要由本次运行回执核对，执行和恢复必须经原登记入口。
 - 任务的 `status.delivery` 区分运行中、已交付和失败，给出本次使用的轮数，交付时带产物摘要和可选指标。编译流程在预算结束后仍消费最佳合格候选；定义目标时单列 `targetMet`。全不合格以 `no_valid_candidate` 结束。修复流程仅在 `verified` 时交付。取消和人工中断可直接查看 `status` 与审批详情。
 
-### 本机工作台
+### 向运行中的 Agent 提供建议
+
+- 登记项可用 `task.guidance` 指定允许接收者，首项为默认角色。例如 `["fix","diagnose"]`。仅允许已经接纳且有空闲标准输入端口的 Agent 节点。范围和顺序绑定到任务版本。增改端口后须重新核对节点许可和预授权。
+- 通过 [Python 客户端](../../clients/README.md#suggestions-while-a-run-is-active) 或 `workflow.suggest` 发送。独立客户端可在原客户端执行期间写入。每条最多 2048 UTF-8 字节，每个角色最多积压 8 条，每次运行最多 64 条。幂等键在单次运行内唯一。相同请求可在结束后核对，内容或角色变化返回冲突。
+- 每次匹配调用在准备输入时用回执库事务领取待送达项，按持久化顺序确定接收者。空领取同样固定。审批、恢复和实际执行均绑定同一份 `adfGuidance` JSON 标准输入，已准备好的调用不被追加。建议不改长期资产、Memory 或执行权限。
+- `guidance.messages` 区分待送达 `pending`、已绑定 `reserved`、有成功调用回执的 `entered`、外部效果不明的 `uncertain` 和结束前没有进入调用的 `undelivered`。送达不代表采用。终止或取消后拒绝新建议。
+- 工作台的 `--allow-guidance` 单独允许发送和查看正文。默认仅显示角色和投递状态。启用 `--allow-decisions` 后，待审批调用的确切输入包含已经绑定的建议，供审批者核对。
+
+## 本机工作台
 
 已有 `serve-stdio` 工作区可以直接查看。单次运行目录用 `--policy`，工作区用 `--registry`，两者互斥。默认只读。授权启动任务后，工作台也可初始化全新的空工作区。
 
