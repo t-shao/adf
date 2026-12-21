@@ -5,10 +5,11 @@ import json
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 
-from fixtures import describe, register_repair, write
+from fixtures import describe, register_follower, register_learning, register_repair, write
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -134,6 +135,33 @@ def repair(root):
         return {"runId": result["runId"], "diagnosis": diagnosis.decode(), "view": view["id"]}
 
 
+def learn(root, registry):
+    observations = []
+    with adf.Client.local(workspace=root / "state", executable=CLI) as client:
+        for name, source in [("add", "x 0 + 3 +"), ("multiply", "x 1 * 5 *")]:
+            result = client.run(profile="learn", inputs={"source": source},
+                                metadata={"pass": "peephole", "program": name},
+                                idempotency_key="learning." + name)
+            status = result["status"]
+            if status["delivery"]["metrics"]["adf.strategy.identity"] != 1:
+                raise ValueError("Expected a verifier-confirmed strategy")
+            observations.append({"runId": result["runId"], "memory": status["memory"]})
+        client.save_view(adf.View(
+            title="验证依据", group_by=["metadata.pass", "metadata.program"],
+            filters={"profile": "learn"},
+            columns=["outcome", "metrics.baseline", "metrics.instructions", "strategy"]))
+    # Validation uses separate node grants. Only authorize these fixed local fixtures.
+    owner = json.loads((root / "learn-owner.json").read_text())
+    policy = root / "validation.json"
+    write(policy, dict(owner, trustedExecution=[]))
+    grants = subprocess.check_output([CLI[0], str(HERE / "validation.mjs"),
+                                      "--describe", "--registry", str(registry)])
+    grants = json.loads(grants)
+    write(policy, dict(owner, **grants))
+    register_follower(CLI, registry, owner, grants["trustedExecution"])
+    return observations
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, help="a new directory for the complete demo")
@@ -143,6 +171,8 @@ def main():
                         help="also run both tasks without constant folding at the same budgets")
     parser.add_argument("--repair", action="store_true",
                         help="start a tokenizer repair and stop for your diagnosis review")
+    parser.add_argument("--improve", action="store_true",
+                        help="collect two development records and register a local validation plan")
     args = parser.parse_args()
     if args.directory:
         root = args.directory.resolve()
@@ -150,6 +180,8 @@ def main():
     else:
         root = Path(tempfile.mkdtemp(prefix="adf-example-")).resolve()
     registry = configure(root, args.compare)
+    if args.improve:
+        register_learning(CLI, registry)
     if args.repair:
         register_repair(CLI, registry)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -175,6 +207,13 @@ def main():
     if args.repair:
         extra["repair"] = repair(root)
         web.extend(["--allow-decisions", "--allow-guidance", "--allow-memory"])
+    if args.improve:
+        extra["development"] = learn(root, registry)
+        extra["follow"] = shlex.join([sys.executable, str(HERE / "follow.py"), str(root)])
+        web = [CLI[0], str(HERE / "validation.mjs"), *web[len(CLI) + 1:]]
+        if "--allow-memory" not in web:
+            web.append("--allow-memory")
+        web.extend(["--allow-feedback", "--allow-rsi", "--allow-validate", "--allow-publish"])
     print(json.dumps({**extra, "directory": str(root), "results": results, "summary": report["summary"],
                       "explorations": children, "baseline": baseline, "analysis": analysis,
                       "web": shlex.join(web)}, ensure_ascii=False, indent=2))

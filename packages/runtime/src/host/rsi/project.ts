@@ -15,6 +15,7 @@ import {
   freezeHoldouts,
   type Holdout,
   type HoldoutPair,
+  holdoutImpact,
   ruleGate,
 } from './gate.js';
 import type {
@@ -22,7 +23,6 @@ import type {
   openRsiStore,
   RsiProposal,
   RsiRelease,
-  RsiReview,
   RsiRevocation,
 } from './journal.js';
 import { type RuleGate, RuleRegistry, type WorkflowRule } from './rules.js';
@@ -185,8 +185,8 @@ export class ProjectRsi {
       return { eligible: false as const, reason: 'overlap' };
     const planned = this.nomination(normalizeJsonValue(input));
     if (!planned.eligible) return planned;
-    const { token, parent, documentIds, assets } = planned;
-    return { eligible: true as const, token, parent, documentIds, assets };
+    const { token, parent, documentIds, assets, variants } = planned;
+    return { eligible: true as const, token, parent, documentIds, assets, variants };
   }
 
   propose(input: RsiRequest, reservation?: { preview: string; planId: string }) {
@@ -263,7 +263,9 @@ export class ProjectRsi {
         return { draft, rule: this.checkEvidence(draft) };
       }, 'read');
       // Trusted workflow code must not run under the shared project write lock.
-      const results = evaluateHoldouts(draft.tests, normalizeJsonValue(pairs), rule);
+      const verified = normalizeJsonValue(pairs);
+      const results = evaluateHoldouts(draft.tests, verified, rule);
+      const impact = holdoutImpact(draft.tests, verified);
       const verdict = results.every(test => test.decision === 'accept')
         ? 'requires_owner_review'
         : 'reject';
@@ -272,11 +274,12 @@ export class ProjectRsi {
         const current = journal.proposal(proposalId, draft.target);
         journal.baseline(current);
         this.checkEvidence(current);
-        return journal.append<RsiReview>({
+        return journal.appendReview({
           kind: 'review',
           target: draft.target,
           proposalId,
           results,
+          impact,
           verdict,
         });
       });

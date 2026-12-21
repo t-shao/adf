@@ -159,6 +159,7 @@ export function readWorkflow(
     assets,
     roles,
     original,
+    usesRelease: requested.size > 0,
     followsStable: [...requested.values()].includes('stable'),
   };
 }
@@ -215,7 +216,7 @@ export function taskDefinition(
   const { inputs, autonomous, name } = task;
   const policy = loadHostPolicy(policyPath);
   const source = readFileSync(config, 'utf8');
-  const { descriptor, assets, original, followsStable } = readWorkflow(
+  const { descriptor, assets, original, followsStable, usesRelease } = readWorkflow(
     config,
     source,
     runners,
@@ -266,7 +267,16 @@ export function taskDefinition(
     tools,
     trustedExecution: nodes.map(node => ({ runner: node.runner, nodeDigest: digest(node) })),
   };
-  return { descriptor, assets, description, profileDigest, revision, scope };
+  return {
+    descriptor,
+    assets,
+    description,
+    profileDigest,
+    revision,
+    scope,
+    usesRelease,
+    followsStable,
+  };
 }
 
 export function assertAuthority(task: TaskProfile, revision: string) {

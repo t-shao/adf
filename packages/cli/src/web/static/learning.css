@@ -8,6 +8,7 @@
 .release-tabs .mode[aria-current] { background:var(--tint); color:var(--active); }
 .release-tabs + .experience-section { margin-top: 24px; }
 .plan-state { color:var(--quiet); overflow-wrap:anywhere; }
+.comparison-impact, .plan-state { text-wrap: balance; }
 .change-body .diff {margin: 10px 0 18px;}
 .change-body .fold pre { margin: 8px 0 16px; }
 .change-body p {overflow-wrap:anywhere;}
@@ -19,7 +20,7 @@
 .feedback-row { display: flex; justify-content: space-between; align-items: start; gap: 12px 20px; padding: 19px 0 14px; border-top: 1px solid var(--line); }
 .feedback-row > .inline { justify-content: flex-end; gap: 8px; max-width: 42%; }
 .feedback-intro { flex: 1; min-width: 0; }
-.feedback-intro h3 { margin: 3px 0; font-weight: 500; }
+.feedback-intro h3 { margin: 3px 0; font-weight: 500; text-wrap: balance; }
 .feedback-intro .fold { border: none; }
 .feedback-intro .fold > summary { width: fit-content; font-weight: 400; font-size: .93rem; gap: 4px; padding: 4px 0; color: var(--quiet); }
 .feedback-intro .fold .suggestion-text { max-width: 65ch; }
@@ -32,6 +33,7 @@
   .learning .result-heading select { max-width: 100%; min-width: 0; }
   .feedback-row { display: block; padding-block: 14px; }
   .feedback-row > .inline { max-width: 100%; justify-content: flex-start; }
+  .feedback-row > .button { margin-top: 10px; }
   .feedback-row .source-run { margin-right: auto; }
   .experience-section .round-heading strong { flex-basis: 100%; order: 1; }
 }

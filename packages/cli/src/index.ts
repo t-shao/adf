@@ -4,6 +4,7 @@ import type { ExplorationSubmitter } from './web/launch.js';
 
 export { executeCli } from './entry.js';
 export type { ForkRequest } from './exploration.js';
+export { type CompilerValidation, compilerValidation } from './improvement/compiler.js';
 export type { PreparedTrial, ValidationPlan } from './improvement/validation.js';
 export type { ExplorationSubmitter } from './web/launch.js';
 

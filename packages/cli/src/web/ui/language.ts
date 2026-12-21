@@ -1,5 +1,14 @@
 import type { Phase, RunDetail, RunSummary, Stage, Workflow } from '../contracts.js';
 
+export const percent = new Intl.NumberFormat('zh-CN', {
+  style: 'percent',
+  maximumFractionDigits: 1,
+});
+export function averageChange(gain: number) {
+  if (gain === 0) return '平均持平';
+  return `平均${gain > 0 ? '改善' : '下降'} ${percent.format(Math.abs(gain))}`;
+}
+
 export const workflowNames = {
   'bug-triage': '问题修复',
   'compiler-opt': '程序优化',

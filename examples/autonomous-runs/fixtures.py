@@ -13,9 +13,9 @@ def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
-def describe(cli, registry, name):
+def describe(cli, registry, name, *extra):
     return json.loads(subprocess.check_output(
-        cli + ["describe", "--registry", str(registry), "--profile", name]))
+        cli + ["describe", "--registry", str(registry), "--profile", name, *extra]))
 
 
 def fixture(root, name, code):
@@ -27,12 +27,12 @@ def fixture(root, name, code):
     executable.write_text(
         "#!/bin/sh\n"
         'if [ "$1" = "--version" ]; then echo "codex-cli 0.174.0"; exit 0; fi\n'
-        f"exec {command}\n")
+        f'exec {command} "$@"\n')
     executable.chmod(0o700)
     return str(executable)
 
 
-def register(cli, registry, name, title, config, task, executable, topic):
+def register(cli, registry, name, title, config, task, executable, topic, strategies=None):
     root = registry.parent
     policy = root / f"{name}-owner.json"
     write(root / f"{name}.json", config)
@@ -48,6 +48,8 @@ def register(cli, registry, name, title, config, task, executable, topic):
         "debugCredentials": {"codex": {"OPENAI_API_KEY": "synthetic-noncredential"}},
         "memory": {"project": name, "topics": [topic], "directory": str(root / name / "memory")},
     }
+    if strategies:
+        owner["memory"]["strategyMetrics"] = strategies
     write(policy, owner)
     owner["trustedExecution"] = describe(cli, registry, name)["trustedExecution"]
     write(policy, owner)
@@ -72,3 +74,48 @@ def register_repair(cli, registry):
         "evidence": True, "explore": ["artifact"],
     }
     register(cli, registry, "repair", "标识符解析修复", config, task, executable, "lexer")
+
+
+def register_learning(cli, registry):
+    root = registry.parent
+    executable = fixture(root, "learn", (HERE / "optimize.py").read_text())
+    config = json.loads((root / "opt.json").read_text())
+    config["budget"]["maxIterations"] = 1
+    config["generator"] = {
+        "runner": "codex", "executable": executable, "strategy": True,
+        "prompt": "只检查程序开头，删除一组不改变栈顶值的加零或乘一操作。",
+        "memory": {"topics": ["peephole"]},
+    }
+    config["evalSpec"]["referenceOutput"] = {"text": "measure-identity"}
+    task = json.loads(registry.read_text())["bytecode"]["task"]
+    task.pop("explore")
+    task["autonomous"] = ["generate"]
+    task["metrics"]["adf.strategy.identity"] = {"label": "恒等运算消除"}
+    register(cli, registry, "learn", "恒等运算消除", config, task, executable,
+             "peephole", strategies=["identity"])
+    for name, source in [("expand", "x 7 + 0 +"), ("preserve", "x 1 * 6 +")]:
+        config["input"] = {"text": source}
+        config["evalSpec"]["referenceOutput"] = {"text": source}
+        write(root / f"{name}.json", config)
+
+
+def register_follower(cli, registry, owner, validation_nodes):
+    """Pin the allowed tools and both exact generator nodes before publishing anything."""
+    root = registry.parent
+    profiles = json.loads(registry.read_text())
+    config = json.loads((root / "learn.json").read_text())
+    config["generator"]["release"] = "stable"
+    write(root / "stable.json", config)
+    grants = list(owner["trustedExecution"])
+    for node in validation_nodes:
+        if node["runner"]["id"] == "codex" and node not in grants:
+            grants.append(node)
+    write(root / "stable-owner.json", dict(owner, trustedExecution=grants))
+    original = profiles["learn"]
+    task = dict(original["task"])
+    task.pop("authorization")
+    profiles["stable"] = dict(original, config="stable.json", policy="stable-owner.json",
+                              title="跟随稳定版", task=task)
+    write(registry, profiles)
+    task["authorization"] = describe(cli, registry, "stable", "--scope")["revision"]
+    write(registry, profiles)

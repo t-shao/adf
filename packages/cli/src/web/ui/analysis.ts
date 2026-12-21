@@ -3,11 +3,11 @@ import type { Scalar, View } from '../../analysis/model.js';
 import { explain, RequestError } from './client.js';
 import { show } from './dialogs.js';
 import { button, el, fact, fold } from './elements.js';
+import { averageChange, percent } from './language.js';
 import { select } from './view-editor.js';
 
 type Group = Analysis['groups'][number];
 export type Analyze = (view: View, pair?: Scalar[]) => Promise<Analysis>;
-const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
 function variant(key: Group['variant']) {
   if (key === null) return '全部任务';
   const name = String(key);
@@ -119,14 +119,7 @@ function compare(report: Analysis, apply: (pair: Scalar[]) => void) {
   );
   if (meanGain !== null)
     summary.append(
-      el(
-        'span',
-        '',
-        meanGain === 0
-          ? '自主成绩持平'
-          : `自主成绩平均${meanGain > 0 ? '改善' : '下降'} ${percent.format(Math.abs(meanGain))}`,
-        ` · ${measured} 项有测量值`,
-      ),
+      el('span', '', `自主成绩${averageChange(meanGain)}`, ` · ${measured} 项有测量值`),
     );
   const excludedText = [
     excluded.different && `${excluded.different} 项条件不同`,

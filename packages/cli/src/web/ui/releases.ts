@@ -4,7 +4,7 @@ import type { Dashboard } from '../contracts.js';
 import { explain } from './client.js';
 import { dismiss, show } from './dialogs.js';
 import { button, el, empty, fold, link, writeButton } from './elements.js';
-import { time, title } from './language.js';
+import { averageChange, time, title } from './language.js';
 import { displayName } from './results.js';
 import { changeContent } from './rounds.js';
 
@@ -78,8 +78,19 @@ function confirmation(
   reason.focus();
 }
 
+function impactSummary(impact: NonNullable<AssetDetails['impact']>, count: number) {
+  const { changes, baselinePassed, proposedPassed } = impact;
+  if (!changes)
+    return `通过必需验证的组数 · 基线 ${baselinePassed}/${count} · 候选 ${proposedPassed}/${count}`;
+  const mean = changes.meanGain === null ? '无法计算相对变化' : averageChange(changes.meanGain);
+  const sample = changes.measured === count ? '' : `（${changes.measured}/${count} 组可计算）`;
+  return `${mean}${sample} · ${changes.improved} 组改善 · ${changes.tied} 组持平 · ${changes.regressed} 组退化`;
+}
+
 function proof(data: Dashboard, details: AssetDetails) {
   const area = el('div', 'change-body', changeContent(details.before, details.after));
+  if (details.impact)
+    area.prepend(el('p', 'comparison-impact', impactSummary(details.impact, details.gates.length)));
   area.append(
     fold(
       '查看完整文本',
@@ -92,18 +103,27 @@ function proof(data: Dashboard, details: AssetDetails) {
   );
   if (details.gates.length) {
     const rules = fold('验收条件', 'acceptance-rules');
-    for (const gate of details.gates) {
-      if ('rule' in gate) rules.append(el('p', '', '工作流规则 · ', el('code', '', gate.rule)));
-      else
-        rules.append(
-          el(
-            'p',
-            '',
-            gate.metric,
-            gate.direction === 'maximize' ? ' 至少提高 ' : ' 至少降低 ',
-            gate.minImprovement,
-          ),
-        );
+    for (const [index, gate] of details.gates.entries()) {
+      if ('rule' in gate) {
+        rules.append(el('p', '', '整组使用工作流规则 · ', gate.rule ?? '当前未登记'));
+        break;
+      }
+      const goal =
+        gate.minImprovement === 0
+          ? '不退化'
+          : `${gate.direction === 'maximize' ? '至少提高' : '至少降低'} ${gate.minImprovement}${gate.unit ? ` ${gate.unit}` : ''}`;
+      const limits = gate.limits?.map(
+        limit =>
+          `${limit.metric}${limit.direction === 'at_least' ? '不低于' : '不超过'} ${limit.value}${limit.unit ? ` ${limit.unit}` : ''}`,
+      );
+      rules.append(
+        el(
+          'p',
+          '',
+          `第 ${index + 1} 组 · ${gate.metric}${goal}`,
+          limits?.length ? `，${limits.join('，')}` : '',
+        ),
+      );
     }
     area.append(rules);
   }
@@ -290,14 +310,19 @@ export function releasePage(
     const approve = () =>
       confirmation({ scope, action: 'publish', id: review!.id }, row.summary, actions.decide);
     const open = () =>
-      compare(row.id, row.summary, ready ? { label: '审核发布', proceed: approve } : undefined);
-    const results = review ? ` · ${review.passed}/${row.tests} 组通过` : '';
+      compare(row.id, row.summary, ready ? { label: '填写发布原因', proceed: approve } : undefined);
+    const results = review
+      ? review.joint
+        ? ` · ${row.tests} 组联合验收`
+        : ` · ${review.passed}/${row.tests} 组通过`
+      : '';
+    const impact = review?.impact && impactSummary(review.impact, row.tests);
     const description = `${time(new Date(row.at).toISOString(), 'full')} · ${row.documents} 条依据${results}`;
     panel.append(
       planRow(
         row.summary,
         description,
-        verdict(row),
+        [verdict(row), impact].filter(Boolean).join(' · '),
         ready
           ? writeButton('审核发布', open, 'button primary small')
           : button('查看记录', open, 'button small'),

@@ -137,6 +137,9 @@ function feedback(data: Dashboard, page: LearningPage, item: RecordRow, save: Ch
   const result = metric
     ? `${metric.hardPassed ? '验证通过' : '未通过验证'}${measure}`
     : item.summary;
+  const strategies = item.strategies?.map(
+    strategy => run?.labels?.[`adf.strategy.${strategy}`]?.label ?? strategy,
+  );
   const writable = data.grants.feedback && data.access === 'write';
   const controls = el(
     'div',
@@ -161,7 +164,7 @@ function feedback(data: Dashboard, page: LearningPage, item: RecordRow, save: Ch
         el('span', 'muted', kinds[item.kind]),
         metric && el('span', metric.hardPassed ? 'outcome-good' : 'outcome-bad', result),
       ),
-      el('h3', '', metric ? item.strategies?.join(' · ') : result),
+      el('h3', '', metric && strategies?.length ? strategies.join(' · ') : item.summary),
       item.previous && el('p', 'muted', '原记录 · ', item.previous),
       fold(
         '查看依据',

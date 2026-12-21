@@ -155,8 +155,13 @@ export function changeContent(before: string | undefined, after: string | undefi
     const view = el('pre', 'diff-lines');
     view.tabIndex = 0;
     const signs = { insert: '+ ', remove: '− ', same: '  ' };
+    const showEnding = before?.endsWith('\n') !== after?.endsWith('\n');
     for (const { kind, text } of edits) {
-      const line = text.endsWith('\n') ? text.slice(0, -1) : `${text}  ⟵ 无换行`;
+      const line = text.endsWith('\n')
+        ? text.slice(0, -1)
+        : showEnding
+          ? `${text}  ⟵ 无换行`
+          : text;
       view.append(el('span', kind, signs[kind], line.replace(/\r$/u, '␍')));
     }
     content.append(

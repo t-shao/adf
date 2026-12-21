@@ -213,10 +213,14 @@ it('holds an exact workbench plan across an interrupted validation and separates
     expect(reviewed.versions).toEqual([]);
     expect(reviewed.candidates).toEqual([]);
     expect(reviewed.proposals).toMatchObject([
-      { review: { accepted: true, passed: 1 }, stale: false },
+      { review: { accepted: true, passed: 1, joint: true }, stale: false },
     ]);
     expect(JSON.stringify(reviewed)).not.toContain('synthetic-non-os');
     const proposal = reviewed.proposals[0]!;
+    const details = await host.change({ id: proposal.id, scope: initial.scope });
+    expect(details.impact).toEqual({ baselinePassed: 0, proposedPassed: 1 });
+    expect(details.gates).toEqual([{ rule: 'fixed' }]);
+    expect(JSON.stringify(details)).not.toContain(syntheticHoldout().taskDigest);
     await expect(host.change({ id: proposal.id, scope: initial.fix })).rejects.toThrow();
     const approval = {
       scope: initial.scope,

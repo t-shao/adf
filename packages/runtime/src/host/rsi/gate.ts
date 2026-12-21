@@ -163,3 +163,55 @@ export function evaluateHoldouts(
   const decision = decide(rule, pairs);
   return records.map(record => ({ ...record, ...decision }));
 }
+
+/** Summarize already verified pairs for the owner. No case, report, or raw score leaves the gate. */
+export function holdoutImpact(tests: readonly FrozenHoldout[], pairs: readonly HoldoutPair[]) {
+  let baselinePassed = 0;
+  let proposedPassed = 0;
+  let improved = 0;
+  let tied = 0;
+  let regressed = 0;
+  let measured = 0;
+  let mean = 0;
+  for (const [index, { baseline, proposed }] of pairs.entries()) {
+    const left = baseline.evaluation;
+    const right = proposed.evaluation;
+    if (left.hardPassed) baselinePassed++;
+    if (right.hardPassed) proposedPassed++;
+    const { gate } = tests[index]!.plan;
+    if ('kind' in gate || !left.hardPassed || !right.hardPassed) continue;
+    const before = left.metrics[gate.objectiveMetric];
+    const after = right.metrics[gate.objectiveMetric];
+    if (
+      typeof before !== 'number' ||
+      typeof after !== 'number' ||
+      !Number.isFinite(before) ||
+      !Number.isFinite(after)
+    )
+      continue;
+    const delta = gate.direction === 'minimize' ? before - after : after - before;
+    if (delta > 0) improved++;
+    else if (delta < 0) regressed++;
+    else tied++;
+    if (before === 0) continue;
+    const gain = delta / Math.abs(before);
+    if (!Number.isFinite(gain)) continue;
+    measured++;
+    mean = mean * ((measured - 1) / measured) + gain / measured;
+  }
+  return {
+    baselinePassed,
+    proposedPassed,
+    ...(improved + tied + regressed > 0
+      ? {
+          changes: {
+            improved,
+            tied,
+            regressed,
+            measured,
+            meanGain: measured && Number.isFinite(mean) ? mean : null,
+          },
+        }
+      : {}),
+  };
+}

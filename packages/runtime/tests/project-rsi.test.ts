@@ -286,6 +286,7 @@ it('pins a trusted workflow rule across process restarts and verifies the whole 
   ).toThrow(/frozen/);
   const review = project.rsi.review(draft.id, [left, right]);
   expect(review.verdict).toBe('requires_owner_review');
+  expect(review.impact).toEqual({ baselinePassed: 1, proposedPassed: 2 });
   expect(review.results.map(item => item.reason)).toEqual(['new_repair', 'new_repair']);
   project.close();
   project = open();
@@ -515,6 +516,45 @@ it.each([
     expect(rsi.history(target)).toHaveLength(2);
   },
 );
+
+it('does not infer a gain from measurements that failed the hard gate', () => {
+  const { rsi } = project;
+  const proposal = rsi.propose(request);
+  const pairs = proposal.tests.map(test => syntheticPair(test, 1, false));
+  expect(rsi.review(proposal.id, pairs).impact).toEqual({ baselinePassed: 2, proposedPassed: 0 });
+});
+
+it('only summarizes verified comparisons, including ties and regressions', () => {
+  const { rsi } = project;
+  const draft = rsi.propose(request);
+  const pairs = draft.tests.map((test, index) => syntheticPair(test, index === 0 ? 10 : 11));
+  const review = rsi.review(draft.id, pairs);
+  expect(review.verdict).toBe('reject');
+  expect(review.impact).toEqual({
+    baselinePassed: 2,
+    proposedPassed: 2,
+    changes: { improved: 0, tied: 1, regressed: 1, measured: 2, meanGain: -0.05 },
+  });
+});
+
+it('replays an existing v1 review without changing the ID approved by the owner', () => {
+  const { draft, pairs, review } = reviewed();
+  const { id, impact, ...legacy } = review;
+  expect(impact).toMatchObject({ changes: { improved: 2, meanGain: 0.2 } });
+  const original = digest(['adf.rsi/v1', legacy]);
+  const db = new DatabaseSync(join(directory, 'memory.sqlite'));
+  try {
+    db.prepare('UPDATE rsi_events SET id=?, body=? WHERE id=?').run(
+      original,
+      JSON.stringify(legacy),
+      id,
+    );
+  } finally {
+    db.close();
+  }
+  expect(project.rsi.review(draft.id, pairs)).toEqual({ ...legacy, id: original });
+  expect(project.rsi.publish(original, decision).active).toBe(draft.id);
+});
 
 it('checks the stored facts again before releasing reviewed text', () => {
   const { review } = reviewed();

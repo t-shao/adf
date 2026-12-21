@@ -3,7 +3,7 @@ import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import type { MemorySelection } from '../feedback/evidence.js';
 import type { FeedbackLedger } from '../feedback/ledger.js';
 import type { RevisionAsset } from './assets.js';
-import type { evaluateHoldouts, FrozenHoldout } from './gate.js';
+import type { evaluateHoldouts, FrozenHoldout, holdoutImpact } from './gate.js';
 import type { StrategyRule } from './strategy.js';
 
 export interface RsiProposal {
@@ -25,6 +25,7 @@ export interface RsiReview {
   readonly proposalId: string;
   readonly verdict: 'reject' | 'requires_owner_review';
   readonly results: ReturnType<typeof evaluateHoldouts>;
+  readonly impact?: ReturnType<typeof holdoutImpact>;
 }
 
 export interface OwnerDecision {
@@ -88,6 +89,13 @@ export function openRsiStore(
 
 class Journal {
   constructor(private readonly db: DatabaseSync) {}
+
+  appendReview(entry: RsiReview) {
+    // A replay must keep the original approval ID, including pre-aggregate v1 reviews.
+    const { impact: _impact, ...original } = entry;
+    const exists = this.db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(identity(original));
+    return this.append<RsiReview>(exists ? original : entry);
+  }
 
   append<T extends Entry>(entry: T) {
     const id = identity(entry);

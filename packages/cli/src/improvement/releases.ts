@@ -55,6 +55,8 @@ function summary(log: Log, proposal: Draft, rsi: RsiReader, source: Source, head
     review: {
       id: review.id,
       passed,
+      impact: review.impact,
+      joint: 'kind' in test.plan.gate,
       accepted: review.verdict === 'requires_owner_review',
       reasons: [...new Set(review.results.map(result => result.reason))],
     },
@@ -157,17 +159,32 @@ export function readChange(
       };
     });
     const roster = 'tests' in selected ? selected.tests.map(test => test.plan) : selected.roster;
+    const review = log.find(row => row.kind === 'review' && row.proposalId === id);
+    const labels = workspace.currentProfiles().get(source.scope.profile)?.task?.labels;
     const gates = roster.map(({ gate }) => {
-      if ('kind' in gate) return { rule: gate.rule };
+      if ('kind' in gate) {
+        const rule = registered(validations.plans, source).find(
+          plan =>
+            plan.rule && project.rsi.registerRule(source.target, plan.rule).rule === gate.rule,
+        )?.rule;
+        return { rule: rule?.id ?? null };
+      }
       if (!('objectiveMetric' in gate)) throw new RpcFault('stale_conflict');
       return {
-        metric: gate.objectiveMetric,
+        metric: labels?.[gate.objectiveMetric]?.label ?? gate.objectiveMetric,
+        unit: labels?.[gate.objectiveMetric]?.unit,
+        limits: gate.limits?.map(limit => ({
+          ...limit,
+          metric: labels?.[limit.metric]?.label ?? limit.metric,
+          unit: labels?.[limit.metric]?.unit,
+        })),
         direction: gate.direction,
         minImprovement: gate.minImprovement,
       };
     });
     return {
       ...difference(source, log, selected),
+      ...(review?.kind === 'review' && review.impact ? { impact: review.impact } : {}),
       evidence,
       total: selected.documentIds.length,
       gates,

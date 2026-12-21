@@ -8,7 +8,7 @@ import { executeWorkflowHost } from './workflow-host.js';
 import { ownerProfiles, Workspace } from './workspace.js';
 
 export const taskUsage =
-  'adf describe --registry FILE --profile NAME\n' +
+  'adf describe --registry FILE --profile NAME [--scope]\n' +
   'adf fork --registry FILE --data-dir DIR --request FILE\n' +
   'adf submit --registry FILE --data-dir DIR --request FILE\n' +
   'adf status|resume|cancel --registry FILE --data-dir DIR --run-id ID\n';
@@ -20,6 +20,7 @@ async function run(action: string, args: readonly string[]) {
       help: { type: 'boolean' },
       registry: { type: 'string' },
       profile: { type: 'string' },
+      scope: { type: 'boolean' },
       request: { type: 'string' },
       'run-id': { type: 'string' },
       'data-dir': { type: 'string' },
@@ -27,7 +28,7 @@ async function run(action: string, args: readonly string[]) {
   });
   const allowed =
     action === 'describe'
-      ? ['profile']
+      ? ['profile', 'scope']
       : ['data-dir', ['submit', 'fork'].includes(action) ? 'request' : 'run-id'];
   if (Object.keys(values).some(key => !['registry', 'help', ...allowed].includes(key)))
     throw new Error('Unexpected option');
@@ -37,7 +38,15 @@ async function run(action: string, args: readonly string[]) {
   if (action === 'describe') {
     const profile = ownerProfiles(registry).get(values.profile ?? '');
     if (!profile?.task) throw new Error('Expected a registered --profile with a task contract');
-    return taskDefinition({ ...profile, task: profile.task }).description;
+    const definition = taskDefinition(
+      { ...profile, task: profile.task },
+      undefined,
+      values.scope ? 'scope' : undefined,
+    );
+    if (!values.scope) return definition.description;
+    if (!definition.followsStable) throw new Error('Expected a workflow following stable');
+    const { profile: name, workflow, revision, autonomous, tools } = definition.description;
+    return { profile: name, workflow, revision, autonomous, tools, scopeOnly: true };
   }
   const directory = values['data-dir'];
   if (!directory) throw new Error('Expected --data-dir');

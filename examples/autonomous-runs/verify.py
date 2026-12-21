@@ -21,8 +21,9 @@ def evaluate(program, value):
     return stack[0]
 
 
-candidate, tests, _, report = map(Path, sys.argv[1:])
-baseline = Path("task/source").read_text().split()
+candidate, tests, reference, report = map(Path, sys.argv[1:])
+entry = Path("task/source")
+baseline = (entry if entry.exists() else reference).read_text().split()
 program = candidate.read_text().split()
 total = int(tests.read_text())
 matched = 0
@@ -36,10 +37,17 @@ passed = matched == total
 report.with_name("equivalence.txt").write_text(
     f"Equivalent results: {matched}/{total}\nOriginal: {len(baseline)} instructions\n"
     f"Candidate: {len(program)} instructions\n")
+metrics = {"instructions": len(program), "baseline": len(baseline),
+           "reduction": round(100 * (1 - len(program) / max(1, len(baseline))), 2)}
+if reference.read_text() != "task/source":
+    # Only report a deletion we can reconstruct, independently of the generator's message.
+    removed = any(baseline[index:index + 2] in (["0", "+"], ["1", "*"]) and
+                  baseline[:index] + baseline[index + 2:] == program
+                  for index in range(1, len(baseline) - 1))
+    metrics["adf.strategy.identity"] = int(passed and removed)
 report.write_text(json.dumps({
     "hardGatePassed": passed,
-    "metrics": {"instructions": len(program), "baseline": len(baseline),
-                "reduction": round(100 * (1 - len(program) / max(1, len(baseline))), 2)},
+    "metrics": metrics,
     "diagnosticsRelativePath": "handoff/equivalence.txt",
     "summary": "Exhaustive 8-bit equivalence",
 }))
