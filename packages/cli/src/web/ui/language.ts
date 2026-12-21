@@ -45,7 +45,9 @@ export function phaseName(run: RunSummary) {
     return run.workflow === 'bug-triage'
       ? '未通过验证'
       : run.objective?.target === undefined
-        ? '已完成'
+        ? run.metadata
+          ? '已交付'
+          : '已完成'
         : '未达目标';
   return phases[run.phase][0];
 }
@@ -64,6 +66,7 @@ export function needsAttention(run: RunSummary) {
 
 export function metricName(run: RunSummary) {
   const metric = run.objective?.metric;
+  if (metric && run.labels?.[metric]) return run.labels[metric].label;
   return metric === 'bytes' ? '文件大小' : (metric ?? '评测值');
 }
 
@@ -74,6 +77,8 @@ export function number(value: number) {
 
 export function measure(run: RunSummary, value = run.score) {
   if (value === undefined) return '暂无成绩';
+  const unit = run.labels?.[run.objective?.metric ?? '']?.unit;
+  if (unit) return number(value) + (unit === '%' ? '%' : ` ${unit}`);
   return number(value) + (run.objective?.metric === 'bytes' ? ' 字节' : '');
 }
 
@@ -136,7 +141,7 @@ export function changeInScore(run: RunSummary, delta: number, baseline?: number)
       : undefined;
   const percent =
     relative && relative >= 0.001 && Number.isFinite(relative)
-      ? `（${relative.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: 1 })}）`
+      ? `（${relative.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: run.labels ? 2 : 1 })}）`
       : '';
   return `${metricName(run)}${delta < 0 ? '减少' : '增加'} ${measure(run, Math.abs(delta))}${percent}`;
 }
@@ -150,6 +155,16 @@ function completedOptimization(run: RunSummary & Pick<RunDetail, 'history'>) {
     if (gap !== undefined && gap > 0 && Number.isFinite(gap))
       return `已用完全部轮次。最佳方案通过验证，达到目标还需${lower ? '减少' : '增加'} ${measure(run, gap)}。`;
     return '已用完全部轮次。最佳方案通过了验证，仍未达到目标。';
+  }
+  const name = objective?.metric;
+  const baselineName = name && run.labels?.[name]?.baseline;
+  if (baselineName && score !== undefined) {
+    const baseline = run.metrics?.[baselineName];
+    if (baseline !== undefined && Number.isFinite(score - baseline)) {
+      if (score === baseline) return '最佳方案通过验证，与原始输入的评测结果相同。';
+      return `最佳方案通过验证。与原始输入相比，${changeInScore(run, score - baseline, baseline)}。`;
+    }
+    return '最佳方案通过验证，缺少原始输入的评测数据。';
   }
   const first = history?.events.find(
     event => event.round === 1 && event.stage === 'evaluate' && event.result === 'passed',

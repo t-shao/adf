@@ -2,10 +2,11 @@ import type { Dashboard } from '../contracts.js';
 import { help } from './dialogs.js';
 import { button, el, type Icon, icon, iconButton, link, svg } from './elements.js';
 
-export type Page = 'firstRun' | 'overview' | 'presets' | 'run' | 'compare';
+export type Page = 'firstRun' | 'results' | 'overview' | 'presets' | 'run' | 'compare';
 export const captions: Record<Page, string> = {
   firstRun: '工作台',
-  overview: '工作台',
+  overview: '运行',
+  results: '成果',
   presets: '任务预设',
   run: '任务详情',
   compare: '运行对比',
@@ -35,7 +36,7 @@ export function shell(
   nav.setAttribute('aria-label', '主导航');
   const entry = (pageName: Page, name: Icon) => {
     const item = link(
-      pageName === 'overview' ? '' : pageName,
+      pageName,
       'nav-item',
       icon(name),
       el('span', 'nav-label', captions[pageName]),
@@ -45,8 +46,9 @@ export function shell(
     nav.append(item);
   };
   if (!data.single) {
+    entry('results', 'daily');
     entry('overview', 'inbox');
-    entry('presets', 'layouts');
+    if (data.presets.length || data.grants.run) entry('presets', 'layouts');
     if (developer) entry('compare', 'compare');
   }
   const daily = button('日常', () => switchMode(false), 'mode', 'daily');
@@ -89,7 +91,14 @@ export function shell(
     );
   const body = el('div');
   if (page === 'run' && !data.single) {
-    pageRoot.append(link('', 'back-list text-link', icon('back', 16), '返回任务列表'));
+    pageRoot.append(
+      link(
+        '',
+        'back-list text-link',
+        icon('back', 16),
+        data.views?.length ? '返回成果' : '返回任务列表',
+      ),
+    );
   }
   if (page !== 'overview') pageRoot.append(body);
   function update(value: boolean) {

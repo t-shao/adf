@@ -44,7 +44,15 @@ def configure(root):
     })
     write(registry, {"bytecode": {
         "config": "opt.json", "policy": "policy.json", "title": "8 位指令优化",
-        "task": {"inputs": {"source": {"kind": "text", "entry": True, "roles": ["evaluate"]}}},
+        "task": {
+            "inputs": {"source": {"kind": "text", "entry": True, "roles": ["evaluate"]}},
+            "metrics": {
+                "instructions": {"label": "指令数", "unit": "条", "direction": "minimize",
+                                 "baseline": "baseline"},
+                "baseline": {"label": "原始指令", "unit": "条"},
+                "reduction": {"label": "指令减少", "direction": "maximize", "unit": "%"},
+            },
+        },
     }})
     write(policy, {"trustedExecution": []})
     description = json.loads(subprocess.check_output(
@@ -80,8 +88,18 @@ def main():
     registry = configure(root)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda task: run(root, task), TASKS))
-    web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state")]
-    print(json.dumps({"directory": str(root), "results": results,
+    view = adf.View(title="指令优化", group_by=["metadata.suite", "metadata.case_id"],
+                    compare_by="metadata.wave", columns=["outcome", "metrics.baseline",
+                    "metrics.instructions", "metrics.reduction", "usage.rounds"],
+                    sort={"field": "metrics.reduction", "direction": "desc"},
+                    chart={"metric": "metrics.reduction", "type": "bar"})
+    with adf.Client.local(workspace=root / "state", executable=CLI) as client:
+        saved = client.save_view(view)
+        report = client.query(saved["id"])
+        if client.query(view) != report:
+            raise RuntimeError("Inconsistent view")
+    web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state"), "--allow-views"]
+    print(json.dumps({"directory": str(root), "results": results, "summary": report["summary"],
                       "web": shlex.join(web)}, ensure_ascii=False, indent=2))
 
 

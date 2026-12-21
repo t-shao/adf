@@ -1,10 +1,11 @@
+import type { Facts, SavedView } from '../analysis/model.js';
 /** JSON boundary. Browser modules import only these types, never host runtime objects. */
 import type { History, Stage } from '../workflow-inspection.js';
 
 export type { History, Stage, StepEvidence } from '../workflow-inspection.js';
 export type Workflow = 'bug-triage' | 'compiler-opt';
 export type Action = 'run' | 'decide' | 'cancel' | 'resume';
-export type Grants = Readonly<Record<Action, boolean>>;
+export type Grants = Readonly<Record<Action, boolean> & { views?: boolean }>;
 
 export interface Preset {
   name: string;
@@ -38,7 +39,7 @@ export type Phase =
   | 'cancelled'
   | 'unavailable';
 
-export interface RunSummary {
+export interface RunSummary extends Facts {
   id: string;
   title: string;
   profile?: string;
@@ -62,6 +63,7 @@ export interface Dashboard {
   grants: Grants;
   presets: Preset[];
   runs: RunSummary[];
+  views?: SavedView[];
 }
 
 export interface AgentPreview {

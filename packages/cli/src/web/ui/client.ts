@@ -1,3 +1,4 @@
+import type { SavedView, View } from '../../analysis/model.js';
 import type { Comparison, Dashboard, Preset, RunDetail } from '../contracts.js';
 
 export class RequestError extends Error {
@@ -64,6 +65,7 @@ export function client(token: string) {
   const get = async <T>(path: string, signal: AbortSignal): Promise<T> =>
     (await request(path, undefined, signal)).json();
   return {
+    saveView: async (view: View): Promise<SavedView> => (await request('/views', { view })).json(),
     dashboard: (signal: AbortSignal) => get<Dashboard>('', signal),
     read: (id: string, history: boolean, signal: AbortSignal) =>
       get<RunDetail>(`/runs/${id}${history ? '/history' : ''}`, signal),

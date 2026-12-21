@@ -9,15 +9,7 @@ import {
   workflowOutputs,
 } from '../workflow-host.js';
 import { type Profile, profileFiles } from '../workspace.js';
-import type {
-  Comparison,
-  Grants,
-  Phase,
-  Preset,
-  Review,
-  RunDetail,
-  RunSummary,
-} from './contracts.js';
+import type { Comparison, Grants, Preset, Review, RunDetail, RunSummary } from './contracts.js';
 
 function experience({ memory, memoryActivity }: WorkflowHostStatus) {
   if (!memory || !memoryActivity) return;
@@ -132,73 +124,7 @@ export interface ViewedRun extends Inspected {
   summary: RunSummary;
 }
 
-function phase({ status, inspection }: Inspected, active: boolean): Phase {
-  switch (status.status) {
-    case 'waiting_approval':
-    case 'pending':
-      if (active) return 'pending';
-      if (status.status === 'waiting_approval' && !inspection.decisionRecorded)
-        return 'waiting_approval';
-      if (['not_confirmed', 'needs_recovery'].includes(status.executions.entries[0] ?? ''))
-        return 'uncertain';
-      return 'interrupted';
-    case 'budget_exhausted':
-    case 'target_met':
-      if (status.workflow === 'compiler-opt' && !('consumed' in status && status.consumed))
-        return inspection.error || !active ? 'interrupted' : 'publishing';
-      return status.status;
-    case 'verified':
-    case 'no_valid_candidate':
-    case 'rejected':
-    case 'aborted':
-    case 'cancel_requested':
-    case 'cancel_needs_recovery':
-    case 'cancelled':
-      return status.status;
-    default:
-      return 'unavailable';
-  }
-}
-
-export function summarize(
-  run: Inspected,
-  base: Pick<RunSummary, 'id' | 'title' | 'profile' | 'updated'>,
-  active: boolean,
-  scope: string,
-): RunSummary {
-  const { status, inspection } = run;
-  const { at, next, iteration, limit, objective } = inspection;
-  const current = phase(run, active);
-  const stage = next ?? inspection.history?.events.at(-1)?.stage;
-  const score =
-    'winner' in status && Number.isFinite(status.winner?.score) ? status.winner?.score : undefined;
-  const comparisonGroup =
-    status.task?.reproducible !== false &&
-    objective &&
-    score !== undefined &&
-    (current === 'target_met' || current === 'budget_exhausted')
-      ? digest([
-          scope,
-          inspection.source,
-          inspection.evaluator,
-          objective.metric,
-          objective.direction,
-        ]).slice(0, 24)
-      : undefined;
-  return {
-    ...base,
-    workflow: status.workflow,
-    phase: current,
-    ...(inspection.decisionRecorded ? { decisionRecorded: true } : {}),
-    iteration,
-    limit,
-    ...(stage ? { stage } : {}),
-    ...(at ? { updated: at } : {}),
-    ...(objective ? { objective } : {}),
-    ...(score === undefined ? {} : { score }),
-    ...(comparisonGroup ? { comparisonGroup } : {}),
-  };
-}
+export { summarize } from '../analysis/catalog.js';
 
 export function detail(run: ViewedRun, grants: Grants): RunDetail {
   const { summary, status, inspection } = run;

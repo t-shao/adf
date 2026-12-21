@@ -11,6 +11,9 @@ import {
   WORKFLOW_VERSION,
 } from '@adf/protocol';
 import { BlobStore } from '@adf/runtime/host';
+import { RunCatalog } from './analysis/catalog.js';
+import { query } from './analysis/model.js';
+import { listViews, resolveView, saveView } from './analysis/views.js';
 import { submission } from './task-request.js';
 import { executeWorkflowHost, workflowOutputs } from './workflow-host.js';
 import { submissionId, Workspace } from './workspace.js';
@@ -18,6 +21,9 @@ import { submissionId, Workspace } from './workspace.js';
 type Params = Readonly<Record<string, unknown>>;
 const extensions = {
   'workflow.submit': 'write',
+  'workflow.query': 'read',
+  'workflow.views': 'read',
+  'workflow.save_view': 'write',
   'workflow.decide': 'write',
   'workflow.resume': 'write',
   'workflow.status': 'read',
@@ -38,7 +44,10 @@ function text(body: Params, key: string): string {
 
 class WorkflowRpcHandler implements RpcMethodHandler {
   readonly extensionMethods = extensions;
-  constructor(private readonly workspace: Workspace) {}
+  private readonly catalog: RunCatalog;
+  constructor(private readonly workspace: Workspace) {
+    this.catalog = new RunCatalog(workspace);
+  }
   async handle(method: string, params: Params, context: RpcContext) {
     if (method === 'initialize') {
       return {
@@ -52,6 +61,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
         capabilities: {
           workflow: WORKFLOW_VERSION,
           tasks: 'adf.task/v1',
+          views: 'adf.view/v1',
           blobStaging: false,
           preview: false,
           durableExecution: true,
@@ -59,6 +69,32 @@ class WorkflowRpcHandler implements RpcMethodHandler {
           productionFork: false,
         },
       } satisfies InitializeResult;
+    }
+    if (method === 'workflow.save_view') {
+      only(params, ['view']);
+      return saveView(this.workspace.root, params.view);
+    }
+    if (method === 'workflow.views') {
+      only(params, []);
+      return { views: listViews(this.workspace.root) };
+    }
+    if (method === 'workflow.query') {
+      only(params, ['view', 'limit', 'offset']);
+      const { offset = 0, limit = 100 } = params;
+      if (
+        typeof offset !== 'number' ||
+        typeof limit !== 'number' ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !Number.isSafeInteger(limit) ||
+        limit < 1 ||
+        limit > 200
+      )
+        throw new RpcFault('invalid_params');
+      const view = resolveView(this.workspace.root, params.view);
+      const result = query(await this.catalog.clientRuns(), view, offset, limit);
+      if (!context.fits(result)) throw new RpcFault('invalid_request', 'Reduce the query limit');
+      return result;
     }
     if (method === 'workflow.submit') {
       const { profile, key, task } = submission(params);

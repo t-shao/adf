@@ -10,13 +10,13 @@ export function attachment(response: ServerResponse, bytes: Buffer) {
   return send(response, 200, bytes, 'application/octet-stream');
 }
 
-export async function jsonBody(request: IncomingMessage) {
+export async function jsonBody(request: IncomingMessage, limit = 1024) {
   if (request.headers['content-type'] !== 'application/json') return;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 1024) return;
+    if (size > limit) return;
     chunks.push(chunk);
   }
   const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -55,6 +55,11 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, app:
     const sha = /^artifact\/([0-9a-f]{64})$/.exec(operation)?.[1];
     if (sha) return attachment(response, await app.artifact(id, sha, maxDownloadBytes));
     return send(response, 404, 'Not found');
+  }
+  if (request.method === 'POST' && path === '/api/workspace/views' && app.grants.views) {
+    const body = await jsonBody(request, 64 * 1024).catch(() => undefined);
+    if (!body || Object.keys(body).length !== 1) return send(response, 400, 'Invalid view');
+    return json(response, app.saveView(body.view));
   }
   const action = path === '/api/workspace/runs' ? 'run' : operation;
   if (

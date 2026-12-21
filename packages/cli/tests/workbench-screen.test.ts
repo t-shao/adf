@@ -108,3 +108,12 @@ it('never approves empty, unreadable or missing diagnoses and lets a session fai
   }
   await expect(readScreen(api, signal, target)).rejects.toMatchObject({ status: 403 });
 });
+
+it('opens results without fetching history or an approval and keeps the queue available', async () => {
+  const api = reader();
+  api.data.runs = [{ ...completed, metadata: { project: 0 } }, waiting];
+  expect((await readScreen(api, signal, target)).page).toBe('results');
+  expect(api.read).not.toHaveBeenCalled();
+  expect(api.artifact).not.toHaveBeenCalled();
+  expect((await readScreen(api, signal, { ...target, hash: '#/overview' })).page).toBe('run');
+});

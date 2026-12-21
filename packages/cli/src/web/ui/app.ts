@@ -14,6 +14,7 @@ import { button, el, empty, iconButton, link } from './elements.js';
 import { decode, downloadName, save } from './files.js';
 import { title, tone } from './language.js';
 import { type Filter, presetsPage, taskQueue } from './lists.js';
+import { displayName, resultsPage } from './results.js';
 import { readScreen, type Screen, screenKeys } from './screen.js';
 import { captions, shell } from './shell.js';
 
@@ -198,6 +199,8 @@ function screen(view: Screen) {
   const { data, page, run } = view;
   const ops = operations(data, run);
   switch (page) {
+    case 'results':
+      return resultsPage(data, api.saveView);
     case 'firstRun':
     case 'presets':
       return presetsPage(data, ops.start, page === 'firstRun');
@@ -226,6 +229,7 @@ function switchMode(value: boolean) {
 function mount({ data, page }: Screen) {
   const frame = shell(data, page, developer, switchMode, () => load(true));
   const { top, workspace, pageRoot } = frame;
+  if (page === 'results') pageRoot.classList.add('results-content');
   if (page === 'run' && !data.single) {
     workspace.classList.add('split');
     workspace.prepend(queue.panel);
@@ -241,7 +245,11 @@ function render(view: Screen) {
   const { page, data, run, canonical } = view;
   if (canonical && location.hash !== canonical) history.replaceState(null, '', canonical);
   const same = route() === lastRoute;
-  if (run) lastSelection = run.id;
+  if (run) {
+    lastSelection = run.id;
+    const identity = displayName(data, run);
+    if (identity) run.title = identity;
+  }
   if (!same) dismiss();
   else if (closeStaleDialog(data, run)) note('任务或权限已更新，请重新核对。');
   const next = screenKeys(view, developer);
@@ -258,11 +266,17 @@ function render(view: Screen) {
   const { pageRoot, body } = mounted;
   body.inert = false;
   if (updateQueue && (page === 'overview' || (page === 'run' && !data.single))) {
-    queue.update(data, operations(data).start, run?.id);
+    const rows = data.runs.map(item => {
+      const identity = displayName(data, item);
+      return identity ? { ...item, title: identity } : item;
+    });
+    queue.update({ ...data, runs: rows }, operations(data).start, run?.id);
     const selected = queue.panel.querySelector('[aria-current]');
     if (!same && wide.matches) selected?.scrollIntoView({ block: 'nearest' });
   }
-  if (updateDetail && page !== 'overview') {
+  // Leave a view draft intact while only the underlying run summaries change.
+  const drafting = same && !remount && page === 'results' && body.querySelector('.view-editor');
+  if (updateDetail && page !== 'overview' && !drafting) {
     body.replaceChildren(screen(view));
     for (const [id, expanded] of open) {
       const item = document.getElementById(id);
@@ -281,7 +295,7 @@ function render(view: Screen) {
   if (!same) pageRoot.focus({ preventScroll: true });
   updateControls();
   if (updateDetail) window.scrollTo(0, y);
-  keys = next;
+  if (!drafting) keys = next;
   lastRoute = route();
 }
 

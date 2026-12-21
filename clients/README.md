@@ -38,6 +38,34 @@ The call returns the initial completion or interruption. Use `client.locate(key)
 `client.status(run_id)`, `client.decide(...)` or `client.resume(run_id)` for later changes.
 Replaying the initial submission returns the original response.
 
+### Result views
+
+When the host advertises `capabilities.views == "adf.view/v1"`, save a declarative
+view, or query it without saving. A view never invokes the graph. Personal copies
+created in the workbench have their own IDs. Both clients use the same grouping
+and sorting rules. The browser uses opaque handles where the local client gets
+a run ID.
+
+```python
+view = adf.View(title="Program size", group_by=["metadata.suite", "metadata.case_id"],
+                compare_by="metadata.wave", filters={"profile": "bytecode"},
+                columns=["outcome", "metrics.instructions", "usage.rounds"],
+                sort={"field": "metrics.instructions", "direction": "asc"},
+                chart={"metric": "metrics.instructions", "type": "bar"})
+with adf.Client.local(workspace="demo/state") as client:
+    saved = client.save_view(view)
+    page = client.query(saved["id"], offset=0, limit=40)
+    print(page["summary"], page["rows"])
+```
+
+The three methods are `workflow.save_view` with a versioned `view`,
+`workflow.views` with no parameters and `workflow.query` with an optional definition
+or saved ID in `view`, plus `offset` and `limit` (1–200). The wire form uses
+`groupBy`, `compareBy` and `version: "adf.view/v1"`. See the
+[view specification](../docs/design/workflow-host.md#成果视图) for supported fields.
+
+### Agent tasks
+
 For agent tasks the host adds `"runners":{"codex":{"executable":"/absolute/path/to/codex"}}`
 to the profile. Check `approval.value.kind == "agent_execution"` and inspect
 `approval.value.runner` (ID and version) together with the requested task before deciding.

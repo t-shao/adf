@@ -20,6 +20,11 @@ import { Workbench } from './workbench.js';
 const page = readFileSync(new URL('./static/inspector.html', import.meta.url));
 const stylesheet = readFileSync(new URL('./static/style.css', import.meta.url));
 function asset(path: string) {
+  if (path === '/analysis/model.js')
+    return {
+      content: readFileSync(new URL('../analysis/model.js', import.meta.url)),
+      type: 'text/javascript; charset=utf-8',
+    };
   if (path === '/') return { content: page, type: 'text/html; charset=utf-8' };
   if (path === '/style.css') return { content: stylesheet, type: 'text/css; charset=utf-8' };
   if (!/^\/ui\/[a-z-]+\.js$/.test(path)) return;
@@ -162,6 +167,7 @@ export async function serveInspector(args: readonly string[]) {
       policy: { type: 'string' },
       registry: { type: 'string' },
       'allow-run': { type: 'boolean' },
+      'allow-views': { type: 'boolean' },
       'allow-resume': { type: 'boolean' },
       port: { type: 'string' },
       open: { type: 'boolean' },
@@ -173,7 +179,7 @@ export async function serveInspector(args: readonly string[]) {
   });
   if (values.help) {
     process.stdout.write(
-      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
+      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
     );
     return 0;
   }
@@ -189,6 +195,7 @@ export async function serveInspector(args: readonly string[]) {
     );
   const grants = {
     run: Boolean(values['allow-run']),
+    ...(values.registry && values['allow-views'] ? { views: true } : {}),
     resume: Boolean(values['allow-resume']),
     decide: Boolean(values['allow-decisions']),
     cancel: Boolean(values['allow-cancel']),

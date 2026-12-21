@@ -2,6 +2,8 @@ import { resolve } from 'node:path';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import type { TaskInput, TaskPort, TaskPorts } from '@adf/runtime/host';
+import type { Metric } from './analysis/model.js';
+import { readMetrics } from './analysis/views.js';
 import {
   choice,
   object,
@@ -15,6 +17,7 @@ export interface TaskProfile {
   readonly name: string;
   readonly inputs: TaskPorts;
   readonly autonomous: readonly string[];
+  readonly labels?: Record<string, Metric>;
   readonly authorization?: string;
 }
 
@@ -33,6 +36,7 @@ export interface TaskManifest {
   readonly metadata: Record<string, unknown>;
   readonly budget: { rounds: number };
   readonly autonomous: readonly string[];
+  readonly labels?: Record<string, Metric>;
 }
 
 function port(root: string, raw: unknown): TaskPort {
@@ -63,7 +67,7 @@ function port(root: string, raw: unknown): TaskPort {
 }
 
 export function ownerTask(name: string, root: string, raw: unknown): TaskProfile {
-  const task = object(raw, 'task', ['inputs', 'autonomous', 'authorization']);
+  const task = object(raw, 'task', ['inputs', 'autonomous', 'authorization', 'metrics']);
   const ports = Object.entries(object(task.inputs ?? {}, 'inputs')).map(([key, value]) => {
     if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(key)) throw new Error('Invalid task input name');
     return [key, port(root, value)] as const;
@@ -83,6 +87,7 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
   return {
     name,
     inputs: Object.fromEntries(ports),
+    ...(task.metrics === undefined ? {} : { labels: readMetrics(task.metrics) }),
     autonomous,
     ...(authorization ? { authorization } : {}),
   };
@@ -133,6 +138,7 @@ export function submission(params: Record<string, unknown>) {
 export function taskSummary(task: TaskManifest) {
   return {
     profile: task.profile,
+    ...(task.labels ? { labels: task.labels } : {}),
     revision: task.revision,
     metadata: task.metadata,
     budget: task.budget,

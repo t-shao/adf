@@ -19,12 +19,14 @@ import { computeCanonicalDigest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
 import { FileLock, ReceiptStore } from '@adf/runtime/host';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { baseView } from '../src/analysis/model.js';
+import { saveView } from '../src/analysis/views.js';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import type { Dashboard, RunDetail } from '../src/web/contracts.js';
 import { inspectorRequest } from '../src/web/inspector.js';
 import { Workbench } from '../src/web/workbench.js';
-import { executeWorkflowHost } from '../src/workflow-host.js';
+import { executeWorkflowHost, WorkflowInspector } from '../src/workflow-host.js';
 import { Workspace } from '../src/workspace.js';
 
 const grants = { run: true, decide: true, cancel: true, resume: true };
@@ -382,3 +384,41 @@ it('reuses the committed verifier when the host exits before the graph checkpoin
   expect(recovered.status).toBe('verified');
   expect(recovered.executions.entries).toEqual(Array(4).fill('completed'));
 }, 10000);
+
+it('keeps named base views and personal copies independent, respects origin and never dispatches a run', async () => {
+  const { registry, workspace } = fixture();
+  const state = new Workspace(workspace, registry, true);
+  const base = saveView(workspace, baseView);
+  const reader = await serve(new Workbench(state, readonly));
+  expect((await reader.post('/views', { view: baseView })).status).toBe(405);
+  const editor = await serve(new Workbench(state, { ...readonly, views: true }));
+  expect((await editor.post('/views', { view: baseView }, 'https://other.invalid')).status).toBe(
+    403,
+  );
+  expect((await editor.post('/views', { view: { ...baseView, script: 'test' } })).status).toBe(400);
+  const copy = await (await editor.post('/views', { view: baseView })).json();
+  expect(copy.personal).toBe(true);
+  expect(copy.id).not.toBe(base.id);
+  expect((await reader.dashboard()).views).toEqual([base, copy]);
+  expect(state.runs()).toEqual([]);
+});
+
+it('caches closed summaries starting on the first refresh, and invalidates when source records change', async () => {
+  const { workspace, registry } = fixture();
+  const state = new Workspace(workspace, registry, true);
+  const { runId, status } = await state.write(writer => writer.submit('repair', randomUUID()));
+  await state.write(writer => writer.decide(runId, status.approval!.id!, 'reject', randomUUID()));
+  const inspect = vi.spyOn(WorkflowInspector.prototype, 'read');
+  try {
+    const app = new Workbench(state, readonly);
+    expect((await app.dashboard()).runs[0]?.phase).toBe('rejected');
+    await app.dashboard();
+    expect(inspect).toHaveBeenCalledTimes(1);
+    const marker = join(state.binding(runId).owner.dataDir, 'workflow-manifest.json');
+    writeFileSync(marker, '{}');
+    expect((await app.dashboard()).runs[0]?.phase).toBe('unavailable');
+    expect(inspect).toHaveBeenCalledTimes(2);
+  } finally {
+    inspect.mockRestore();
+  }
+});

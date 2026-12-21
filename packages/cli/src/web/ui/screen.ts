@@ -70,6 +70,12 @@ export async function readScreen(
   const data = await api.dashboard(signal);
   const { hash, wide, filter, lastSelection } = location;
   const [path, first, second] = hash.slice(2).split('/');
+  if (
+    !data.single &&
+    (path === 'results' || (!path && (data.views?.length || data.runs.some(run => run.metadata))))
+  ) {
+    return { data, page: 'results' };
+  }
   if (!data.single && path === 'presets') return { data, page: 'presets' };
   if (!data.single && path === 'compare') {
     const view: Screen = { data, page: 'compare' };
@@ -87,7 +93,7 @@ export async function readScreen(
   const current = data.single ? 'current' : path === 'run' ? first : undefined;
   const summary = current
     ? data.runs.find(item => item.id === current)
-    : wide && !path
+    : wide && (!path || path === 'overview')
       ? preferred(data.runs, filter, lastSelection)
       : undefined;
   if (!current && !summary) return { data, page: data.runs.length ? 'overview' : 'firstRun' };
@@ -135,7 +141,7 @@ export function screenKeys(view: Screen, developer: boolean) {
       comparison,
       diagnosis,
       settings,
-      page === 'compare' ? runs : runs.length > 1,
+      page === 'compare' || page === 'results' ? runs : runs.length > 1,
     ]),
   };
 }

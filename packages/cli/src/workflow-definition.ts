@@ -235,6 +235,7 @@ export function prepareTask(
     revision,
     autonomous,
     metadata: request.metadata,
+    ...(profile.task.labels ? { labels: profile.task.labels } : {}),
     budget: { rounds },
     inputs,
     inputDigest: inputIdentity(source.digest, inputs),

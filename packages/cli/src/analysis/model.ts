@@ -1,0 +1,224 @@
+/** JSON-only analysis shared by the browser and the local client. No evaluation of expressions. */
+export type Scalar = number | string | boolean;
+export type Values = Readonly<Record<string, unknown>>;
+export interface View {
+  version: 'adf.view/v1';
+  title: string;
+  groupBy: string[];
+  compareBy?: string;
+  columns: string[];
+  filters?: Record<string, Scalar>;
+  sort?: { field: string; direction: 'asc' | 'desc' };
+  chart?: { metric: string; type: 'bar' | 'dot' };
+}
+export interface SavedView {
+  id: string;
+  personal: boolean;
+  view: View;
+}
+
+export interface Metric {
+  label: string;
+  unit?: string;
+  direction?: 'maximize' | 'minimize';
+  baseline?: string;
+}
+
+export interface Facts {
+  id: string;
+  title: string;
+  workflow?: string;
+  profile?: string;
+  phase: string;
+  registered?: string;
+  updated?: string;
+  metadata?: Values;
+  metrics?: Readonly<Record<string, number>>;
+  labels?: Readonly<Record<string, Metric>>;
+  iteration?: number;
+  score?: number;
+  reproducible?: boolean;
+  targetMet?: boolean;
+  revision?: string;
+  missingState?: boolean;
+}
+
+export const baseView: View = {
+  version: 'adf.view/v1',
+  title: '全部成果',
+  groupBy: [],
+  columns: ['outcome', 'score', 'usage.rounds', 'updated'],
+};
+
+export function outcome(run: Facts) {
+  if (
+    run.phase === 'verified' ||
+    run.phase === 'target_met' ||
+    (run.workflow === 'compiler-opt' && run.phase === 'budget_exhausted')
+  )
+    return 'delivered';
+  if (['pending', 'publishing', 'starting'].includes(run.phase)) return 'running';
+  if (
+    [
+      'waiting_approval',
+      'uncertain',
+      'interrupted',
+      'cancel_needs_recovery',
+      'unavailable',
+    ].includes(run.phase)
+  )
+    return 'attention';
+  if (run.phase === 'cancel_requested' || run.phase === 'cancelled' || run.phase === 'rejected')
+    return 'stopped';
+  return 'failed';
+}
+
+function scalar(value: unknown): value is Scalar {
+  return (
+    typeof value === 'boolean' ||
+    typeof value === 'string' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  );
+}
+
+export function field(run: Facts, path: string): Scalar | null {
+  if (path === 'outcome') return outcome(run);
+  if (path === 'usage.rounds') return run.iteration ?? null;
+  if (path.startsWith('metrics.')) {
+    const metric = path.slice('metrics.'.length);
+    return run.metrics && Object.hasOwn(run.metrics, metric) ? (run.metrics[metric] ?? null) : null;
+  }
+  if (path.startsWith('metadata.')) {
+    let current: unknown = run.metadata;
+    for (const part of path.slice('metadata.'.length).split('.')) {
+      if (
+        !current ||
+        typeof current !== 'object' ||
+        Array.isArray(current) ||
+        !Object.hasOwn(current, part)
+      )
+        return null;
+      current = (current as Values)[part];
+    }
+    return scalar(current) ? current : null;
+  }
+  const allowed = [
+    'profile',
+    'title',
+    'workflow',
+    'phase',
+    'score',
+    'targetMet',
+    'updated',
+    'registered',
+    'revision',
+  ];
+  if (!allowed.includes(path) || !Object.hasOwn(run, path)) return null;
+  const value = run[path as keyof Facts];
+  return scalar(value) ? value : null;
+}
+
+export function fields(runs: readonly Facts[]) {
+  const names = new Set([
+    'outcome',
+    'profile',
+    'workflow',
+    'phase',
+    'score',
+    'usage.rounds',
+    'targetMet',
+    'registered',
+    'updated',
+    'revision',
+  ]);
+  function add(values: Values, path: string, depth: number) {
+    if (depth > 6 || names.size >= 256) return;
+    for (const [name, value] of Object.entries(values)) {
+      const key = `${path}.${name}`;
+      if (!name || name.includes('.') || key.length > 128) continue;
+      if (scalar(value)) names.add(key);
+      else if (value && typeof value === 'object' && !Array.isArray(value))
+        add(value as Values, key, depth + 1);
+      if (names.size >= 256) return;
+    }
+  }
+  for (const run of runs) {
+    if (run.metadata) add(run.metadata, 'metadata', 1);
+    for (const metric of Object.keys(run.metrics ?? {}))
+      if (metric.length <= 120 && names.size < 256) names.add(`metrics.${metric}`);
+  }
+  return [...names];
+}
+
+function order(left: Scalar | null, right: Scalar | null, direction: string) {
+  if (left === right) return 0;
+  if (left === null) return 1;
+  if (right === null) return -1;
+  const delta =
+    typeof left === 'number' && typeof right === 'number'
+      ? left - right
+      : String(left).localeCompare(String(right), 'zh-CN', { numeric: true });
+  return direction === 'asc' ? delta : -delta;
+}
+
+export function group(run: Facts, paths: readonly string[]) {
+  const values = paths.map(path => field(run, path));
+  return values.length && values.every(value => value !== null && String(value).trim().length > 0)
+    ? (values as Scalar[])
+    : null;
+}
+
+export function query(runs: readonly Facts[], view: View, offset = 0, limit = 100) {
+  const filters = Object.entries(view.filters ?? {});
+  const selected = runs.filter(
+    run =>
+      !run.missingState &&
+      run.phase !== 'starting' &&
+      filters.every(([key, value]) => field(run, key) === value),
+  );
+  const sort = view.sort ?? { field: 'updated', direction: 'desc' };
+  selected.sort(
+    (left, right) =>
+      order(field(left, sort.field), field(right, sort.field), sort.direction) ||
+      left.id.localeCompare(right.id),
+  );
+  const groups = new Map<string, { run: Facts; group: Scalar[] | null }[]>();
+  let ungrouped = 0;
+  let delivered = 0;
+  let attention = 0;
+  let latest = '';
+  for (const run of selected) {
+    const identity = group(run, view.groupBy);
+    if (!identity) ungrouped++;
+    if (outcome(run) === 'delivered') delivered++;
+    if (outcome(run) === 'attention') attention++;
+    if ((run.updated ?? '') > latest) latest = run.updated!;
+    const key = identity ? JSON.stringify(identity) : run.id;
+    const members = groups.get(key) ?? [];
+    members.push({ run, group: identity });
+    groups.set(key, members);
+  }
+  const rows = [...groups.values()]
+    .flat()
+    .slice(offset, offset + limit)
+    .map(({ run, group }) => ({
+      id: run.id,
+      group,
+      variant: view.compareBy ? field(run, view.compareBy) : null,
+      values: Object.fromEntries(view.columns.map(key => [key, field(run, key)])),
+      ...(view.chart ? { point: field(run, view.chart.metric) } : {}),
+    }));
+  return {
+    summary: {
+      runs: selected.length,
+      tasks: groups.size - ungrouped,
+      ungrouped,
+      delivered,
+      attention,
+      latest: latest || null,
+    },
+    offset,
+    limit,
+    rows,
+  };
+}

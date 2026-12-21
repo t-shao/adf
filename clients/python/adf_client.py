@@ -1,5 +1,6 @@
 """Synchronous, standard-library-only client for adf.rpc/v1."""
 import base64
+from dataclasses import dataclass
 import hashlib
 import json
 import subprocess
@@ -25,6 +26,27 @@ def encode_frame(value):
 def verify_blob(content, digest, byte_length):
     if len(content) != byte_length or hashlib.sha256(content).hexdigest() != digest:
         raise ValueError("CAS integrity verification failed")
+
+
+@dataclass(frozen=True)
+class View:
+    """Declarative result view. Field paths are data and never executable."""
+    title: str
+    group_by: tuple = ()
+    compare_by: str = None
+    columns: tuple = ("outcome", "score", "usage.rounds", "updated")
+    filters: dict = None
+    sort: dict = None
+    chart: dict = None
+
+    def as_dict(self):
+        view = {"version": "adf.view/v1", "title": self.title,
+                "groupBy": list(self.group_by), "columns": list(self.columns)}
+        for key, value in (("compareBy", self.compare_by), ("filters", self.filters),
+                           ("sort", self.sort), ("chart", self.chart)):
+            if value is not None:
+                view[key] = value
+        return view
 
 
 class Client:
@@ -63,6 +85,21 @@ class Client:
                 self._require("tasks", "adf.task/v1")
                 request[key] = value
         return self.call("workflow.submit", request)
+
+    def save_view(self, view):
+        self._require("views", "adf.view/v1")
+        return self.call("workflow.save_view", {"view": view.as_dict()})
+
+    def views(self):
+        self._require("views", "adf.view/v1")
+        return self.call("workflow.views", {})["views"]
+
+    def query(self, view=None, *, offset=0, limit=100):
+        self._require("views", "adf.view/v1")
+        params = {"offset": offset, "limit": limit}
+        if view is not None:
+            params["view"] = view.as_dict() if isinstance(view, View) else view
+        return self.call("workflow.query", params)
 
     def locate(self, idempotency_key):
         return self.call("workflow.locate", {"idempotencyKey": idempotency_key})
