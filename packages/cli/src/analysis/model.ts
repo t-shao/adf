@@ -42,6 +42,7 @@ export interface Facts {
   revision?: string;
   strategy?: string;
   strategySource?: 'agent' | 'workflow';
+  origin?: { parent: string; round: number; mode: 'state' | 'artifact'; offset: number };
   missingState?: boolean;
 }
 

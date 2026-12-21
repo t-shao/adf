@@ -137,7 +137,8 @@ def main():
         report = client.query(saved["id"])
         if client.query(view) != report:
             raise RuntimeError("Inconsistent view")
-    web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state"), "--allow-views"]
+    web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state"),
+                 "--allow-views", "--allow-explore"]
     print(json.dumps({"directory": str(root), "results": results, "summary": report["summary"],
                       "explorations": children,
                       "web": shlex.join(web)}, ensure_ascii=False, indent=2))

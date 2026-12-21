@@ -13,6 +13,7 @@ import {
 } from '../workflow-host.js';
 import { Workspace } from '../workspace.js';
 import { attachment, jsonBody, maxDownloadBytes, readChoice, workspaceRequest } from './api.js';
+import { type ExplorationSubmitter, localSubmitter } from './launch.js';
 import { availableApproval, inspectorSnapshot } from './projection.js';
 import { exactOrigin, hasOwnerSession, send } from './session.js';
 import { Workbench } from './workbench.js';
@@ -159,7 +160,7 @@ function singleRun(
   };
 }
 
-export async function serveInspector(args: readonly string[]) {
+export async function serveInspector(args: readonly string[], submitter?: ExplorationSubmitter) {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -169,6 +170,7 @@ export async function serveInspector(args: readonly string[]) {
       'allow-run': { type: 'boolean' },
       'allow-views': { type: 'boolean' },
       'allow-guidance': { type: 'boolean' },
+      'allow-explore': { type: 'boolean' },
       'allow-resume': { type: 'boolean' },
       port: { type: 'string' },
       open: { type: 'boolean' },
@@ -180,7 +182,7 @@ export async function serveInspector(args: readonly string[]) {
   });
   if (values.help) {
     process.stdout.write(
-      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views] [--allow-guidance]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
+      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views] [--allow-guidance] [--allow-explore]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
     );
     return 0;
   }
@@ -189,13 +191,18 @@ export async function serveInspector(args: readonly string[]) {
     !directory ||
     Boolean(values.policy) === Boolean(values.registry) ||
     (values.registry && values['runner-executable']) ||
-    (values.policy && values['allow-run'])
+    (values.policy &&
+      (values['allow-run'] ||
+        values['allow-explore'] ||
+        values['allow-guidance'] ||
+        values['allow-views']))
   )
     throw new Error(
       'Select --data-dir and either --policy for one run or --registry for a workspace',
     );
   const grants = {
     run: Boolean(values['allow-run']),
+    ...(values.registry && values['allow-explore'] ? { explore: true } : {}),
     ...(values.registry && values['allow-guidance'] ? { guidance: true } : {}),
     ...(values.registry && values['allow-views'] ? { views: true } : {}),
     resume: Boolean(values['allow-resume']),
@@ -211,7 +218,11 @@ export async function serveInspector(args: readonly string[]) {
         dataDir: realpathSync(directory),
         runners: parseRunnerFlags(values['runner-executable']),
       };
-  const workbench = new Workbench(scope, grants);
+  const launch =
+    values.registry && grants.explore
+      ? (submitter ?? localSubmitter(directory, values.registry))
+      : undefined;
+  const workbench = new Workbench(scope, grants, launch);
   const legacy: Partial<ReturnType<typeof singleRun>> =
     scope instanceof Workspace ? {} : singleRun(scope, workbench);
   await legacy.status?.();

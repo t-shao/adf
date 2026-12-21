@@ -119,6 +119,16 @@ export function summarize(
           metadata: status.task.metadata,
           reproducible: status.task.reproducible,
           revision: status.task.revision,
+          ...(status.task.origin
+            ? {
+                origin: {
+                  parent: handle(status.task.origin.runId),
+                  round: status.task.origin.round,
+                  mode: status.task.origin.mode,
+                  offset: status.task.origin.offset,
+                },
+              }
+            : {}),
           ...(status.task.labels ? { labels: status.task.labels } : {}),
         }
       : {}),
@@ -253,6 +263,14 @@ export class RunCatalog {
 
   async clientRuns() {
     const records = await this.summaries();
-    return records.map(run => ({ ...run, id: this.ids.get(run.id) ?? run.id }));
+    return records.map(run => ({
+      ...run,
+      id: this.ids.get(run.id) ?? run.id,
+      ...(run.origin
+        ? {
+            origin: { ...run.origin, parent: this.ids.get(run.origin.parent) ?? run.origin.parent },
+          }
+        : {}),
+    }));
   }
 }

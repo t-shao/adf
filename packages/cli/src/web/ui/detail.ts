@@ -1,7 +1,8 @@
-import type { Dashboard, Output, RunDetail, Stage } from '../contracts.js';
+import type { Dashboard, Output, RoundEvidence, RunDetail, Stage } from '../contracts.js';
 import { agentPreview } from './approval.js';
 import { trend } from './chart.js';
 import { badge, button, el, icon, link, writeButton } from './elements.js';
+import { relatives } from './explore.js';
 import { type SendSuggestion, suggest, suggestionHistory } from './guidance.js';
 import {
   currentRound,
@@ -25,6 +26,7 @@ import { timeline } from './timeline.js';
 export interface Operations {
   start: OpenPreset;
   suggest: SendSuggestion;
+  explore: (round: RoundEvidence) => void;
   diff: (before: string, after: string, title: string) => void;
   act: (choice: 'approve' | 'reject' | 'resume' | 'cancel') => void;
   download: (digest: string, name: string) => void;
@@ -63,6 +65,7 @@ function progress(run: RunDetail) {
   track.setAttribute('aria-label', '执行进展');
   for (const stage of order) {
     const state = stepState(run, stage);
+    const name = stage === 'prepare' && run.origin?.mode === 'state' ? '沿用基线' : steps[stage];
     const node = el(
       'li',
       state,
@@ -71,10 +74,10 @@ function progress(run: RunDetail) {
         'step-dot',
         state === 'done' ? icon('check', 13) : state === 'failed' ? icon('close', 13) : undefined,
       ),
-      steps[stage],
+      name,
     );
     const labels = { done: '已完成', current: '当前步骤', failed: '未通过', future: '未完成' };
-    node.setAttribute('aria-label', `${steps[stage]}，${labels[state]}`);
+    node.setAttribute('aria-label', `${name}，${labels[state]}`);
     if (state === 'current') node.setAttribute('aria-current', 'step');
     track.append(node);
   }
@@ -236,6 +239,8 @@ export function runPage(
     menu,
   );
   const page = el('div', dev ? 'run-page developer' : 'run-page', header);
+  const related = relatives(run, data);
+  if (related) page.append(related);
   const decision =
     run.phase === 'waiting_approval' ? review(run, ops, data, diagnosis) : result(run, ops);
   const files = run.outputs.length ? delivery(run, ops) : undefined;

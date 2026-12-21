@@ -11,6 +11,7 @@ import { comparePage } from './compare.js';
 import { type Operations, runPage } from './detail.js';
 import { choosePreset, closeStaleDialog, confirmAction, dismiss, previewFile } from './dialogs.js';
 import { button, el, empty, iconButton, link } from './elements.js';
+import { explore } from './explore.js';
 import { decode, downloadName, save } from './files.js';
 import { title, tone } from './language.js';
 import { type Filter, presetsPage, taskQueue } from './lists.js';
@@ -145,6 +146,25 @@ function operations(data: Dashboard, run?: RunDetail): Operations {
       if (sending.has('start')) return;
       choosePreset(data, item => submit(() => api.start(item)), preset, Boolean(run));
     },
+    explore: round => {
+      if (!run || !connected || root.classList.contains('offline')) return;
+      explore(
+        run,
+        round,
+        Boolean(data.grants.guidance),
+        async draft => {
+          try {
+            const reply = await api.explore(run.id, draft);
+            void load();
+            return reply;
+          } catch (error) {
+            sessionExpired(error);
+            throw error;
+          }
+        },
+        () => note('已交给外部提交器。启动后会在这里显示。'),
+      );
+    },
     suggest: async (role, text, key) => {
       if (!run || !connected || root.classList.contains('offline')) throw new Error('Disconnected');
       try {
@@ -275,7 +295,7 @@ function render(view: Screen) {
   const same = route() === lastRoute;
   if (run) {
     lastSelection = run.id;
-    const identity = displayName(data, run);
+    const identity = displayName(data, run, false);
     if (identity) run.title = identity;
   }
   if (!same) dismiss();

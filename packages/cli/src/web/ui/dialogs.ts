@@ -1,7 +1,14 @@
 import type { Dashboard, Preset, RunDetail } from '../contracts.js';
 import { button, el, fact, fold, iconButton } from './elements.js';
 import { fileContents } from './files.js';
-import { goal, measure, metricName, phaseName, workflowNames } from './language.js';
+import {
+  goal,
+  inheritedWinner,
+  measure,
+  metricName,
+  phaseName,
+  workflowNames,
+} from './language.js';
 import { presetList } from './lists.js';
 
 type Guard = (data: Dashboard, run?: RunDetail) => boolean;
@@ -161,9 +168,10 @@ export function confirmAction(
 }
 
 function reportPreview(run: RunDetail, text: string) {
-  const best = run.history?.partial
-    ? undefined
-    : run.history?.events.find(event => event.stage === 'evaluate' && event.score === run.score);
+  const best =
+    run.history?.partial || inheritedWinner(run)
+      ? undefined
+      : run.history?.events.find(event => event.stage === 'evaluate' && event.score === run.score);
   const details = el(
     'div',
     'report',
@@ -198,6 +206,7 @@ export function help(data: Dashboard) {
     grants.run && '启动',
     grants.views && '保存视图',
     grants.guidance && '发送建议',
+    grants.explore && '创建探索分支',
     grants.decide && '审批',
     grants.resume && '继续',
     grants.cancel && '停止',

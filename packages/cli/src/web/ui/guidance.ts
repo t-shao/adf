@@ -7,7 +7,7 @@ import { select } from './view-editor.js';
 
 export type SendSuggestion = (role: string, text: string, key: string) => Promise<void>;
 
-function recipient(role: string) {
+export function recipient(role: string) {
   if (role === 'generate') return '生成方案';
   if (role === 'diagnose') return '分析原因';
   if (role === 'fix') return '生成修复';

@@ -146,8 +146,19 @@ export function changeInScore(run: RunSummary, delta: number, baseline?: number)
   return `${metricName(run)}${delta < 0 ? '减少' : '增加'} ${measure(run, Math.abs(delta))}${percent}`;
 }
 
+export function inheritedWinner(run: RunSummary & Pick<RunDetail, 'history'>) {
+  return (
+    run.origin?.mode === 'state' &&
+    !run.history?.partial &&
+    run.history?.rounds?.length &&
+    !run.history.rounds.some(round => round.selected) &&
+    run.score !== undefined
+  );
+}
+
 function completedOptimization(run: RunSummary & Pick<RunDetail, 'history'>) {
   const { score, objective, history } = run;
+  if (inheritedWinner(run)) return '新增轮次没有取得更好的结果，已交付原运行当时的最佳方案。';
   if (run.phase === 'budget_exhausted' && objective?.target !== undefined) {
     const lower = objective.direction === 'minimize';
     const gap =

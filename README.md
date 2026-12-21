@@ -56,7 +56,7 @@ node packages/cli/dist/bin.js status --data-dir "$state" --policy owner-policy.j
 node packages/cli/dist/bin.js web --data-dir "$state" --policy owner-policy.json --open
 ```
 
-**体验同一工作流处理不同任务**　构建后运行 `python3 examples/autonomous-runs/run.py`。两个 Python 客户端分别优化一个 8 位栈程序，验证所有输入，返回指令数与可复用的工作台命令。示例使用确定性优化规则，无需模型凭据。详见[任务输入与授权](docs/design/workflow-host.md#按任务绑定输入)。
+**体验同一工作流处理不同任务**　构建后运行 `python3 examples/autonomous-runs/run.py`。两个 Python 客户端分别优化一个 8 位栈程序，验证所有输入，返回指令数与可复用的工作台命令。加上 `--explore` 可从同一轮分别按产物和状态追加探索，查看收益、改动和验证明细。示例使用确定性优化规则，无需模型凭据。详见[任务输入与授权](docs/design/workflow-host.md#按任务绑定输入)。
 
 本机 Inspector 默认只读，只监听回环地址。需要审批或取消时分别加 `--allow-decisions`、`--allow-cancel`。Codex 还需明确指定受信可执行文件。配置、审批和恢复的例子见[本机 CLI](docs/design/workflow-host.md#workflow-host-cli)。AGY 尚未开放。
 

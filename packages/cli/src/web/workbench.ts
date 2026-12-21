@@ -2,14 +2,16 @@ import { RpcFault } from '@adf/protocol';
 import { BlobStore } from '@adf/runtime/host';
 import { handle, RunCatalog } from '../analysis/catalog.js';
 import { listViews, saveView } from '../analysis/views.js';
+import { forkRequest } from '../exploration.js';
 import {
   executeWorkflowHost,
   type WorkflowOwner as Owner,
   suggestWorkflow,
 } from '../workflow-host.js';
 import { publishedRound } from '../workflow-inspection.js';
-import { Workspace, type WorkspaceWriter } from '../workspace.js';
+import { submissionId, Workspace, type WorkspaceWriter } from '../workspace.js';
 import type { Action, Dashboard, Grants } from './contracts.js';
+import type { ExplorationSubmitter } from './launch.js';
 import { compare, describePreset, detail } from './projection.js';
 
 export class Workbench {
@@ -19,6 +21,7 @@ export class Workbench {
   constructor(
     scope: Workspace | Owner,
     readonly grants: Grants,
+    private readonly submitter?: ExplorationSubmitter,
   ) {
     this.catalog = new RunCatalog(scope, this.active);
     if (scope instanceof Workspace) this.workspace = scope;
@@ -73,7 +76,51 @@ export class Workbench {
       view.canResume = false;
     }
     if (!canWrite) view.canCancel = false;
+    const scope = run.status.task?.explore;
+    if (
+      canWrite &&
+      this.grants.explore &&
+      this.submitter &&
+      scope &&
+      view.history?.rounds?.length &&
+      !view.history.partial
+    )
+      view.explore = scope;
     return view;
+  }
+
+  async explore(id: string, body: Record<string, unknown>) {
+    if (!this.grants.explore || !this.submitter || !this.workspace)
+      throw new RpcFault('invalid_params');
+    const { runId } = this.catalog.binding(id);
+    if (!runId) throw new RpcFault('run_not_found');
+    const { key, ...rest } = body;
+    if (
+      typeof key !== 'string' ||
+      !/^[0-9a-f-]{36}$/.test(key) ||
+      Object.keys(rest).some(field => !['mode', 'budget', 'round', 'guidance'].includes(field))
+    )
+      throw new RpcFault('invalid_params');
+    const request = forkRequest({ ...rest, runId, idempotencyKey: `web/v1/${key}` });
+    const view = await this.read(id, true);
+    if (
+      !view.explore?.modes.includes(request.mode) ||
+      !view.history?.rounds?.some(row => row.round === request.round)
+    )
+      throw new RpcFault('stale_conflict');
+    if (
+      (request.budget && request.budget.rounds > view.explore.maxRounds) ||
+      (request.guidance &&
+        (!this.grants.guidance ||
+          !view.guidance ||
+          (request.guidance.role && !view.guidance.roles.includes(request.guidance.role))))
+    )
+      throw new RpcFault('invalid_params');
+    const result = await this.submitter(request);
+    if (result === 'queued') return { queued: true as const };
+    const child = submissionId(request.idempotencyKey);
+    this.workspace.binding(child);
+    return { id: handle(child) };
   }
 
   async suggest(id: string, key: string, text: string, role?: string) {

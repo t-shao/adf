@@ -1,5 +1,4 @@
-import type { RoundEvidence } from '@adf/runtime/host';
-import type { RunDetail } from '../contracts.js';
+import type { RoundEvidence, RunDetail } from '../contracts.js';
 import type { Operations } from './detail.js';
 import { show } from './dialogs.js';
 import { button, el, fold } from './elements.js';
@@ -54,6 +53,10 @@ function record(
   tools.append(preview(candidate, '查看方案'));
   if (report) tools.append(preview(report, '评测原文'));
   if (attachment) tools.append(preview(attachment, '验证明细'));
+  if (run.explore)
+    tools.append(
+      button('从这里探索', () => ops.explore(item), 'button small explore-button', 'plus'),
+    );
   const values = el('dl', 'round-values');
   for (const [name, reading] of Object.entries(metrics ?? {})) {
     if (name === metric) continue;

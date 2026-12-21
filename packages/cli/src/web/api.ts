@@ -61,6 +61,11 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, app:
     if (!body || Object.keys(body).length !== 1) return send(response, 400, 'Invalid view');
     return json(response, app.saveView(body.view));
   }
+  if (request.method === 'POST' && id && operation === 'explore' && app.grants.explore) {
+    const body = await jsonBody(request, 4096).catch(() => undefined);
+    if (!body) return send(response, 400, 'Invalid exploration');
+    return json(response, await app.explore(id, body), 202);
+  }
   if (request.method === 'POST' && id && operation === 'suggest' && app.grants.guidance) {
     const body = await jsonBody(request, 4096).catch(() => undefined);
     if (

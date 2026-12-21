@@ -1,5 +1,5 @@
 import type { SavedView, View } from '../../analysis/model.js';
-import type { Comparison, Dashboard, Preset, RunDetail } from '../contracts.js';
+import type { Comparison, Dashboard, Exploration, Preset, RunDetail } from '../contracts.js';
 
 export class RequestError extends Error {
   constructor(
@@ -79,6 +79,8 @@ export function client(token: string) {
           key: crypto.randomUUID(),
         })
       ).json(),
+    explore: async (id: string, input: Exploration): Promise<{ id: string } | { queued: true }> =>
+      (await request(`/runs/${id}/explore`, input)).json(),
     suggest: (id: string, text: string, role: string, key: string) =>
       request(`/runs/${id}/suggest`, { role, text, key }),
     action: (

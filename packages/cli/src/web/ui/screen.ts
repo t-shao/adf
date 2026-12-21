@@ -58,6 +58,7 @@ function currentSummary(run: RunDetail) {
     history,
     executions,
     guidance,
+    explore,
     ...summary
   } = run;
   return summary;

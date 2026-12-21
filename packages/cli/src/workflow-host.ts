@@ -68,7 +68,7 @@ const usage =
   'adf status|resume|cancel --data-dir DIR --policy FILE\n' +
   'adf decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
   'adf web --data-dir DIR --policy FILE [--open] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
-  'adf web --registry FILE --data-dir DIR [--allow-run] [--allow-views] [--allow-guidance] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
+  'adf web --registry FILE --data-dir DIR [--allow-run] [--allow-views] [--allow-guidance] [--allow-explore] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
   'adf serve-stdio --registry FILE --data-dir DIR\n' +
   'adf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\n' +
   `Agents require --runner-executable ID=ABSOLUTE_PATH.\n`;

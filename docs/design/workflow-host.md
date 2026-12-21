@@ -88,6 +88,22 @@ adf resume --registry registry.json --data-dir state --run-id ID
 - 幂等键和普通提交在同一工作区内去重。已完成的同键同请求返回原响应。不同来源、参数或预算冲突。若原请求已认领但尚未返回，先核实已有运行，禁止再派发。版本或依赖不兼容时终止创建。如产物分支可用，可选择它以新配置重做验证。
 - 用 `python3 examples/autonomous-runs/run.py --explore` 在新的私有工作区运行对照示例，同一第一轮分别追加一个产物分支和一个状态分支。
 
+### 从工作台创建分支
+
+通过 `adf web --registry FILE --data-dir DIR --allow-explore` 开启「从这里探索」。普通启动和分支各自授权。需要补充思路时另开 `--allow-guidance`。本地提交器为每个请求创建一个独立进程，通过进程间通道发送请求。持久登记后返回 202 和新运行句柄。关闭工作台不停止新运行，可通过原运行下的「后续探索」跟进。
+
+外部调度器可以在本机 TypeScript 入口替换提交器，传入工作台参数与回调。提交器应按 `idempotencyKey` 去重，并把原请求交给已授权的同一工作区执行 `workflow.fork`。外部排队返回 `queued`，工作台不为队列创建占位运行。只有本地已存在对应登记时才可返回 `started`。请求可能含人工建议，仅交给获得相应授权的提交器。
+
+```ts
+import { serveWorkbench, type ExplorationSubmitter } from "@adf/cli"
+
+const submit: ExplorationSubmitter = async request => {
+  await queue.enqueue(request.idempotencyKey, request)
+  return "queued"
+}
+await serveWorkbench(["--registry", registry, "--data-dir", directory, "--allow-explore"], submit)
+```
+
 ## 轮次证据
 
 - 只有预设声明 `task.evidence: true` 时，`workflow.rounds({runId})` 和工作台时间线才开放该次运行的逐轮证据。登记时应核对可公开范围，包括起点快照、失败候选、生成说明和评测器附件。外部引用不直接导出为基线。生成产物和说明仍可能含有输入内容，所有者需自行控制。
@@ -155,6 +171,7 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 | `GET …/:id/compare/:other` | 两次运行的结果和条件核对 |
 | `GET …/:id/artifact/:digest` | 当前获准的文件，最多 1 MiB |
 | `POST /api/workspace/runs` | `profile`、`revision`、`key`。登记成功返回 202 和运行句柄，执行结果看后续状态 |
+| `POST …/:id/explore` | 发送 `mode`、`round`、请求 `key` 和可选预算、建议。上限 4 KiB，返回新句柄或已提交到外部队列 |
 | `POST …/:id/suggest` | 发送 `text`、`key`、可选 `role`，请求体上限 4 KiB |
 | `POST …/:id/decide` | 当前 `approval`、`decision`（`approve` 或 `reject`）、`key` |
 | `POST …/:id/resume`、`POST …/:id/cancel` | 空 JSON 对象 |

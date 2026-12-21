@@ -19,6 +19,7 @@ import { computeCanonicalDigest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
 import { FileLock, ReceiptStore } from '@adf/runtime/host';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { handle } from '../src/analysis/catalog.js';
 import { baseView } from '../src/analysis/model.js';
 import { saveView } from '../src/analysis/views.js';
 import { TemplateAssets } from '../src/templates/assets.js';
@@ -422,3 +423,61 @@ it('caches closed summaries starting on the first refresh, and invalidates when 
     inspect.mockRestore();
   }
 });
+
+it('launches built-out explorations or submits externally without registering a queued task', async () => {
+  const { workspace, registry, config, policy } = fixture();
+  writeFileSync(
+    registry,
+    JSON.stringify({ repair: { config, policy, task: { explore: ['artifact'], evidence: true } } }),
+  );
+  const state = new Workspace(workspace, registry, true);
+  const parent = await state.write(writer => writer.submit('repair', 'parent'));
+  await state.write(writer =>
+    writer.decide(parent.runId, parent.status.approval!.id!, 'approve', 'review'),
+  );
+  const path = `/runs/${handle(parent.runId)}`;
+  const launch = `${path}/explore`;
+  const request = { key: randomUUID(), mode: 'artifact', round: 1, budget: { rounds: 1 } };
+  const queued = vi.fn(async () => 'queued' as const);
+  const disabled = await serve(new Workbench(state, grants, queued));
+  expect((await disabled.post(launch, request)).status).toBe(405);
+  const access = { ...readonly, explore: true };
+  const external = await serve(new Workbench(state, access, queued));
+  expect((await external.post(launch, { ...request, runId: parent.runId })).status).toBe(400);
+  expect(
+    (await external.post(launch, { ...request, guidance: { text: 'not permitted' } })).status,
+  ).toBe(400);
+  expect((await external.post(launch, { ...request, mode: 'state' })).status).toBe(409);
+  expect((await external.post(launch, { ...request, budget: { rounds: 3 } })).status).toBe(400);
+  expect(queued).not.toHaveBeenCalled();
+  expect(await (await external.post(launch, request)).json()).toEqual({ queued: true });
+  expect(queued).toHaveBeenCalledWith({
+    runId: parent.runId,
+    round: 1,
+    mode: 'artifact',
+    budget: { rounds: 1 },
+    idempotencyKey: `web/v1/${request.key}`,
+  });
+  expect(state.runs()).toHaveLength(1);
+  const url = new URL('../dist/web/launch.js', import.meta.url);
+  const { localSubmitter }: typeof import('../src/web/launch.js') = await import(url.href);
+  const local = await serve(new Workbench(state, access, localSubmitter(workspace, registry)));
+  const submitted = await local.post(launch, request);
+  expect(submitted.status).toBe(202);
+  const child = await submitted.json();
+  expect(child.id).toMatch(/^[0-9a-f]{24}$/);
+  expect(child.id).not.toBe(handle(parent.runId));
+  await vi.waitFor(
+    async () => {
+      const row = (await local.dashboard()).runs.find(item => item.id === child.id);
+      expect(row).toMatchObject({
+        phase: 'waiting_approval',
+        stage: 'review',
+        origin: { mode: 'artifact', parent: handle(parent.runId), round: 1 },
+      });
+    },
+    { timeout: 8000 },
+  );
+  expect(await (await local.post(launch, request)).json()).toEqual(child);
+  expect(state.runs()).toHaveLength(2);
+}, 25000);

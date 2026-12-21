@@ -1,6 +1,6 @@
 import type { RunDetail, StepEvidence } from '../contracts.js';
 import { button, el, svg } from './elements.js';
-import { goal, measure, metricName, number } from './language.js';
+import { goal, inheritedWinner, measure, metricName, number } from './language.js';
 
 export function rounds(events: StepEvidence[]) {
   return events.flatMap((item, index) =>
@@ -174,15 +174,17 @@ export function trend(run: RunDetail, choose?: (index: number) => void) {
     }
   }
   const chart = series(run, points, values, readout, activate);
-  const best = run.history?.partial
-    ? undefined
-    : points.find(point => point.value === run.score && point.value !== undefined);
+  const best =
+    run.history?.partial || inheritedWinner(run)
+      ? undefined
+      : points.find(point => point.value === run.score && point.value !== undefined);
   const caption = el(
     'div',
     'chart-caption',
     el('span', 'legend', '有效成绩'),
     run.objective.target !== undefined && el('span', 'legend target-line', goal(run)),
     failuresCaption(points.length - values.length),
+    inheritedWinner(run) && el('span', 'muted', '沿用历史最佳'),
   );
   if (best) {
     const text = `最佳 · 第 ${best.round} 轮`;

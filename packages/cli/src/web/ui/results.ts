@@ -10,6 +10,7 @@ import {
 } from '../../analysis/model.js';
 import type { Dashboard, RunSummary } from '../contracts.js';
 import { badge, button, el, empty, icon, link, svg } from './elements.js';
+import { originLabel } from './explore.js';
 import { measure, number, time, title, workflowNames } from './language.js';
 import { editor, label, select } from './view-editor.js';
 
@@ -29,13 +30,14 @@ function current(data: Dashboard) {
 }
 
 /** A display label is derived from the active user-defined identity, never a fixed metadata key. */
-export function displayName(data: Dashboard, run: RunSummary) {
+export function displayName(data: Dashboard, run: RunSummary, withOrigin = true) {
   const keys = current(data).view.groupBy;
   const parts = group(run, keys);
   if (!parts) return;
   const compare = current(data).view.compareBy;
   const variant = compare ? field(run, compare) : null;
-  return parts.map(String).join(' / ') + (variant === null ? '' : ` · ${variant}`);
+  const name = parts.map(String).join(' / ') + (variant === null ? '' : ` · ${variant}`);
+  return run.origin && withOrigin ? `${name} · ${originLabel(run.origin)}` : name;
 }
 
 function value(run: RunSummary, key: string) {
@@ -126,6 +128,7 @@ function table(data: RunSummary[], view: View, sort: (field: string) => void): H
       'result-name',
       el('strong', '', identity === undefined ? title(run) : String(identity)),
       el('small', '', context),
+      run.origin && el('small', 'origin-label', originLabel(run.origin)),
       run.strategy &&
         !keys.includes('strategy') &&
         el(
