@@ -64,7 +64,7 @@ export type {
 export { type MemoryManifest, MemoryRun, type MemoryRunRequest } from './memory/run.js';
 export { MemoryHost, type ProjectMemory } from './project.js';
 export { ExecutionDeclined } from './review.js';
-export { type RoundEvidence, RoundReader } from './rounds.js';
+export { type CompilerSeed, type RoundEvidence, RoundReader } from './rounds.js';
 export type { AssetChange, Revision, RsiTarget } from './rsi/assets.js';
 export type { FrozenHoldout, Holdout, HoldoutPair } from './rsi/gate.js';
 export type { OwnerDecision, RsiProposal, RsiRelease, RsiReview } from './rsi/journal.js';

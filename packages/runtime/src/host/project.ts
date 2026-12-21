@@ -185,6 +185,32 @@ export class ProjectMemory {
     );
   }
 
+  /** Start a distinct feedback stream on the exact snapshots of a verified parent.
+   * The source is already local. A fork must never issue a new semantic search. */
+  async inherit(
+    input: MemoryRunRequest,
+    source: MemoryManifest,
+    blobs: BlobStore,
+  ): Promise<MemoryRun> {
+    if (input.runId === source.runId) throw new Error('A branch needs a new memory run');
+    const request = structuredClone(input);
+    const binding = digest([scopes(request, this.policy), this.provider?.id ?? null]);
+    this.ledger.transaction(() => {
+      this.assertFrozen({ ...request, runId: source.runId }, source);
+      const stored = this.ledger.frozen(source.runId, binding)!;
+      const snapshots: Record<string, MemorySnapshot> = JSON.parse(stored);
+      for (const snapshot of Object.values(snapshots)) {
+        for (const entry of snapshot.entries) {
+          if (entry.sources.some(item => this.ledger.document(item.id).retired))
+            throw new Error('Inherited memory contains a withdrawn source');
+        }
+      }
+      if (this.ledger.commit(request.runId, binding, stored) !== stored)
+        throw new Error('Different snapshots already pinned for this branch');
+    });
+    return this.freeze(request, blobs);
+  }
+
   async freeze(input: MemoryRunRequest, blobs: BlobStore): Promise<MemoryRun> {
     return traceOperation('memory', 'freeze', () => this.freezeRun(input, blobs));
   }

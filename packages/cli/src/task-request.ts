@@ -1,9 +1,10 @@
 import { resolve } from 'node:path';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import type { TaskInput, TaskPort, TaskPorts } from '@adf/runtime/host';
+import type { CompilerSeed, TaskInput, TaskPort, TaskPorts } from '@adf/runtime/host';
 import type { Metric } from './analysis/model.js';
 import { readMetrics } from './analysis/views.js';
+import { type ForkMode, modes, type Origin } from './exploration.js';
 import {
   choice,
   object,
@@ -20,6 +21,7 @@ export interface TaskProfile {
   readonly labels?: Record<string, Metric>;
   readonly guidance?: readonly string[];
   readonly evidence?: true;
+  readonly explore?: readonly ForkMode[];
   readonly authorization?: string;
 }
 
@@ -34,6 +36,9 @@ export interface TaskManifest {
   readonly profile: string;
   readonly revision: string;
   readonly inputDigest: string;
+  readonly explore?: { modes: readonly ForkMode[]; maxRounds: number; ports: string };
+  readonly origin?: Origin;
+  readonly seed?: CompilerSeed;
   readonly inputs: readonly TaskInput[];
   readonly metadata: Record<string, unknown>;
   readonly budget: { rounds: number };
@@ -78,6 +83,7 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
     'metrics',
     'guidance',
     'evidence',
+    'explore',
   ]);
   const ports = Object.entries(object(task.inputs ?? {}, 'inputs')).map(([key, value]) => {
     if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(key)) throw new Error('Invalid task input name');
@@ -93,6 +99,15 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
   if (autonomous.length !== new Set(autonomous).size) throw new Error('Duplicate autonomous role');
   if (task.evidence !== undefined && typeof task.evidence !== 'boolean')
     throw new Error('Expected a boolean evidence grant');
+  const explore =
+    task.explore === undefined
+      ? undefined
+      : strings(task.explore, 'explore').map(value => choice(value, 'explore', modes));
+  if (
+    explore &&
+    (!explore.length || new Set(explore).size !== explore.length || task.evidence !== true)
+  )
+    throw new Error('Exploration requires published round evidence and distinct modes');
   const guidance = task.guidance === undefined ? undefined : strings(task.guidance, 'guidance');
   if (guidance && (!guidance.length || new Set(guidance).size !== guidance.length))
     throw new Error('Specify one or more distinct Agent roles for guidance');
@@ -108,6 +123,7 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
     ...(authorization ? { authorization } : {}),
     ...(guidance ? { guidance } : {}),
     ...(task.evidence === true ? { evidence: true } : {}),
+    ...(explore ? { explore } : {}),
   };
 }
 
@@ -156,6 +172,10 @@ export function submission(params: Record<string, unknown>) {
 export function taskSummary(task: TaskManifest) {
   return {
     profile: task.profile,
+    ...(task.explore
+      ? { explore: { modes: task.explore.modes, maxRounds: task.explore.maxRounds } }
+      : {}),
+    ...(task.origin ? { origin: task.origin } : {}),
     ...(task.evidence ? { evidence: true } : {}),
     ...(task.labels ? { labels: task.labels } : {}),
     revision: task.revision,

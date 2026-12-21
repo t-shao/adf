@@ -15,6 +15,7 @@ import {
   admittedRunner,
   BlobStore,
   bugTriageWorkerOperations,
+  type CompilerSeed,
   compilerOptWorkerOperations,
   createBugTriageGraph,
   createCompilerOptGraph,
@@ -56,6 +57,7 @@ import {
 export type { Descriptor } from './workflow-definition.js';
 export { runnerBindings } from './workflow-definition.js';
 
+import type { ForkPoint, ForkRequest } from './exploration.js';
 import { type TaskManifest, taskSummary } from './task-request.js';
 import { choice } from './templates/validation.js';
 import { compilerSpec, inspectGraph } from './workflow-inspection.js';
@@ -103,13 +105,17 @@ async function freezeMemory(
   owner: MemoryPolicy | undefined,
   blobs: BlobStore,
   task?: TaskManifest,
+  inherited?: MemoryManifest,
 ) {
   const request = memoryRequest(descriptor, randomUUID(), task);
   if (!request) return;
   if (!owner) throw new Error('Memory requires an owner policy');
   const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
   try {
-    return (await project.freeze(request, blobs)).manifest;
+    const run = inherited
+      ? await project.inherit(request, inherited, blobs)
+      : await project.freeze(request, blobs);
+    return run.manifest;
   } finally {
     project.close();
   }
@@ -275,12 +281,14 @@ async function optimize(
   manifestDigest: string,
   request: ReviewArgs,
   memory?: MemoryRun,
+  seed?: CompilerSeed,
 ) {
   const { action } = request;
   const { steps } = descriptor;
   const graph = createCompilerOptGraph(
     compilerOptWorkerOperations(port, blobs, steps, memory ? { memory } : {}),
     saver,
+    seed ? { start: seed } : {},
   );
   const config = {
     configurable: { thread_id: runId },
@@ -290,6 +298,14 @@ async function optimize(
   let snapshot = await graph.getState(config);
   if (!snapshot.config.configurable?.checkpoint_id && (action === 'run' || action === 'resume')) {
     await port.recordIdentity(descriptor.source);
+    if (seed) {
+      await port.recordIdentity(seed.baseline);
+      if (seed.incumbent) {
+        if (!seed.report) throw new Error('Missing archived evaluation');
+        await port.recordIdentity(seed.incumbent.candidate.ref);
+        await port.recordIdentity(seed.report);
+      }
+    }
     await graph.invoke({ spec: compilerSpec(descriptor, runId) }, config);
   } else if (action === 'resume' || action === 'decide') {
     await advanceReview(snapshot, request, saver, config, receipts, runId, manifestDigest, resume =>
@@ -434,9 +450,37 @@ export class WorkflowInspector {
   }
 }
 
+export async function historicalPoint(
+  owner: WorkflowOwner,
+  request: ForkRequest,
+): Promise<ForkPoint> {
+  let point: ForkPoint | undefined;
+  const { inspection } = await performWorkflow(
+    { ...owner, action: 'status' },
+    {
+      history: true,
+      fingerprints: new Map(),
+      capture: {
+        round: request.round,
+        state: request.mode === 'state',
+        record: match => {
+          point = match;
+        },
+      },
+    },
+  );
+  if (!point || !inspection?.history || inspection.history.partial || owner.runId !== request.runId)
+    throw new RpcFault('stale_conflict', 'Verified historical round unavailable');
+  return point;
+}
+
 async function performWorkflow(
   request: WorkflowHostRequest,
-  inspect?: { history: boolean; fingerprints: Fingerprints },
+  inspect?: {
+    history: boolean;
+    fingerprints: Fingerprints;
+    capture?: { round: number; state: boolean; record: (point: ForkPoint) => void };
+  },
 ) {
   const { action, policyPath, dataDir, config } = request;
   if ((action === 'run') !== Boolean(config)) throw new Error('Run requires its admitted profile');
@@ -507,6 +551,7 @@ async function performWorkflow(
         policy.memory,
         blobs,
         request.prepared?.task,
+        request.prepared?.inheritedMemory,
       );
       const manifest = {
         version,
@@ -561,6 +606,10 @@ async function performWorkflow(
       const guidance = task?.guidance
         ? receipts.guidance(runId, task.guidance, Boolean(initial))
         : undefined;
+      if (initial && request.prepared?.suggestion) {
+        if (!guidance) throw new Error('No recipient for the exploration');
+        guidance.send({ ...request.prepared.suggestion, key: 'branch-start/v1' });
+      }
       const memoryStatus = (terminal = false) => ({
         ...(guidance ? { guidance: guidance.read(terminal) } : {}),
         ...(task ? { task: taskSummary(task) } : {}),
@@ -655,6 +704,7 @@ async function performWorkflow(
                 manifestDigest,
                 request,
                 memory,
+                task?.seed,
               );
         const terminal =
           Boolean(cancellation) ||
@@ -666,6 +716,7 @@ async function performWorkflow(
           receipts,
           blobs,
           task?.inputs.find(input => input.entry)?.sha256,
+          task?.seed,
         );
         const delivered = task && !cancellation ? delivery(workflow, result, snapshot) : undefined;
         let strategy: RoundEvidence['strategy'];
@@ -701,6 +752,20 @@ async function performWorkflow(
                     ? {
                         reader: rounds,
                         runId,
+                        ...(inspect.capture
+                          ? {
+                              capture: {
+                                ...inspect.capture,
+                                record: match =>
+                                  inspect.capture?.record({
+                                    ...match,
+                                    workflow,
+                                    task,
+                                    ...(manifest.memory ? { memory: manifest.memory } : {}),
+                                  }),
+                              },
+                            }
+                          : {}),
                         includeSource: !task.inputs.some(
                           input => input.entry && input.mode === 'reference',
                         ),

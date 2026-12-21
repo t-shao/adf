@@ -25,6 +25,7 @@ import {
   taskNode,
   withGuidance,
 } from '@adf/runtime/host';
+import { type ForkInput, forkInputs } from './exploration.js';
 import {
   inputIdentity,
   type TaskManifest,
@@ -61,6 +62,8 @@ export function readWorkflow(
   task?: TaskProfile,
 ) {
   const { raw, kind, maxIterations } = parseWorkflowTemplate(sourceText);
+  if (task?.explore?.includes('state') && kind !== 'compiler-opt')
+    throw new Error('Only compiler-opt exports selection state');
   const assets = new TemplateAssets({
     resolveRelease(role, node, id) {
       if (!owner) throw new Error('RSI release requires an owner project');
@@ -201,6 +204,7 @@ export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) 
     autonomous,
     ...(task.guidance ? [task.guidance] : []),
     ...(task.evidence ? ['adf.rounds/v1'] : []),
+    ...(task.explore ? [task.explore] : []),
   ]);
   const description = {
     profile: name,
@@ -211,6 +215,7 @@ export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) 
     autonomous,
     ...(task.guidance ? { guidance: task.guidance } : {}),
     ...(task.evidence ? { evidence: true } : {}),
+    ...(task.explore ? { explore: task.explore } : {}),
     tools,
     trustedExecution: nodes.map(node => ({ runner: node.runner, nodeDigest: digest(node) })),
   };
@@ -224,26 +229,53 @@ export function assertAuthority(task: TaskProfile, revision: string) {
 
 export function prepareTask(
   profile: TaskRegistration,
-  request: TaskRequest,
+  request: TaskRequest | ForkInput,
   expectedProfile: string,
 ) {
   const { descriptor, assets, description, profileDigest } = taskDefinition(profile);
+  if ('fork' in request && request.point.workflow.steps.kind !== descriptor.steps.kind)
+    throw new RpcFault('stale_conflict', 'Workflow changed');
   if (profileDigest !== expectedProfile) throw new RpcFault('stale_conflict');
   const { revision, autonomous } = description;
   assertAuthority(profile.task, revision);
-  const rounds = request.budget?.rounds ?? descriptor.maxIterations;
+  const rounds =
+    'fork' in request
+      ? (request.fork.budget?.rounds ?? request.point.task.budget.rounds)
+      : (request.budget?.rounds ?? descriptor.maxIterations);
   if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > descriptor.maxIterations)
     throw new RpcFault('invalid_params', 'Round budget exceeds the workflow limit');
-  const { inputs, snapshots } = prepareTaskInputs(profile.task.inputs, request.inputs);
-  for (const bytes of snapshots.values()) assets.add(bytes);
-  const entry = inputs.find(input => input.entry);
-  const source = entry ? taskArtifact(entry) : descriptor.source;
+  function direct(submission: TaskRequest) {
+    const { inputs, snapshots } = prepareTaskInputs(profile.task.inputs, submission.inputs);
+    for (const bytes of snapshots.values()) assets.add(bytes);
+    const entry = inputs.find(input => input.entry);
+    return {
+      inputs,
+      source: entry ? taskArtifact(entry) : descriptor.source,
+      metadata: submission.metadata,
+      origin: undefined,
+    };
+  }
+  const data =
+    'fork' in request ? forkInputs(request, profile.task, revision, assets) : direct(request);
+  const { inputs, source, metadata } = data;
+  const branch = data.origin ? data : undefined;
   const task: TaskManifest = {
     version: 'adf.task/v1',
     profile: profile.task.name,
     revision,
     autonomous,
-    metadata: request.metadata,
+    metadata,
+    ...(branch ? { origin: branch.origin } : {}),
+    ...(branch?.seed ? { seed: branch.seed } : {}),
+    ...(profile.task.explore
+      ? {
+          explore: {
+            modes: profile.task.explore,
+            ports: digest(profile.task.inputs),
+            maxRounds: descriptor.maxIterations,
+          },
+        }
+      : {}),
     ...(profile.task.guidance ? { guidance: profile.task.guidance } : {}),
     ...(profile.task.labels ? { labels: profile.task.labels } : {}),
     ...(profile.task.evidence ? { evidence: true } : {}),
@@ -251,5 +283,11 @@ export function prepareTask(
     inputs,
     inputDigest: inputIdentity(source.digest, inputs),
   };
-  return { descriptor: { ...descriptor, source, maxIterations: rounds }, assets, task };
+  return {
+    descriptor: { ...descriptor, source, maxIterations: rounds },
+    assets,
+    task,
+    ...(branch?.guidance ? { suggestion: branch.guidance } : {}),
+    ...(branch?.inheritedMemory ? { inheritedMemory: branch.inheritedMemory } : {}),
+  };
 }

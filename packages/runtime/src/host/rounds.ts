@@ -18,6 +18,13 @@ import {
 import type { WorkflowWorker } from '../workflow/worker-operations.js';
 import { admittedAgent } from './runner-identities.js';
 
+/** All inherited content is copied to the new run's CAS. No receipt is copied. */
+export interface CompilerSeed {
+  readonly baseline: ArtifactRef;
+  readonly incumbent: (Winner & { candidate: EvaluationCandidate & { ref: ArtifactRef } }) | null;
+  readonly report?: ArtifactRef;
+}
+
 export interface RoundEvidence {
   round: number;
   candidate: string;
@@ -65,7 +72,31 @@ export class RoundReader {
     private readonly receipts: ReceiptStore,
     private readonly blobs: BlobStore,
     private readonly sourceContent?: string,
-  ) {}
+    private readonly start?: CompilerSeed,
+  ) {
+    this.best = start?.incumbent ?? null;
+  }
+
+  /** Snapshot only values needed by the next generate node. */
+  async seed(baseline: ArtifactRef): Promise<CompilerSeed> {
+    if (!this.best) return { baseline, incumbent: null };
+    const { candidate, evaluation } = this.best;
+    const ref = await this.port.resolveArtifact(candidate.ref);
+    const report = await this.port.resolveArtifact(evaluation.ref);
+    return { baseline, incumbent: { ...this.best, candidate: { ...candidate, ref } }, report };
+  }
+
+  private async inherited(spec: CompilerOptSpec) {
+    const start = this.start;
+    if (!start) return;
+    same(await this.port.resolveArtifact(start.baseline), start.baseline);
+    if (!start.incumbent) return;
+    const { candidate, evaluation, score } = start.incumbent;
+    check(start.report && evaluation.hardPassed && score === evaluation.metrics[spec.metric]);
+    same(await this.port.resolveArtifact(candidate.ref), candidate.ref);
+    same(await this.port.resolveArtifact(evaluation.ref), start.report);
+    verifyEvaluation(candidate, evaluation, spec.evalSpecDigest, start.report);
+  }
 
   private committed(operation: string, node: ExecStepNode) {
     const { key, attemptId } = taskIdentity(this.runId, operation);
@@ -171,6 +202,11 @@ export class RoundReader {
             parent.digest === candidate.ref.digest,
         ),
     );
+    if (this.start?.incumbent?.candidate.attemptId === candidate.attemptId) {
+      same(incumbent, this.start.incumbent);
+      await this.inherited(spec);
+      return;
+    }
     for (let round = 1; round <= iteration; round++) {
       const { attemptId } = taskIdentity(this.runId, compilerKey(this.runId, 'generate', round));
       if (attemptId === candidate.attemptId) {
@@ -194,8 +230,12 @@ export class RoundReader {
         spec.runId === this.runId,
     );
     same(state.spec, spec);
-    const prepared = this.committed(compilerKey(this.runId, 'prepare', 0), nodes.prepareBaseline);
-    const baseline = await prepared.output('baseline');
+    if (iteration === 1) await this.inherited(spec);
+    const baseline =
+      this.start?.baseline ??
+      (await this.committed(compilerKey(this.runId, 'prepare', 0), nodes.prepareBaseline).output(
+        'baseline',
+      ));
     same(state.baseline, baseline);
     check(baseline.digest === (this.sourceContent ?? spec.source.digest));
     const { generator, generated, report } = await this.evaluation(

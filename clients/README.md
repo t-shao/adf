@@ -64,6 +64,21 @@ or saved ID in `view`, plus `offset` and `limit` (1–200). The wire form uses
 `groupBy`, `compareBy` and `version: "adf.view/v1"`. See the
 [view specification](../docs/design/workflow-host.md#成果视图) for supported fields.
 
+### Explore a previous round
+
+```python
+branch = client.fork(run_id, round=1, mode="state", budget={"rounds": 2},
+                     idempotency_key="try-another-approach")
+```
+
+The `adf.exploration/v1` capability adds `workflow.fork`. Pass `runId`, `round`
+(1-based within that run), `mode`, `idempotencyKey` and optionally `budget` or
+`guidance={"text": "...", "role": "generate"}`. The owner declares supported
+modes. A state branch keeps the selected history and frozen inputs. An artifact
+branch starts from the candidate with a fresh context. Both allocate a new run,
+return the same response shape as `run` and preserve the original. Retry with
+the same key and parameters if necessary. See [historical exploration](../docs/design/workflow-host.md#历史探索).
+
 ### Round evidence
 
 If the host advertises `adf.rounds/v1` and the owner opted in to `task.evidence`,

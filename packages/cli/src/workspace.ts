@@ -20,6 +20,7 @@ import {
   type RunnerGrants,
   TaskBindingConflict,
 } from '@adf/runtime/host';
+import type { ForkRequest } from './exploration.js';
 import {
   ownerTask,
   type TaskManifest,
@@ -34,7 +35,7 @@ import {
   runnerBindings,
   taskDefinition,
 } from './workflow-definition.js';
-import { executeWorkflowHost } from './workflow-host.js';
+import { executeWorkflowHost, historicalPoint } from './workflow-host.js';
 
 export interface Profile {
   config: string;
@@ -272,6 +273,14 @@ export class WorkspaceWriter {
     }
   }
 
+  fork(request: ForkRequest, accepted?: (runId: string) => void) {
+    const { name, owner } = this.workspace.binding(request.runId);
+    return this.submit(name, request.idempotencyKey, {
+      fork: { request, owner },
+      ...(accepted ? { accepted } : {}),
+    });
+  }
+
   /** Acknowledgement is safe only after the exclusive, durable binding is visible to readers. */
   async submit(
     name: string,
@@ -280,6 +289,7 @@ export class WorkspaceWriter {
       revision?: string;
       accepted?(runId: string): void;
       task?: TaskRequest;
+      fork?: { request: ForkRequest; owner: ReturnType<Workspace['binding']>['owner'] };
     },
   ): Promise<Submission> {
     const profile = this.workspace.profile(name);
@@ -290,14 +300,19 @@ export class WorkspaceWriter {
     const runId = submissionId(key);
     const bindings = runnerBindings(runners);
     const task = options?.task;
+    const fork = options?.fork;
+    if (fork && (task || !profile.task?.explore?.includes(fork.request.mode)))
+      throw new RpcFault('invalid_params', 'This profile does not admit exploration');
     if (task && !profile.task)
       throw new RpcFault('invalid_params', 'Profile has no task input contract');
     const expectedProfile = digest([source, digest(policy), bindings]);
     const binding = {
       key: runId,
-      inputDigest: profile.task
-        ? digest(['stdio/task/v1', name, task ?? null, profile.task])
-        : digest(name),
+      inputDigest: fork
+        ? digest(['stdio/fork/v1', name, fork.request, profile.task])
+        : profile.task
+          ? digest(['stdio/task/v1', name, task ?? null, profile.task])
+          : digest(name),
       // The existing stdio ledger binds the original policy text.
       manifestDigest: digest([source, policy, bindings]),
     };
@@ -311,7 +326,13 @@ export class WorkspaceWriter {
     const prepared = profile.task
       ? prepareTask(
           { ...profile, task: profile.task },
-          task ?? { inputs: {}, metadata: {} },
+          fork
+            ? {
+                fork: fork.request,
+                point: await historicalPoint(fork.owner, fork.request),
+                directory: fork.owner.dataDir,
+              }
+            : (task ?? { inputs: {}, metadata: {} }),
           expectedProfile,
         )
       : undefined;

@@ -45,7 +45,7 @@ def configure(root):
     write(registry, {"bytecode": {
         "config": "opt.json", "policy": "policy.json", "title": "8 位指令优化",
         "task": {
-            "evidence": True,
+            "evidence": True, "explore": ["artifact", "state"],
             "inputs": {"source": {"kind": "text", "entry": True, "roles": ["evaluate"]}},
             "metrics": {
                 "instructions": {"label": "指令数", "unit": "条", "direction": "minimize",
@@ -87,9 +87,36 @@ def run(root, task):
                 "metrics": status["winner"]["evaluation"]["metrics"], "status": status["status"]}
 
 
+def explore(root, run_id):
+    """Compare two new one-round budgets from the same historical point."""
+    children = []
+    with adf.Client.local(workspace=root / "state", executable=CLI) as client:
+        before = client.status(run_id)
+        start = client.rounds(run_id)["rounds"][0]
+        for mode in ("artifact", "state"):
+            args = dict(round=1, mode=mode, budget={"rounds": 1},
+                        idempotency_key=f"u8.offset.round1.{mode}")
+            child = client.fork(run_id, **args)
+            if child != client.fork(run_id, **args):
+                raise RuntimeError("Replay changed an existing exploration")
+            history = client.rounds(child["runId"])
+            row, = history["rounds"]
+            expected = start["candidate"] if mode == "artifact" else start["baseline"]
+            if history["partial"] or row["baseline"] != expected:
+                raise RuntimeError("Incorrect branch input")
+            children.append({"runId": child["runId"], "mode": mode,
+                             "start": client.artifact(child["runId"], expected).decode().strip(),
+                             "metrics": row["metrics"]})
+        if client.status(run_id) != before:
+            raise RuntimeError("The original run changed")
+    return children
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, help="a new directory for the complete demo")
+    parser.add_argument("--explore", action="store_true",
+                        help="also compare artifact and state branches after the first round")
     args = parser.parse_args()
     if args.directory:
         root = args.directory.resolve()
@@ -99,6 +126,7 @@ def main():
     registry = configure(root)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda task: run(root, task), TASKS))
+    children = explore(root, results[0]["runId"]) if args.explore else []
     view = adf.View(title="指令优化", group_by=["metadata.suite", "metadata.case_id"],
                     compare_by="metadata.wave", columns=["outcome", "metrics.baseline",
                     "metrics.instructions", "metrics.reduction", "usage.rounds"],
@@ -111,6 +139,7 @@ def main():
             raise RuntimeError("Inconsistent view")
     web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state"), "--allow-views"]
     print(json.dumps({"directory": str(root), "results": results, "summary": report["summary"],
+                      "explorations": children,
                       "web": shlex.join(web)}, ensure_ascii=False, indent=2))
 
 

@@ -99,6 +99,8 @@ export function createCompilerOptGraph(
   options: {
     readonly interruptBeforeEvaluate?: boolean;
     readonly interruptAfterPrepare?: boolean;
+    /** Host-verified completed selection. Never restore pending operations or budget. */
+    readonly start?: { readonly baseline: CompilerArtifact; readonly incumbent: Winner | null };
   } = {},
 ) {
   return new StateGraph(State)
@@ -117,9 +119,10 @@ export function createCompilerOptGraph(
           throw new Error('Invalid compiler optimization specification');
         }
         return {
-          baseline: await executor.prepare(operation(spec, 'prepare', 0)),
+          baseline:
+            options.start?.baseline ?? (await executor.prepare(operation(spec, 'prepare', 0))),
           iteration: 0,
-          incumbent: null,
+          incumbent: options.start?.incumbent ?? null,
           endReason: null,
         };
       }),

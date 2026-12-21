@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { forkRequest } from './exploration.js';
 import { submission } from './task-request.js';
 import { object } from './templates/validation.js';
 import { taskDefinition } from './workflow-definition.js';
@@ -8,6 +9,7 @@ import { ownerProfiles, Workspace } from './workspace.js';
 
 export const taskUsage =
   'adf describe --registry FILE --profile NAME\n' +
+  'adf fork --registry FILE --data-dir DIR --request FILE\n' +
   'adf submit --registry FILE --data-dir DIR --request FILE\n' +
   'adf status|resume|cancel --registry FILE --data-dir DIR --run-id ID\n';
 
@@ -24,7 +26,9 @@ async function run(action: string, args: readonly string[]) {
     },
   });
   const allowed =
-    action === 'describe' ? ['profile'] : ['data-dir', action === 'submit' ? 'request' : 'run-id'];
+    action === 'describe'
+      ? ['profile']
+      : ['data-dir', ['submit', 'fork'].includes(action) ? 'request' : 'run-id'];
   if (Object.keys(values).some(key => !['registry', 'help', ...allowed].includes(key)))
     throw new Error('Unexpected option');
   if (values.help) return;
@@ -37,6 +41,14 @@ async function run(action: string, args: readonly string[]) {
   }
   const directory = values['data-dir'];
   if (!directory) throw new Error('Expected --data-dir');
+  if (action === 'fork') {
+    if (!values.request) throw new Error('Expected --request');
+    const request = forkRequest(
+      JSON.parse(readFileSync(values.request === '-' ? 0 : values.request, 'utf8')),
+    );
+    const workspace = await Workspace.open(directory, registry, false);
+    return workspace.write(writer => writer.fork(request));
+  }
   if (action === 'submit') {
     if (!values.request) throw new Error('Expected --request');
     const request = submission(object(JSON.parse(readFileSync(values.request, 'utf8')), 'request'));

@@ -52,6 +52,7 @@ export async function executeCli(args: readonly string[]): Promise<number> {
   if (args[0] === 'run' && args[1] === 'ticket-import') return runTicketImport(args.slice(2));
   if (
     args[0] === 'submit' ||
+    args[0] === 'fork' ||
     args[0] === 'describe' ||
     (args[0] &&
       ['status', 'resume', 'cancel'].includes(args[0]) &&

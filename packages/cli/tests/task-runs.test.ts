@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { hostPython } from '@adf/runtime';
 import { expect, it, onTestFinished } from 'vitest';
 import { handle } from '../src/analysis/catalog.js';
+import { forkRequest } from '../src/exploration.js';
 import { ownerTask, submission } from '../src/task-request.js';
 import { Workbench } from '../src/web/workbench.js';
 import { taskDefinition } from '../src/workflow-definition.js';
@@ -193,9 +194,16 @@ it('[os-agent] does not upgrade an ordinary approval profile, and changed inputs
 it('[os-candidate] runs two inputs through the Python client and uses the CLI to replay or reject an invalid candidate', async () => {
   const root = directory();
   const dir = join(root, 'demo');
-  const results = JSON.parse(
-    execFileSync(hostPython(), [demo, '--directory', dir], { encoding: 'utf8', timeout: 45000 }),
-  ).results;
+  const { results, explorations } = JSON.parse(
+    execFileSync(hostPython(), [demo, '--directory', dir, '--explore'], {
+      encoding: 'utf8',
+      timeout: 45000,
+    }),
+  );
+  expect(explorations).toMatchObject([
+    { mode: 'artifact', start: 'x 3 4 + + 1 *', metrics: { instructions: 5, baseline: 9 } },
+    { mode: 'state', start: 'x 0 + 3 4 + + 1 *', metrics: { instructions: 5, baseline: 9 } },
+  ]);
   expect(results).toMatchObject([
     { case: 'offset', result: 'x 7 +', metrics: { instructions: 3, reduction: 66.67 } },
     { case: 'scale', result: 'x 8 *', metrics: { instructions: 3, reduction: 57.14 } },
@@ -267,11 +275,21 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
   expect(invalid.outputs).toEqual([]);
   expect(invalid.history?.rounds?.map(item => item.verdict)).toEqual(['failed', 'failed']);
   const { owner } = workspace.binding(results[0].runId);
+  const { branch, replay } = await checkBranches(
+    workspace,
+    dir,
+    request,
+    results[0].runId,
+    explorations,
+    view.outputs[0]!.digest,
+  );
   const receipts = new DatabaseSync(join(owner.dataDir, 'receipts.sqlite'));
   try {
     receipts.exec(`UPDATE process_receipts SET external_unknown=1 WHERE execution_seq=(
       SELECT MIN(execution_seq) FROM process_receipts WHERE runner_id='shell-evaluator')`);
     expect((await app.read(id, true)).history).toMatchObject({ partial: true, rounds: [] });
+    await expect(branch({ idempotencyKey: 'lost' })).rejects.toThrow(/historical/);
+    expect((await branch({})).runId).toBe(replay.runId);
     await expect(app.artifact(id, first.candidate, 1024)).rejects.toThrow(/blob_not_found/);
     receipts.exec(
       "UPDATE process_receipts SET external_unknown=1 WHERE runner_id='shell-evaluator'",
@@ -354,3 +372,173 @@ with Client.local(executable=sys.argv[2:4],workspace=sys.argv[4],registry=sys.ar
   expect(await suggestWorkflow(owner, late)).toMatchObject({ role: 'fix' });
   await expect(suggestWorkflow(owner, { ...late, key: 'other' })).rejects.toThrow(/closed/);
 }, 40000);
+
+async function checkBranches(
+  workspace: Workspace,
+  dir: string,
+  request: string,
+  parent: string,
+  explorations: { mode: string; runId: string }[],
+  bestDigest: string,
+) {
+  const history = (runId: string) => {
+    const db = new DatabaseSync(join(workspace.binding(runId).owner.dataDir, 'receipts.sqlite'), {
+      readOnly: true,
+    });
+    try {
+      return db
+        .prepare('SELECT attempt_id FROM process_receipts')
+        .all()
+        .map(row => row.attempt_id);
+    } finally {
+      db.close();
+    }
+  };
+  const attempts = history(parent);
+  for (const child of explorations) {
+    const ids = history(child.runId);
+    expect(ids).toHaveLength(child.mode === 'state' ? 3 : 4);
+    expect(ids.some(item => attempts.includes(item))).toBe(false);
+    const { status } = await new WorkflowInspector().read(
+      workspace.binding(child.runId).owner,
+      true,
+    );
+    expect(status).toMatchObject({
+      task: { origin: { mode: child.mode, runId: parent, round: 1 } },
+      delivery: { usage: { rounds: 1 } },
+    });
+  }
+  const requestFork = {
+    mode: 'state',
+    runId: parent,
+    round: 1,
+    idempotencyKey: 'u8.offset.round1.state',
+    budget: { rounds: 1 },
+  };
+  writeFileSync(request, JSON.stringify(requestFork));
+  const replay = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        cli,
+        'fork',
+        '--registry',
+        join(dir, 'registry.json'),
+        '--data-dir',
+        workspace.root,
+        '--request',
+        request,
+      ],
+      { encoding: 'utf8' },
+    ),
+  );
+  expect(replay.runId).toEqual(explorations[1]!.runId);
+  const branch = (updates: Record<string, unknown>) =>
+    workspace.write(writer => writer.fork(forkRequest({ ...requestFork, ...updates })));
+  await expect(branch({ round: 2 })).rejects.toThrow(/idempotency_conflict/);
+  await expect(branch({ idempotencyKey: 'over', budget: { rounds: 5 } })).rejects.toThrow(/budget/);
+  await expect(branch({ idempotencyKey: 'after-end', round: 4 })).rejects.toThrow(/historical/);
+  await expect(branch({ idempotencyKey: 'advice', guidance: { text: 'inline' } })).rejects.toThrow(
+    /recipient/,
+  );
+  expect(workspace.runs()).toHaveLength(5);
+  const inherited = await branch({ idempotencyKey: 'best', round: 3 });
+  expect(inherited.status).toMatchObject({
+    winner: { score: 3 },
+    delivery: { usage: { rounds: 1 }, artifact: bestDigest },
+  });
+  expect(
+    (await new WorkflowInspector().read(workspace.binding(inherited.runId).owner, true)).inspection
+      .history?.rounds,
+  ).toMatchObject([{ selected: false }]);
+
+  return { branch, replay };
+}
+
+it('validates fork requests and never accepts raw checkpoint state or role grants', () => {
+  const request = { idempotencyKey: 'a', round: 1, mode: 'state', runId: '1'.repeat(64) };
+  expect(forkRequest(request)).toEqual(request);
+  for (const change of [
+    { checkpoint: {} },
+    { mode: 'resume' },
+    { round: 0 },
+    { budget: { rounds: 1, tools: ['run'] } },
+    { guidance: { text: ' ' } },
+    { guidance: { text: 'ok', permissions: 'all' } },
+  ]) {
+    expect(() => forkRequest({ ...request, ...change })).toThrow(/Invalid exploration/);
+  }
+  expect(() => ownerTask('example', '/', { explore: ['state'] })).toThrow(/evidence/);
+});
+
+it('[os-candidate] cannot turn a failed candidate into its own reference on either branch', async () => {
+  const root = directory();
+  const registry = join(root, 'registry.json');
+  const policy = join(root, 'policy.json');
+  const config = join(root, 'config.json');
+  writeFileSync(
+    registry,
+    JSON.stringify({
+      rejected: {
+        config,
+        policy,
+        task: {
+          evidence: true,
+          explore: ['artifact', 'state'],
+          inputs: { source: { kind: 'text', entry: true, roles: ['evaluate'] } },
+        },
+      },
+    }),
+  );
+  const template = {
+    template: 'compiler-opt',
+    budget: { maxIterations: 1 },
+    generator: {
+      runner: 'shell-exec',
+      command: {
+        executable: hostPython(),
+        args: ['-I', '-c', "from pathlib import Path; Path('candidate').write_text('x 24 +')"],
+      },
+    },
+    evalSpec: {
+      metric: 'instructions',
+      direction: 'minimize',
+      aggregation: 'exact',
+      verifierExecutable: hostPython(),
+      toolchainVersion: 'test',
+      compilerArgs: [],
+      verifier: { text: readFileSync(join(dirname(demo), 'verify.py'), 'utf8') },
+      testSet: { text: '256' },
+      referenceOutput: { text: 'task/source' },
+    },
+  };
+  writeFileSync(config, JSON.stringify(template));
+  writeFileSync(policy, JSON.stringify({ trustedExecution: [] }));
+  const profile = ownerProfiles(registry).get('rejected')!;
+  const { trustedExecution } = taskDefinition({ ...profile, task: profile.task! }).description;
+  writeFileSync(policy, JSON.stringify({ trustedExecution }));
+  const workspace = new Workspace(join(root, 'state'), registry, true);
+  const parent = await workspace.write(writer =>
+    writer.submit('rejected', 'bad', {
+      task: { inputs: { source: 'x 42 +' }, metadata: { case: 'bad' } },
+    }),
+  );
+  expect(parent.status.status).toBe('no_valid_candidate');
+  for (const mode of ['artifact', 'state'] as const) {
+    const branch = await workspace.write(writer =>
+      writer.fork({ runId: parent.runId, mode, round: 1, idempotencyKey: mode }),
+    );
+    expect(branch.status).toMatchObject({
+      status: 'no_valid_candidate',
+      delivery: { state: 'failed' },
+      task: { origin: { verdict: 'failed' } },
+    });
+  }
+  writeFileSync(config, JSON.stringify({ ...template, budget: { maxIterations: 2 } }));
+  await expect(
+    workspace.write(writer =>
+      writer.fork({ runId: parent.runId, mode: 'state', round: 1, idempotencyKey: 'changed' }),
+    ),
+  ).rejects.toThrow(/revision/);
+  expect(workspace.runs()).toHaveLength(3);
+}, 30000);

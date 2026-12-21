@@ -97,6 +97,42 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+it('inherits a catalog without re-querying, isolates feedback and refuses a retracted source on new branches', async () => {
+  const project = open({ ...owner, allowExport: true }, provider);
+  const id = await project.observe(first);
+  const source = await project.freeze(request, blobs);
+  const hits = provider.recall.mock.calls.length;
+  await project.observe({ ...first, runId: 'newer' });
+  const destination = new BlobStore(join(root, 'child-run'));
+  const child = { ...request, runId: 'child' };
+  const cloned = await project.inherit(child, source.manifest, destination);
+  expect(cloned.manifest).toEqual({ ...source.manifest, runId: 'child' });
+  expect(cloned.preview('generate')).toEqual(source.preview('generate'));
+  expect(provider.recall.mock.calls.length).toBe(hits);
+  await cloned.observe('generate', {
+    reportDigest: digest('child-report'),
+    fact: 'Verified new candidate.',
+    summary: 'New result',
+  });
+  expect(
+    project.exportDevelopment(scope).documents.some(entry => entry.document.runId === 'child'),
+  ).toBe(true);
+  await expect(
+    project.inherit(
+      { ...request, runId: 'other', taskDigest: digest('changed') },
+      source.manifest,
+      destination,
+    ),
+  ).rejects.toThrow();
+  project.retract(id, 'Inaccurate result');
+  await expect(
+    project.inherit({ ...request, runId: 'third' }, source.manifest, destination),
+  ).rejects.toThrow(/withdrawn/);
+  expect(project.resume(child, cloned.manifest, destination).preview('generate')).toEqual(
+    source.preview('generate'),
+  );
+});
+
 it('uses a stable node grant, one immutable snapshot per run and private role-specific inputs', async () => {
   const store = open();
   const initial = await store.freeze(request, blobs);

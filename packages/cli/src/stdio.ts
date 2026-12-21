@@ -14,6 +14,7 @@ import { BlobStore } from '@adf/runtime/host';
 import { RunCatalog } from './analysis/catalog.js';
 import { query } from './analysis/model.js';
 import { listViews, resolveView, saveView } from './analysis/views.js';
+import { forkRequest } from './exploration.js';
 import { submission } from './task-request.js';
 import {
   executeWorkflowHost,
@@ -28,6 +29,7 @@ type Params = Readonly<Record<string, unknown>>;
 const extensions = {
   'workflow.submit': 'write',
   'workflow.suggest': 'write',
+  'workflow.fork': 'write',
   'workflow.query': 'read',
   'workflow.views': 'read',
   'workflow.save_view': 'write',
@@ -72,6 +74,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
           views: 'adf.view/v1',
           guidance: 'adf.guidance/v1',
           rounds: 'adf.rounds/v1',
+          exploration: 'adf.exploration/v1',
           blobStaging: false,
           preview: false,
           durableExecution: true,
@@ -109,6 +112,10 @@ class WorkflowRpcHandler implements RpcMethodHandler {
     if (method === 'workflow.submit') {
       const { profile, key, task } = submission(params);
       return this.workspace.write(writer => writer.submit(profile, key, task ? { task } : {}));
+    }
+    if (method === 'workflow.fork') {
+      const request = forkRequest(params);
+      return this.workspace.write(writer => writer.fork(request));
     }
     if (method === 'workflow.locate') {
       only(params, ['idempotencyKey']);

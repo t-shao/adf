@@ -121,6 +121,17 @@ class Client:
         return self.call("workflow.decide", {"runId": run_id, "approval": approval,
                                             "outcome": outcome, "idempotencyKey": idempotency_key})
 
+    def fork(self, run_id, *, round, mode, idempotency_key, budget=None, guidance=None):
+        """Start an independent exploration from a verified historical point."""
+        self._require("exploration", "adf.exploration/v1")
+        request = {"runId": run_id, "round": round, "mode": mode,
+                   "idempotencyKey": idempotency_key}
+        if budget is not None:
+            request["budget"] = budget
+        if guidance is not None:
+            request["guidance"] = guidance
+        return self.call("workflow.fork", request)
+
     def rounds(self, run_id):
         self._require("rounds", "adf.rounds/v1")
         return self.call("workflow.rounds", {"runId": run_id})

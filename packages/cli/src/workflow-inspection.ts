@@ -1,6 +1,7 @@
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import type { RoundEvidence, RoundReader } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
+import type { ForkPoint } from './exploration.js';
 import type { Descriptor } from './workflow-host.js';
 
 const stages = [
@@ -140,11 +141,17 @@ export async function inspectHistory(
   };
 }
 
+export interface Capture {
+  readonly round: number;
+  readonly state: boolean;
+  record(selection: Pick<ForkPoint, 'round' | 'checkpoint' | 'seed'>): void;
+}
+
 export async function inspectGraph(
   workflow: Descriptor,
   snapshot: StateSnapshot,
   history?: AsyncIterable<StateSnapshot>,
-  proof?: { reader: RoundReader; runId: string; includeSource: boolean },
+  proof?: { reader: RoundReader; runId: string; includeSource: boolean; capture?: Capture },
 ) {
   const { steps, maxIterations } = workflow;
   const verify = proof
@@ -155,6 +162,19 @@ export async function inspectGraph(
             ? await reader.compiler(checkpoint.values, compilerSpec(workflow, runId), steps)
             : await reader.repair(checkpoint.values, steps.nodes, workflow.source.digest);
         if (!includeSource) delete round.baseline;
+        if (proof.capture?.round === round.round) {
+          const id = checkpoint.config.configurable?.checkpoint_id;
+          if (typeof id !== 'string' || !id) throw new Error('Unidentified historical selection');
+          const seed =
+            proof.capture.state && steps.kind === 'compiler-opt'
+              ? await reader.seed(checkpoint.values.baseline)
+              : undefined;
+          proof.capture.record({
+            round,
+            checkpoint: digest([runId, id]),
+            ...(seed ? { seed } : {}),
+          });
+        }
         return round;
       }
     : undefined;
