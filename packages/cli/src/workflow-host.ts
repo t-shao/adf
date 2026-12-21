@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { type ArtifactPointer, canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import {
+  admittedAgent,
   admittedRunner,
   BlobStore,
   bugTriageWorkerOperations,
@@ -440,6 +441,22 @@ export type WorkflowOwner = Pick<
 export class WorkflowInspector {
   private readonly fingerprints: Fingerprints = new Map();
 
+  /** Recheck earlier evaluations on demand without publishing private round artifacts. */
+  async beforeGuidance(owner: WorkflowOwner, call: number) {
+    const { inspection } = await performWorkflow(
+      { ...owner, action: 'status' },
+      { history: true, analysis: true, fingerprints: this.fingerprints },
+    );
+    const history = inspection?.history;
+    if (!history?.rounds || history.partial || history.rounds.length < call - 1) return;
+    const winner = history.rounds
+      .slice(0, call - 1)
+      .reverse()
+      .find(round => round.selected);
+    const metric = inspection?.objective?.metric;
+    return { qualified: Boolean(winner), score: metric ? winner?.metrics?.[metric] : undefined };
+  }
+
   async read(owner: WorkflowOwner, history = false) {
     const { status, inspection } = await performWorkflow(
       { ...owner, action: 'status' },
@@ -478,6 +495,7 @@ async function performWorkflow(
   request: WorkflowHostRequest,
   inspect?: {
     history: boolean;
+    analysis?: boolean;
     fingerprints: Fingerprints;
     capture?: { round: number; state: boolean; record: (point: ForkPoint) => void };
   },
@@ -748,7 +766,7 @@ async function performWorkflow(
                   workflow,
                   snapshot,
                   inspect.history ? history() : undefined,
-                  inspect.history && task?.evidence
+                  inspect.history && task && (task.evidence || inspect.analysis)
                     ? {
                         reader: rounds,
                         runId,
@@ -772,7 +790,31 @@ async function performWorkflow(
                       }
                     : undefined,
                 )),
-                ...(task ? { source: task.inputDigest, definition: task.revision } : {}),
+                ...(task
+                  ? {
+                      source: task.inputDigest,
+                      definition: task.revision,
+                      ...(task.conditions
+                        ? {
+                            conditions: digest([
+                              task.inputDigest,
+                              task.conditions,
+                              manifest.policyDigest,
+                              manifest.runners,
+                              manifest.memory?.snapshots ?? null,
+                            ]),
+                          }
+                        : {}),
+                      launches: receipts.launches(runId).reduce(
+                        (usage, row) => {
+                          usage.processes += row.count;
+                          if (admittedAgent(row)) usage.agents += row.count;
+                          return usage;
+                        },
+                        { processes: 0, agents: 0 },
+                      ),
+                    }
+                  : {}),
                 ...(decided ? { decisionRecorded: true } : {}),
               }
             : undefined,

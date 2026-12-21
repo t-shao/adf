@@ -142,6 +142,30 @@ export class ReceiptStore implements ExternalExecutionStore {
     }
   }
 
+  /** The ledger is append-only. Reading its order avoids races in wall-clock timestamps. */
+  taskKeys(): string[] {
+    return this.#db
+      .prepare('SELECT id FROM task_receipts ORDER BY rowid')
+      .all()
+      .map(row => String(row.id));
+  }
+
+  completedResult(key: string): unknown {
+    const row = this.#db
+      .prepare("SELECT result FROM task_receipts WHERE id=? AND state='completed'")
+      .get(key);
+    if (typeof row?.result === 'string') return JSON.parse(row.result);
+  }
+
+  /** Count actual supervisor launches, including failed attempts, without the trace display limit. */
+  launches(runId: string) {
+    return this.#db
+      .prepare(`SELECT runner_id AS id, runner_version AS version, COUNT(*) AS count
+      FROM process_receipts WHERE run_id=? AND supervisor_marker IS NOT NULL
+      GROUP BY runner_id, runner_version`)
+      .all(runId) as { id: string; version: number; count: number }[];
+  }
+
   #task(b: TaskBinding): TaskRow | undefined {
     const expected = digest(b);
     const row = this.#db

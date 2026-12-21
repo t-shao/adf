@@ -56,6 +56,12 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, app:
     if (sha) return attachment(response, await app.artifact(id, sha, maxDownloadBytes));
     return send(response, 404, 'Not found');
   }
+  if (request.method === 'POST' && path === '/api/workspace/analysis') {
+    const body = await jsonBody(request, 64 * 1024).catch(() => undefined);
+    if (!body || Object.keys(body).some(key => key !== 'view' && key !== 'pair'))
+      return send(response, 400, 'Invalid analysis');
+    return json(response, await app.analyze(body.view, body.pair));
+  }
   if (request.method === 'POST' && path === '/api/workspace/views' && app.grants.views) {
     const body = await jsonBody(request, 64 * 1024).catch(() => undefined);
     if (!body || Object.keys(body).length !== 1) return send(response, 400, 'Invalid view');

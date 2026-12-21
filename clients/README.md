@@ -64,6 +64,16 @@ or saved ID in `view`, plus `offset` and `limit` (1–200). The wire form uses
 `groupBy`, `compareBy` and `version: "adf.view/v1"`. See the
 [view specification](../docs/design/workflow-host.md#成果视图) for supported fields.
 
+### First attempts
+
+With the `adf.analysis/v1` capability, use `client.analyze(view)` or
+`client.analyze(saved["id"], pair=["v0", "v1"])` for a specific pair. Choose
+stable grouping fields and a separate comparison field. Only identity filters
+apply. Failures and guided runs stay in the denominator, retries and branches
+have separate costs. Check `comparison.paired`, `measured` and `excluded`
+before interpreting the mean relative gain. See the
+[analysis rules](../docs/design/workflow-host.md#自主表现).
+
 ### Explore a previous round
 
 ```python

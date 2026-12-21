@@ -1,7 +1,7 @@
 import { RpcFault } from '@adf/protocol';
 import { BlobStore } from '@adf/runtime/host';
 import { handle, RunCatalog } from '../analysis/catalog.js';
-import { listViews, saveView } from '../analysis/views.js';
+import { listViews, readView, saveView } from '../analysis/views.js';
 import { forkRequest } from '../exploration.js';
 import {
   executeWorkflowHost,
@@ -28,6 +28,10 @@ export class Workbench {
   }
   get isSingle() {
     return this.catalog.isSingle;
+  }
+
+  analyze(raw: unknown, pair?: unknown) {
+    return this.catalog.analyze(readView(raw), pair);
   }
 
   saveView(raw: unknown) {

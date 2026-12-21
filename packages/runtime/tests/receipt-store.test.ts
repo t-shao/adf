@@ -30,6 +30,8 @@ describe('durable receipts', () => {
   it('persists claim, completion and revision-bound decisions across fresh processes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-receipts-'));
     const path = join(dir, 'rx.sqlite');
+    // Six separate processes exercise durability. Only load storage in each child.
+    const moduleUrl = new URL('../dist/storage/receipt-store.js', import.meta.url).href;
     const run = (code: string) => {
       const result = spawnSync(
         process.execPath,
@@ -37,7 +39,7 @@ describe('durable receipts', () => {
           '--input-type=module',
           '-e',
           `
-        import { ReceiptStore } from '@adf/runtime/host';
+        import { ReceiptStore } from ${JSON.stringify(moduleUrl)};
         import assert from 'node:assert/strict';
         const db = new ReceiptStore(${JSON.stringify(path)});
         const b = ${JSON.stringify(binding)};
@@ -93,6 +95,10 @@ describe('durable receipts', () => {
       `);
       run(`
         assert.deepEqual(db.claimTask(b), {state:'completed',id:b.key,result:{a:2,b:1}});
+        assert.deepEqual(db.taskKeys().slice(-3), ['target20','other0',b.key]);
+        assert.deepEqual(db.completedResult(b.key), {a:2,b:1});
+        assert.equal(db.completedResult('target20'), undefined);
+        assert.deepEqual(db.launches('target'), []);
         db.finishTask(b, {a:2,b:1});
         assert.throws(() => db.finishTask(b, 4), /conflict/);
         assert.equal(db.readDecision(b, 'r1'), 'accept');

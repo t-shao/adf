@@ -118,3 +118,31 @@
 @media (max-width:680px){
  .explore-button { margin-left:0; }
 }
+
+.analysis-content { display:grid; gap:14px; overflow-wrap:anywhere; }
+.analysis-content > * { min-width:0; }
+.pair-choices { display:grid; gap:14px; align-items:end; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
+.pair-choices label { display:grid; gap:5px; min-width:0; color:var(--quiet); font-size:.92rem; }
+.pair-choices select { width:100%; min-width:0; color:var(--ink); }
+.analysis-summary { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px; margin-top:20px; }
+.analysis-summary strong { color:var(--active); font-size:1.15rem; }
+.rate-table { table-layout:fixed; width:100%; border-collapse:collapse; text-align:left; margin-top:8px; font-variant-numeric:tabular-nums; }
+.rate-table th, .rate-table td { padding:11px 12px; border-bottom:1px solid var(--line); }
+.rate-table th { font-weight:500; color:var(--quiet); }
+.rate-table thead { background:var(--rail); }
+.rate-table th:first-child { width:25%; }
+.analysis-rate { display:flex; gap:4px 8px; align-items:baseline; flex-wrap:wrap; }
+.analysis-rate progress { width:100%; height:6px; border:none; border-radius:4px; background:var(--line); accent-color:var(--accent); }
+.analysis-rate progress::-webkit-progress-bar { background:var(--line); border-radius:4px; }
+.analysis-rate progress::-webkit-progress-value { background:var(--accent); border-radius:4px; }
+.rate-table tr:nth-child(2) progress::-webkit-progress-value { background:var(--success); }
+.rate-table tr:nth-child(3) progress::-webkit-progress-value { background:var(--quiet); }
+.analysis-cost h3 { font-size:1rem; margin:10px 0 4px; }
+.analysis-content details p + p { margin-top:8px; }
+@media (max-width:540px) {
+  .pair-choices { gap:8px; }
+  .rate-table th, .rate-table td { padding:10px 5px; font-size:.93rem; }
+  .rate-table th:first-child { width:30%; }
+  .analysis-cost .facts { flex-wrap:wrap; gap:2px; }
+  .result-heading .view-actions select { min-width:88px; }
+}

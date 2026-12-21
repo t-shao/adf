@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { hostPython } from '@adf/runtime';
 import { expect, it, onTestFinished } from 'vitest';
 import { handle } from '../src/analysis/catalog.js';
+import { baseView } from '../src/analysis/model.js';
 import { forkRequest } from '../src/exploration.js';
 import { ownerTask, submission } from '../src/task-request.js';
 import { Workbench } from '../src/web/workbench.js';
@@ -64,7 +65,12 @@ fi
     task: {
       inputs: {
         source: { kind: 'text', entry: true },
-        spec: { kind: 'file', mode: 'reference', root: 'inputs', roles: ['diagnose'] },
+        spec: {
+          kind: 'file',
+          mode: guided ? 'snapshot' : 'reference',
+          root: 'inputs',
+          roles: ['diagnose'],
+        },
         options: { kind: 'json', roles: ['fix'] },
       },
       autonomous: automatic ? ['diagnose', 'fix'] : [],
@@ -194,8 +200,8 @@ it('[os-agent] does not upgrade an ordinary approval profile, and changed inputs
 it('[os-candidate] runs two inputs through the Python client and uses the CLI to replay or reject an invalid candidate', async () => {
   const root = directory();
   const dir = join(root, 'demo');
-  const { results, explorations } = JSON.parse(
-    execFileSync(hostPython(), [demo, '--directory', dir, '--explore'], {
+  const { results, explorations, analysis } = JSON.parse(
+    execFileSync(hostPython(), [demo, '--directory', dir, '--explore', '--compare'], {
       encoding: 'utf8',
       timeout: 45000,
     }),
@@ -253,6 +259,25 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
   const workspace = new Workspace(join(dir, 'state'), join(dir, 'registry.json'), true);
   const app = new Workbench(workspace, { run: false, decide: false, cancel: false, resume: false });
   await app.dashboard();
+  const scope = {
+    ...baseView,
+    groupBy: ['metadata.suite', 'metadata.case_id'],
+    compareBy: 'metadata.wave',
+  };
+  const ability = await app.analyze(scope);
+  expect(ability).toMatchObject({
+    comparison: { paired: 2, measured: 2, meanGain: 0.4 },
+    groups: [
+      { variant: 'v0' },
+      {
+        variant: 'v1',
+        retries: { runs: 1 },
+        branches: { runs: 2, rounds: 2, processes: 7 },
+        first: { runs: 2, agents: 0, processes: 14 },
+      },
+    ],
+  });
+  expect(ability.comparison).toEqual(analysis.comparison);
   const id = handle(results[0].runId);
   const view = await app.read(id, true);
   expect(view.history).toMatchObject({
@@ -295,6 +320,10 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
       "UPDATE process_receipts SET external_unknown=1 WHERE runner_id='shell-evaluator'",
     );
     await expect(executeWorkflowHost({ ...owner, action: 'status' })).rejects.toThrow(/evidence/);
+    expect((await app.analyze(scope)).comparison).toMatchObject({
+      paired: 1,
+      excluded: { unverified: 1 },
+    });
   } finally {
     receipts.close();
   }
@@ -369,6 +398,11 @@ with Client.local(executable=sys.argv[2:4],workspace=sys.argv[4],registry=sys.ar
       },
     ],
   });
+  expect(
+    (await app.analyze({ ...baseView, groupBy: ['metadata.area.library'] })).groups,
+  ).toMatchObject([
+    { completed: 1, autonomous: 0, guided: 1, delivered: 1, first: { agents: 2, processes: 4 } },
+  ]);
   expect(await suggestWorkflow(owner, late)).toMatchObject({ role: 'fix' });
   await expect(suggestWorkflow(owner, { ...late, key: 'other' })).rejects.toThrow(/closed/);
 }, 40000);
@@ -441,7 +475,7 @@ async function checkBranches(
   await expect(branch({ idempotencyKey: 'advice', guidance: { text: 'inline' } })).rejects.toThrow(
     /recipient/,
   );
-  expect(workspace.runs()).toHaveLength(5);
+  expect(workspace.runs()).toHaveLength(7);
   const inherited = await branch({ idempotencyKey: 'best', round: 3 });
   expect(inherited.status).toMatchObject({
     winner: { score: 3 },

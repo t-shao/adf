@@ -9,6 +9,7 @@ import {
   type View,
 } from '../../analysis/model.js';
 import type { Dashboard, RunSummary } from '../contracts.js';
+import { type Analyze, analysis } from './analysis.js';
 import { badge, button, el, empty, icon, link, svg } from './elements.js';
 import { originLabel } from './explore.js';
 import { measure, number, time, title, workflowNames } from './language.js';
@@ -204,7 +205,11 @@ function table(data: RunSummary[], view: View, sort: (field: string) => void): H
   );
 }
 
-export function resultsPage(data: Dashboard, save: (view: View) => Promise<SavedView>) {
+export function resultsPage(
+  data: Dashboard,
+  save: (view: View) => Promise<SavedView>,
+  analyze: Analyze,
+) {
   const root = el('section', 'results');
   const views = [...(data.views ?? [])];
   function render() {
@@ -284,7 +289,16 @@ export function resultsPage(data: Dashboard, save: (view: View) => Promise<Saved
       'div',
       'result-heading',
       el('div', '', el('h1', '', '任务成果'), el('p', 'muted', facts.join(' · '))),
-      el('div', 'view-actions', custom && reset, picker, adjust),
+      el(
+        'div',
+        'view-actions',
+        custom && reset,
+        picker,
+        adjust,
+        !data.single &&
+          view.groupBy.length > 0 &&
+          button('自主表现', () => analysis(view, analyze), 'button', 'opt'),
+      ),
     );
     const text = el('input');
     text.type = 'search';

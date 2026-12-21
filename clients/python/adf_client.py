@@ -101,6 +101,14 @@ class Client:
             params["view"] = view.as_dict() if isinstance(view, View) else view
         return self.call("workflow.query", params)
 
+    def analyze(self, view, *, pair=None):
+        """Compare first attempts in a saved view or View. Pair is [baseline, proposed]."""
+        self._require("analysis", "adf.analysis/v1")
+        params = {"view": view.as_dict() if isinstance(view, View) else view}
+        if pair is not None:
+            params["pair"] = pair
+        return self.call("workflow.analyze", params)
+
     def locate(self, idempotency_key):
         return self.call("workflow.locate", {"idempotencyKey": idempotency_key})
 

@@ -248,7 +248,7 @@ function screen(view: Screen) {
   const ops = operations(data, run);
   switch (page) {
     case 'results':
-      return resultsPage(data, api.saveView);
+      return resultsPage(data, api.saveView, api.analyze);
     case 'firstRun':
     case 'presets':
       return presetsPage(data, ops.start, page === 'firstRun');

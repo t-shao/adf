@@ -7,6 +7,8 @@ import { FileLock } from '@adf/runtime/host';
 import type { Phase, RunSummary } from '../web/contracts.js';
 import { type WorkflowOwner as Owner, WorkflowInspector } from '../workflow-host.js';
 import { Workspace } from '../workspace.js';
+import { analyze, type Observation } from './ability.js';
+import type { View } from './model.js';
 
 type Inspected = Awaited<ReturnType<WorkflowInspector['read']>>;
 type ViewedRun = Inspected & { summary: RunSummary };
@@ -159,6 +161,7 @@ export class RunCatalog {
   private readonly inspector = new WorkflowInspector();
   private readonly comparisonScope = randomUUID();
   private readonly cache = new Map<string, { stamp: string; summary: RunSummary }>();
+  private readonly evidence = new WeakMap<RunSummary, Omit<Observation, 'run'>>();
   private ids = new Map<string, string>();
   private readonly workspace?: Workspace;
   private readonly single?: Owner;
@@ -203,6 +206,21 @@ export class RunCatalog {
       processing || hasOwner(owner.dataDir),
       this.comparisonScope,
     );
+    const { inspection, status } = run;
+    if (status.task)
+      this.evidence.set(summary, {
+        ...(inspection.conditions ? { conditions: inspection.conditions } : {}),
+        ...(inspection.objective ? { objective: inspection.objective } : {}),
+        ...(inspection.launches ? { launches: inspection.launches } : {}),
+        ...(status.guidance
+          ? {
+              advice: status.guidance.messages.map(({ state, call }) => ({
+                state,
+                ...(call ? { call } : {}),
+              })),
+            }
+          : {}),
+      });
     return { ...run, summary };
   }
 
@@ -259,6 +277,46 @@ export class RunCatalog {
         (right.updated ?? '').localeCompare(left.updated ?? '') || left.id.localeCompare(right.id),
     );
     return runs;
+  }
+
+  async analyze(view: View, pair?: unknown) {
+    if (!this.workspace) throw new RpcFault('invalid_params');
+    const summaries = await this.summaries();
+    const unavailable = new Set(
+      summaries.filter(run => run.phase === 'unavailable').map(run => this.ids.get(run.id)!),
+    );
+    const { order, recovered } = this.workspace.submissionHistory(unavailable);
+    const position = new Map(order.map((id, index) => [handle(id), index]));
+    summaries.sort((a, b) => (position.get(a.id) ?? -1) - (position.get(b.id) ?? -1));
+    const observations = summaries.map((run): Observation => {
+      const previous = recovered.get(this.ids.get(run.id)!)?.task;
+      if (previous) {
+        return {
+          run: {
+            ...run,
+            missingState: false,
+            metadata: previous.metadata,
+            revision: previous.revision,
+            ...(previous.origin
+              ? { origin: { ...previous.origin, parent: handle(previous.origin.runId) } }
+              : {}),
+          },
+        };
+      }
+      return { run, ...(position.has(run.id) ? this.evidence.get(run) : {}) };
+    });
+    return analyze(
+      observations,
+      view,
+      async (id, call) => {
+        try {
+          return await this.inspector.beforeGuidance(this.binding(id).owner, call);
+        } catch {
+          return;
+        }
+      },
+      pair,
+    );
   }
 
   async clientRuns() {

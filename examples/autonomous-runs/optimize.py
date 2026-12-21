@@ -1,5 +1,6 @@
 """One deterministic peephole pass. The input language has no calls or host capabilities."""
 from pathlib import Path
+import sys
 
 previous = Path("incumbent")
 program = (previous if previous.is_file() else Path("baseline")).read_text().split()
@@ -10,7 +11,7 @@ for index in range(1, len(program)):
         strategy = "删除加零操作，保持栈顶值不变。" if tail[0] == "0" else "删除乘一操作，保持栈顶值不变。"
         del program[index - 1:index + 1]
         break
-    if (index >= 2 and program[index] in ("+", "*")
+    if ("--identity-only" not in sys.argv and index >= 2 and program[index] in ("+", "*")
             and program[index - 2].isdecimal() and program[index - 1].isdecimal()):
         left, right = map(int, program[index - 2:index])
         combined = left + right if program[index] == "+" else left * right

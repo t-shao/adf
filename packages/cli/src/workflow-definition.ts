@@ -259,10 +259,29 @@ export function prepareTask(
     'fork' in request ? forkInputs(request, profile.task, revision, assets) : direct(request);
   const { inputs, source, metadata } = data;
   const branch = data.origin ? data : undefined;
+  const { steps } = descriptor;
+  const conditions = digest([
+    'adf.analysis/v1',
+    steps.kind,
+    rounds,
+    description.tools,
+    profile.task.inputs,
+    workerNodes(steps).map(node => node.runner),
+    steps.kind === 'compiler-opt'
+      ? [
+          steps.evalSpec.digest,
+          steps.evaluate,
+          steps.prepareBaseline,
+          steps.consumeWinner,
+          steps.threshold ?? null,
+        ]
+      : [steps.nodes.reproduce, steps.nodes.verify],
+  ]);
   const task: TaskManifest = {
     version: 'adf.task/v1',
     profile: profile.task.name,
     revision,
+    conditions,
     autonomous,
     metadata,
     ...(branch ? { origin: branch.origin } : {}),

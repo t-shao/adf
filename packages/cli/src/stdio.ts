@@ -31,6 +31,7 @@ const extensions = {
   'workflow.suggest': 'write',
   'workflow.fork': 'write',
   'workflow.query': 'read',
+  'workflow.analyze': 'read',
   'workflow.views': 'read',
   'workflow.save_view': 'write',
   'workflow.decide': 'write',
@@ -72,6 +73,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
           workflow: WORKFLOW_VERSION,
           tasks: 'adf.task/v1',
           views: 'adf.view/v1',
+          analysis: 'adf.analysis/v1',
           guidance: 'adf.guidance/v1',
           rounds: 'adf.rounds/v1',
           exploration: 'adf.exploration/v1',
@@ -90,6 +92,15 @@ class WorkflowRpcHandler implements RpcMethodHandler {
     if (method === 'workflow.views') {
       only(params, []);
       return { views: listViews(this.workspace.root) };
+    }
+    if (method === 'workflow.analyze') {
+      only(params, ['view', 'pair']);
+      const result = await this.catalog.analyze(
+        resolveView(this.workspace.root, params.view),
+        params.pair,
+      );
+      if (!context.fits(result)) throw new RpcFault('invalid_request', 'Narrow the analysis scope');
+      return result;
     }
     if (method === 'workflow.query') {
       only(params, ['view', 'limit', 'offset']);

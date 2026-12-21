@@ -25,7 +25,7 @@ def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
-def configure(root):
+def configure(root, compare=False):
     """Only the owner constructs grants, from this fixed example and before any client starts."""
     registry = root / "registry.json"
     policy = root / "policy.json"
@@ -55,20 +55,33 @@ def configure(root):
             },
         },
     }})
+    profiles = json.loads(registry.read_text())
+    if compare:
+        baseline = json.loads((root / "opt.json").read_text())
+        baseline["generator"]["command"]["args"].append("--identity-only")
+        write(root / "identity.json", baseline)
+        profiles["identity"] = dict(profiles["bytecode"], config="identity.json")
+        write(registry, profiles)
     write(policy, {"trustedExecution": []})
-    description = json.loads(subprocess.check_output(
-        CLI + ["describe", "--registry", str(registry), "--profile", "bytecode"]))
-    write(policy, {"trustedExecution": description["trustedExecution"]})
+    grants = []
+    for name in profiles:
+        description = json.loads(subprocess.check_output(
+            CLI + ["describe", "--registry", str(registry), "--profile", name]))
+        for grant in description["trustedExecution"]:
+            if grant not in grants:
+                grants.append(grant)
+    write(policy, {"trustedExecution": grants})
     return registry
 
 
-def run(root, task):
+def run(root, task, wave="v1"):
     name, source, rounds = task
     workspace = root / "state"
     with adf.Client.local(workspace=workspace, executable=CLI) as client:
-        result = client.run(profile="bytecode", inputs={"source": source},
-                            metadata={"suite": "u8", "wave": "v1", "case_id": name},
-                            budget={"rounds": rounds}, idempotency_key=f"u8.v1.{name}")
+        profile = "bytecode" if wave == "v1" else "identity"
+        result = client.run(profile=profile, inputs={"source": source},
+                            metadata={"suite": "u8", "wave": wave, "case_id": name},
+                            budget={"rounds": rounds}, idempotency_key=f"u8.{wave}.{name}")
         status = result["status"]
         if "consumed" not in status:
             raise RuntimeError(f"{name} did not deliver a verified artifact: {status['status']}")
@@ -117,14 +130,17 @@ def main():
     parser.add_argument("--directory", type=Path, help="a new directory for the complete demo")
     parser.add_argument("--explore", action="store_true",
                         help="also compare artifact and state branches after the first round")
+    parser.add_argument("--compare", action="store_true",
+                        help="also run both tasks without constant folding at the same budgets")
     args = parser.parse_args()
     if args.directory:
         root = args.directory.resolve()
         root.mkdir(mode=0o700)
     else:
         root = Path(tempfile.mkdtemp(prefix="adf-example-")).resolve()
-    registry = configure(root)
+    registry = configure(root, args.compare)
     with ThreadPoolExecutor(max_workers=2) as pool:
+        baseline = list(pool.map(lambda task: run(root, task, "v0"), TASKS)) if args.compare else []
         results = list(pool.map(lambda task: run(root, task), TASKS))
     children = explore(root, results[0]["runId"]) if args.explore else []
     view = adf.View(title="指令优化", group_by=["metadata.suite", "metadata.case_id"],
@@ -135,12 +151,15 @@ def main():
     with adf.Client.local(workspace=root / "state", executable=CLI) as client:
         saved = client.save_view(view)
         report = client.query(saved["id"])
+        analysis = client.analyze(saved["id"])
+        if args.compare and client.analyze(view, pair=["v0", "v1"]) != analysis:
+            raise RuntimeError("Inconsistent analysis")
         if client.query(view) != report:
             raise RuntimeError("Inconsistent view")
     web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state"),
                  "--allow-views", "--allow-explore"]
     print(json.dumps({"directory": str(root), "results": results, "summary": report["summary"],
-                      "explorations": children,
+                      "explorations": children, "baseline": baseline, "analysis": analysis,
                       "web": shlex.join(web)}, ensure_ascii=False, indent=2))
 
 

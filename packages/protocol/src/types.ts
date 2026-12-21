@@ -55,6 +55,7 @@ export interface Capabilities {
   readonly rounds?: 'adf.rounds/v1';
   readonly exploration?: 'adf.exploration/v1';
   readonly views?: 'adf.view/v1';
+  readonly analysis?: 'adf.analysis/v1';
   readonly blobStaging: boolean;
   readonly preview: boolean;
   readonly durableExecution: boolean;

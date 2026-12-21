@@ -199,6 +199,26 @@ export class Workspace {
     };
   }
 
+  /** Preserve the first claim even if its graph later becomes unreadable. */
+  submissionHistory(unavailable: ReadonlySet<string>) {
+    const receipts = new ReceiptStore(this.database, true);
+    try {
+      const order = receipts.taskKeys();
+      const recovered = new Map<string, Submission['status']>();
+      for (const runId of unavailable) {
+        try {
+          const row = receipts.completedResult(runId) as Submission | undefined;
+          if (row?.runId === runId && row.status.runId === runId) recovered.set(runId, row.status);
+        } catch {
+          // An unreadable submission cannot establish either identity or outcome.
+        }
+      }
+      return { order, recovered };
+    } finally {
+      receipts.close();
+    }
+  }
+
   runs() {
     return readdirSync(join(this.root, 'bindings')).filter(id => runName.test(id));
   }
