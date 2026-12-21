@@ -9,7 +9,8 @@ function observation(task: number, version = 'first', phase = 'budget_exhausted'
     run: {
       id: String(task),
       title: '',
-      workflow: 'compiler-opt',
+      workflow: 'custom-evaluator',
+      delivery: phase === 'budget_exhausted' ? 'delivered' : 'failed',
       phase,
       reproducible: true,
       iteration: 2,
@@ -64,7 +65,7 @@ it('pairs only comparable first attempts, preserving failed samples and using ea
   const baseline = Array.from({ length: 7 }, (_, i) => observation(i));
   const next = Array.from({ length: 6 }, (_, i) => observation(i, 'next'));
   baseline[0]!.advice = [{ state: 'entered', call: 2 }];
-  baseline[1]!.run.phase = 'no_valid_candidate';
+  baseline[1] = observation(1, 'first', 'no_valid_candidate');
   next[2]!.conditions = 'different-budget';
   next[3]!.run.phase = 'waiting_approval';
   next[4]!.run.reproducible = false;
@@ -109,4 +110,21 @@ it('shows unknown data and empty denominators explicitly, validating scope and v
     await expect(analyze([], { ...view, ...invalid }, noHistory)).rejects.toThrow(/identity/);
   for (const pair of [['first', 'first'], ['first', 'unknown'], ['first'], {}])
     await expect(analyze([uncertain], view, noHistory, pair)).rejects.toThrow(/comparison/);
+});
+
+it('uses receipt outcomes independently of workflow names and pairs only like objectives', async () => {
+  const baseline = [observation(1), observation(2), observation(3)];
+  const next = [observation(1, 'next'), observation(2, 'next'), observation(3, 'next')];
+  baseline[0]!.run.delivery = 'failed';
+  next[1]!.objective = { metric: 'instructions', direction: 'maximize' };
+  delete next[2]!.objective;
+  const result = await analyze([...baseline, ...next], view, noHistory);
+  expect(result.comparison).toMatchObject({
+    paired: 1,
+    measured: 0,
+    meanGain: null,
+    excluded: { different: 2 },
+    baseline: { completed: 1, delivered: 0 },
+    proposed: { completed: 1, delivered: 1 },
+  });
 });

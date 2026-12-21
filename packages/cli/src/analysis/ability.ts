@@ -56,7 +56,7 @@ function rates(values: ReturnType<typeof totals>) {
   };
 }
 
-/** Read a pre-guidance winner only when a later compiler call actually received advice. */
+/** Read a pre-guidance winner only for scored workflows that received guidance after the first call. */
 async function assess(row: Observation, before: Before) {
   const { run, advice = [] } = row;
   if (!row.conditions || !run.reproducible || run.phase === 'unavailable') return 'unverified';
@@ -76,7 +76,7 @@ async function assess(row: Observation, before: Before) {
     };
   const call = Math.min(...entered.map(item => item.call ?? 0));
   if (call < 1) return 'unverified';
-  if (run.workflow === 'compiler-opt' && call > 1) {
+  if (row.objective && call > 1) {
     const earlier = await before(run.id, call);
     if (!earlier) return 'unverified';
     return { guided: true, autonomous: earlier.qualified, delivered, score: earlier.score };
@@ -103,7 +103,12 @@ function exclusion(left?: Attempt, right?: Attempt) {
   if (!left || !right) return 'missing';
   if (left.assessment === 'unverified' || right.assessment === 'unverified') return 'unverified';
   if (left.assessment === 'unfinished' || right.assessment === 'unfinished') return 'unfinished';
-  if (left.row.conditions !== right.row.conditions) return 'different';
+  if (
+    left.row.conditions !== right.row.conditions ||
+    left.row.objective?.metric !== right.row.objective?.metric ||
+    left.row.objective?.direction !== right.row.objective?.direction
+  )
+    return 'different';
   return;
 }
 
@@ -146,7 +151,10 @@ function compare(variants: Variant[], tasks: Map<string, Map<Variant, Attempt>>)
     count(baseline, left);
     count(proposed, right);
     const improvement = gain(left, right);
-    if (improvement !== undefined) mean += (improvement - mean) / ++measured;
+    if (improvement !== undefined) {
+      measured++;
+      mean = mean * ((measured - 1) / measured) + improvement / measured;
+    }
   }
   return {
     baseline: rates(baseline),

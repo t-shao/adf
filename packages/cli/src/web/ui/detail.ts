@@ -1,3 +1,4 @@
+import { outcome as deliveryOutcome } from '../../analysis/model.js';
 import type { Dashboard, Output, RoundEvidence, RunDetail, Stage } from '../contracts.js';
 import { agentPreview } from './approval.js';
 import { trend } from './chart.js';
@@ -124,7 +125,7 @@ function review(run: RunDetail, operations: Operations, data: Dashboard, preview
 }
 
 function delivery(run: RunDetail, operations: Operations) {
-  const unverified = run.workflow === 'bug-triage' && run.phase !== 'verified';
+  const unverified = deliveryOutcome(run) !== 'delivered';
   const section = el(
     'section',
     'delivery',
@@ -132,12 +133,7 @@ function delivery(run: RunDetail, operations: Operations) {
   );
   for (const output of run.outputs) {
     const report = output.kind === 'report';
-    const candidate =
-      run.workflow === 'compiler-opt'
-        ? '最佳方案'
-        : run.phase === 'verified'
-          ? '修复文件'
-          : '未通过验证的候选文件';
+    const candidate = unverified ? '未通过验证的候选文件' : run.objective ? '最佳方案' : '修复文件';
     const label = report ? '评测报告' : output.kind === 'result' ? '最终结果' : candidate;
     const preview = button('预览', () => operations.preview(output, label), 'plain', 'preview');
     const download = button(

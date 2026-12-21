@@ -1,3 +1,4 @@
+import { outcome as deliveryOutcome } from '../../analysis/model.js';
 import type { Phase, RunDetail, RunSummary, Stage, Workflow } from '../contracts.js';
 
 export const percent = new Intl.NumberFormat('zh-CN', {
@@ -51,7 +52,7 @@ export function title(run: RunSummary) {
 
 export function phaseName(run: RunSummary) {
   if (run.phase === 'budget_exhausted')
-    return run.workflow === 'bug-triage'
+    return deliveryOutcome(run) !== 'delivered'
       ? '未通过验证'
       : run.objective?.target === undefined
         ? run.metadata
@@ -63,7 +64,7 @@ export function phaseName(run: RunSummary) {
 
 export function tone(run: RunSummary) {
   if (run.phase === 'budget_exhausted') {
-    if (run.workflow === 'bug-triage') return 'bad';
+    if (deliveryOutcome(run) !== 'delivered') return 'bad';
     return run.objective?.target === undefined ? 'good' : 'short';
   }
   return phases[run.phase][1];
@@ -216,8 +217,7 @@ export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
       return `第 ${run.iteration ?? 1} 轮修复已通过验证，可以下载修复文件。`;
     case 'target_met':
     case 'budget_exhausted':
-      if (run.workflow === 'bug-triage')
-        return '修复次数已用完，最后的候选文件未通过验证，仅供排查。';
+      if (deliveryOutcome(run) !== 'delivered') return '已用完全部轮次，没有通过验证的交付成果。';
       return completedOptimization(run);
     case 'no_valid_candidate':
       return '所有方案均未通过验证或缺少有效成绩，没有可交付的结果。';
@@ -247,13 +247,11 @@ export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
 }
 
 export function outcome(run: RunSummary) {
-  if (
-    run.phase === 'target_met' ||
-    (run.phase === 'budget_exhausted' && run.workflow === 'compiler-opt')
-  )
+  if (run.objective && deliveryOutcome(run) === 'delivered')
     return `${metricName(run)} ${measure(run)}`;
   if (run.phase === 'verified') return `第 ${run.iteration} 轮修复通过`;
-  if (run.phase === 'budget_exhausted') return '候选文件未通过验证';
+  if (run.phase === 'budget_exhausted')
+    return deliveryOutcome(run) === 'delivered' ? '已交付' : '未通过验证';
   if (run.phase === 'rejected') return '未继续执行';
   if (run.phase === 'interrupted' && run.decisionRecorded) return '已保存审批决定';
   if (run.phase === 'unavailable') return run.missingState ? '缺少运行记录' : '请核对本机配置';

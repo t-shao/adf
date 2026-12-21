@@ -1,5 +1,6 @@
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { commandRunner, generatorIds, reviewAgent } from '@adf/runtime/host';
+import { outcome } from '../analysis/model.js';
 import { templateInput } from '../templates/assets.js';
 import { choice, object } from '../templates/validation.js';
 import { parseWorkflowTemplate } from '../templates/workflow.js';
@@ -186,16 +187,14 @@ export function compare(left: ViewedRun, right: ViewedRun): Comparison {
   };
   const first = left.summary;
   const second = right.summary;
-  const measured = (run: RunSummary) =>
-    run.workflow === 'compiler-opt' &&
-    (run.phase === 'target_met' || run.phase === 'budget_exhausted');
   const comparable =
     same.source &&
     left.status.task?.reproducible !== false &&
     right.status.task?.reproducible !== false &&
     same.evaluator &&
-    measured(first) &&
-    measured(second) &&
+    first.workflow === second.workflow &&
+    outcome(first) === 'delivered' &&
+    outcome(second) === 'delivered' &&
     first.objective &&
     first.objective.metric === second.objective?.metric &&
     first.objective.direction === second.objective.direction;

@@ -37,7 +37,7 @@ export function pair(runs: RunSummary[], current?: string, reference?: string) {
 export function insights({ left, right, delta, same }: Comparison) {
   if (!same.source || !same.evaluator || left.workflow !== right.workflow)
     return '输入或验证规则不同，以下结果仅并列展示。';
-  if (right.workflow === 'bug-triage')
+  if (!right.objective && !left.objective)
     return left.phase === right.phase
       ? `两次运行均为「${phaseName(right)}」。`
       : `基准运行${phaseName(left)}，对照运行${phaseName(right)}。`;

@@ -22,7 +22,7 @@ const matched = {
 
 it('preserves missing, zero and nonnumeric results, without treating absent task IDs as a group', () => {
   const runs = [
-    { ...matched, id: 'a' },
+    { ...matched, id: 'a', delivery: 'delivered' as const },
     { ...matched, id: 'b', phase: 'no_valid_candidate', metrics: {} },
     { ...matched, id: 'c', workflow: 'bug-triage', metadata: {}, metrics: {} },
     { ...matched, id: 'd', phase: 'verified', metadata: {}, metrics: {} },
@@ -64,6 +64,7 @@ it('uses only an explicit original baseline when configured and keeps metrics fr
     title: 'bytecode',
     workflow: 'compiler-opt' as const,
     phase: 'budget_exhausted' as const,
+    delivery: 'delivered' as const,
     labels: { instructions: { label: '指令数', baseline: 'start', unit: '条' } },
     objective: { metric: 'instructions', direction: 'minimize' as const },
     score: 3,
@@ -80,6 +81,7 @@ it('uses only an explicit original baseline when configured and keeps metrics fr
 it('groups and pages 10000 completed observations without changing the source rows', () => {
   const runs: Facts[] = Array.from({ length: 10000 }, (_, index) => ({
     ...matched,
+    delivery: 'delivered',
     id: String(index),
     metadata: {
       domain: 'test',

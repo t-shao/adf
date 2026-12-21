@@ -30,6 +30,7 @@ export interface Facts {
   workflow?: string;
   profile?: string;
   phase: string;
+  delivery?: 'running' | 'delivered' | 'failed';
   registered?: string;
   updated?: string;
   metadata?: Values;
@@ -54,12 +55,6 @@ export const baseView: View = {
 };
 
 export function outcome(run: Facts) {
-  if (
-    run.phase === 'verified' ||
-    run.phase === 'target_met' ||
-    (run.workflow === 'compiler-opt' && run.phase === 'budget_exhausted')
-  )
-    return 'delivered';
   if (['pending', 'publishing', 'starting'].includes(run.phase)) return 'running';
   if (
     [
@@ -73,7 +68,9 @@ export function outcome(run: Facts) {
     return 'attention';
   if (run.phase === 'cancel_requested' || run.phase === 'cancelled' || run.phase === 'rejected')
     return 'stopped';
-  return 'failed';
+  if (run.phase === 'no_valid_candidate' || run.phase === 'aborted') return 'failed';
+  if (run.delivery) return run.delivery;
+  return run.phase === 'verified' || run.phase === 'target_met' ? 'delivered' : 'failed';
 }
 
 function scalar(value: unknown): value is Scalar {

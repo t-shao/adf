@@ -67,7 +67,10 @@ function phase({ status, inspection }: Inspected, active: boolean): Phase {
       return 'interrupted';
     case 'budget_exhausted':
     case 'target_met':
-      if (status.workflow === 'compiler-opt' && !('consumed' in status && status.consumed))
+      if (
+        ('delivery' in status && status.delivery?.state === 'running') ||
+        (!status.task && inspection.objective && !('consumed' in status && status.consumed))
+      )
         return inspection.error || !active ? 'interrupted' : 'publishing';
       return status.status;
     case 'verified':
@@ -93,13 +96,20 @@ export function summarize(
   const { at, next, iteration, limit, objective } = inspection;
   const current = phase(run, active);
   const stage = next ?? inspection.history?.events.at(-1)?.stage;
+  // Before task envelopes, a published winner or a verified repair was the delivery receipt.
+  const delivery =
+    'delivery' in status && status.delivery
+      ? status.delivery.state
+      : !status.task && (current === 'verified' || ('consumed' in status && status.consumed))
+        ? 'delivered'
+        : undefined;
   const score =
     'winner' in status && Number.isFinite(status.winner?.score) ? status.winner?.score : undefined;
   const comparisonGroup =
     status.task?.reproducible !== false &&
     objective &&
     score !== undefined &&
-    (current === 'target_met' || current === 'budget_exhausted')
+    delivery === 'delivered'
       ? digest([
           scope,
           inspection.source,
@@ -145,6 +155,7 @@ export function summarize(
       : {}),
     workflow: status.workflow,
     phase: current,
+    ...(delivery ? { delivery } : {}),
     ...(inspection.decisionRecorded ? { decisionRecorded: true } : {}),
     iteration,
     limit,
