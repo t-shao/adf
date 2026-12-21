@@ -13,7 +13,7 @@ import type { Dashboard, RunSummary } from '../contracts.js';
 import { type Analyze, analysis } from './analysis.js';
 import { badge, button, el, empty, icon, link, svg } from './elements.js';
 import { originLabel } from './explore.js';
-import { measure, number, time, title, workflowNames } from './language.js';
+import { measure, number, phaseName, time, title, workflowNames } from './language.js';
 import { editor, label, select } from './view-editor.js';
 
 const perPage = 40;
@@ -22,6 +22,7 @@ let custom: View | undefined;
 let status = '';
 let search = '';
 let offset = 0;
+const expanded = new Set<string>();
 
 function current(data: Dashboard) {
   const views = data.views ?? [];
@@ -53,7 +54,11 @@ export function displayName(data: Dashboard, run: RunSummary, withOrigin = true)
 
 function value(run: RunSummary, key: string) {
   const item = field(run, key);
-  if (key === 'outcome' || key === 'phase') return badge(run);
+  if (key === 'outcome')
+    return outcome(run) === 'delivered'
+      ? el('span', 'status good', el('span', 'dot'), '已交付')
+      : badge(run);
+  if (key === 'phase') return phaseName(run);
   if (item === null) return el('span', 'muted', '—');
   if (key === 'score') return measure(run);
   if (key === 'workflow' && run.workflow) return workflowNames[run.workflow];
@@ -108,7 +113,7 @@ function table(
   view: View,
   sort: (field: string) => void,
 ): HTMLDivElement {
-  const page = query(data, view, offset, perPage);
+  const page = query(data, view, offset, perPage, expanded);
   if (!page.rows.length && offset > 0) {
     offset = 0;
     return table(dashboard, data, view, sort);
@@ -160,11 +165,29 @@ function table(
           run.strategy,
         ),
     );
-    const row = el(
-      'tr',
-      '',
-      el('th', '', target, run.reproducible === false && el('span', 'limited', '引用未固定')),
-    );
+    const heading = el('th', '', target);
+    if (run.reproducible === false) heading.append(el('span', 'limited', '引用未固定'));
+    if (item.best) {
+      const open = expanded.has(item.id);
+      const { count, ties } = item.best;
+      const rank = ties > 1 ? `${ties} 次并列最佳` : '同输入最佳';
+      const toggle = button(
+        open ? '收起其他结果' : `查看全部 ${count} 次交付`,
+        () => {
+          if (open) expanded.delete(item.id);
+          else expanded.add(item.id);
+          sort('');
+          document.getElementById(toggle.id)?.focus({ preventScroll: true });
+        },
+        'result-history',
+        'down',
+      );
+      toggle.id = `history-${item.id}`;
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', `${identity}，${toggle.textContent}`);
+      heading.append(el('div', 'result-ranking', el('span', '', rank), toggle));
+    }
+    const row = el('tr', '', heading);
     for (const [key, name] of headers) {
       const cell = el(
         'td',
@@ -210,19 +233,19 @@ function table(
     'next',
   );
   previous.disabled = !offset;
-  next.disabled = offset + perPage >= page.summary.runs;
+  next.disabled = offset + perPage >= page.summary.visible;
   const footer = el(
     'footer',
     'result-pages',
     previous,
-    `${offset + 1}–${offset + page.rows.length} / ${page.summary.runs}`,
+    `${offset + 1}–${offset + page.rows.length} / ${page.summary.visible}`,
     next,
   );
   return el(
     'div',
     'table-viewport',
     page.rows.length ? content : empty('没有匹配的运行', '请调整筛选条件或切换到全部成果。'),
-    page.summary.runs > perPage && footer,
+    page.summary.visible > perPage && footer,
   );
 }
 
@@ -260,6 +283,7 @@ export function resultsPage(
     );
     picker.id = 'view-picker';
     picker.onchange = () => {
+      expanded.clear();
       chosen = picker.value;
       custom = undefined;
       status = '';
@@ -282,6 +306,7 @@ export function resultsPage(
             view,
             Boolean(data.grants.views && data.access === 'write'),
             async (next, persist) => {
+              expanded.clear();
               if (persist) {
                 const saved = await save(next);
                 if (!views.some(old => old.id === saved.id)) views.push(saved);
@@ -312,9 +337,11 @@ export function resultsPage(
       'refresh',
     );
     const facts = [
-      ...(view.groupBy.length ? [`${summary.tasks} 项任务`] : []),
+      ...(view.groupBy.length
+        ? [`${summary.tasks} 项任务`, `${summary.deliveredTasks} 项已交付`]
+        : []),
       `${summary.runs} 次运行`,
-      `${summary.delivered} 次已交付`,
+      ...(view.groupBy.length ? [] : [`${summary.delivered} 次已交付`]),
       ...(summary.attention ? [`${summary.attention} 次需处理`] : []),
       ...(summary.latest ? [`更新于 ${time(summary.latest)}`] : []),
     ];

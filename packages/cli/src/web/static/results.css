@@ -28,6 +28,11 @@
 .results-table tbody tr { cursor:pointer; }
 .results-table tbody tr:is(:hover,:focus-within) { background:var(--hover); }
 .result-name { display:grid; gap:3px; width:fit-content; min-width:110px; max-width:300px; overflow-wrap:anywhere; }
+.result-ranking, .result-history { display:flex; align-items:center; gap:6px; }
+.result-ranking { color:var(--success); font-size:.9rem; font-weight:500; gap:12px; margin-top:4px; flex-wrap:wrap; }
+.result-history { color:var(--active); font-weight:500; padding:4px 0; }
+.result-history:hover { text-decoration:underline; }
+.result-history[aria-expanded=true] svg { transform:rotate(180deg); }
 .result-name strong { font-size:1.05rem; }
 .result-name small { color:var(--quiet); }
 .result-name:hover strong, .result-name:focus-visible strong { color:var(--accent); text-decoration:underline; }
@@ -59,14 +64,16 @@
   .result-heading .view-actions { justify-content:flex-start; width:100%; }
   .result-heading select { flex:1; }
   .result-tools { margin-top:16px; margin-bottom:0; }
-  .result-tabs { gap: 0; }
+  .result-tabs { gap: 0; justify-content:space-between; width:100%; }
+  .result-tabs .mode { min-width:0; padding-inline:clamp(4px, calc(5vw - 12px), 11px); font-size:clamp(.85rem, 3.5vw, .92rem); }
   .results-table, .results-table tbody { display:block; }
   .results-table thead { display:none; }
   .results-table tbody tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:13px 16px; padding:19px 0; border-bottom:1px solid var(--line); }
   .results-table tbody th, .results-table tbody td { border:none; padding:0; }
   .results-table tbody th { grid-column:1 / -1; }
-  .results-table tbody td:has(.status) { grid-column:2; grid-row:1; align-self:center; justify-self:end; }
-  .results-table tbody tr:has(.status) th { grid-column:1; }
+  .results-table tbody td:has(.status) { grid-column:2; grid-row:1; align-self:start; justify-self:end; }
+  .results-table tbody tr:has(.status) th { grid-row:1; }
+  .results-table tbody tr:has(.status) .result-name strong { padding-right:92px; }
   .mobile-label { display:block; font-size:.87rem; color:var(--quiet); margin-bottom:3px; }
   .results-table td:has(.status) .mobile-label { display:none; }
   .cell-value { gap:6px; flex-wrap:wrap; }

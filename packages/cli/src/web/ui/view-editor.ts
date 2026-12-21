@@ -66,6 +66,14 @@ export function editor(
     key => key.startsWith('metadata.') || ['workflow', 'profile', 'revision'].includes(key),
   );
   const groups = choices(runs, available, view.groupBy, 6);
+  const best = el('input');
+  best.type = 'checkbox';
+  best.checked = Boolean(view.bestPerTask);
+  const allowRanking = () => {
+    best.disabled = groups.selected.length === 0;
+  };
+  groups.area.addEventListener('change', allowRanking);
+  allowRanking();
   const columns = choices(runs, keys, view.columns, 12);
   const compare = select(
     '比较字段',
@@ -143,7 +151,7 @@ export function editor(
       feedback.textContent = '请选择至少一列，保存时需填写视图名称。';
       return;
     }
-    const { compareBy: _variant, chart: _chart, ...base } = view;
+    const { compareBy: _variant, chart: _chart, bestPerTask: _best, ...base } = view;
     const filters = { ...conditions };
     const value = values[Number(criterion.value)];
     if (filter.value && value !== undefined) filters[filter.value] = value;
@@ -153,6 +161,7 @@ export function editor(
       columns: columns.selected,
       sort: { field: order.value, direction: direction.value === 'asc' ? 'asc' : 'desc' },
       groupBy: groups.selected,
+      ...(best.checked && groups.selected.length ? { bestPerTask: true } : {}),
       filters,
       ...(compare.value ? { compareBy: compare.value } : {}),
       ...(metric.value
@@ -175,6 +184,16 @@ export function editor(
     'view-editor',
     el('h2', '', '调整视图'),
     el('div', 'view-row', el('strong', '', '任务标识'), groups.area),
+    el(
+      'div',
+      'view-row',
+      el('strong', '', '多次交付'),
+      el(
+        'div',
+        'choices',
+        el('label', '', best, '每项优先展示最佳结果，仅合并输入和评测相同的成绩'),
+      ),
+    ),
     el('div', 'view-row', el('strong', '', '显示列'), columns.area),
     el(
       'div',

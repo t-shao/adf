@@ -12,7 +12,6 @@ import {
 } from '@adf/protocol';
 import { BlobStore } from '@adf/runtime/host';
 import { RunCatalog } from './analysis/catalog.js';
-import { query } from './analysis/model.js';
 import { listViews, resolveView, saveView } from './analysis/views.js';
 import { forkRequest } from './exploration.js';
 import { submission } from './task-request.js';
@@ -116,7 +115,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
       )
         throw new RpcFault('invalid_params');
       const view = resolveView(this.workspace.root, params.view);
-      const result = query(await this.catalog.clientRuns(), view, offset, limit);
+      const result = await this.catalog.clientResults(view, offset, limit);
       if (!context.fits(result)) throw new RpcFault('invalid_request', 'Reduce the query limit');
       return result;
     }

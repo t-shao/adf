@@ -188,7 +188,7 @@ def main():
         baseline = list(pool.map(lambda task: run(root, task, "v0"), TASKS)) if args.compare else []
         results = list(pool.map(lambda task: run(root, task), TASKS))
     children = explore(root, results[0]["runId"]) if args.explore else []
-    view = adf.View(title="指令优化", group_by=["metadata.suite", "metadata.case_id"],
+    view = adf.View(title="指令优化", best_per_task=True, group_by=["metadata.suite", "metadata.case_id"],
                     filters={"metadata.suite": "u8"}, compare_by="metadata.wave", columns=["outcome", "metrics.baseline",
                     "metrics.instructions", "metrics.reduction", "usage.rounds"],
                     sort={"field": "metrics.reduction", "direction": "desc"},
@@ -196,6 +196,10 @@ def main():
     with adf.Client.local(workspace=root / "state", executable=CLI) as client:
         saved = client.save_view(view)
         report = client.query(saved["id"])
+        if args.compare:
+            best = {row["id"] for row in report["rows"] if "best" in row}
+            if best != {result["runId"] for result in results}:
+                raise RuntimeError("The comparable tasks should highlight both v1 winners")
         analysis = client.analyze(saved["id"])
         if args.compare and client.analyze(view, pair=["v0", "v1"]) != analysis:
             raise RuntimeError("Inconsistent analysis")

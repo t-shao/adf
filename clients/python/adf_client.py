@@ -38,12 +38,14 @@ class View:
     filters: dict = None
     sort: dict = None
     chart: dict = None
+    best_per_task: bool = None
 
     def as_dict(self):
         view = {"version": "adf.view/v1", "title": self.title,
                 "groupBy": list(self.group_by), "columns": list(self.columns)}
         for key, value in (("compareBy", self.compare_by), ("filters", self.filters),
-                           ("sort", self.sort), ("chart", self.chart)):
+                           ("sort", self.sort), ("chart", self.chart),
+                           ("bestPerTask", self.best_per_task)):
             if value is not None:
                 view[key] = value
         return view

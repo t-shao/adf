@@ -6,6 +6,7 @@ export interface View {
   title: string;
   groupBy: string[];
   compareBy?: string;
+  bestPerTask?: boolean;
   columns: string[];
   filters?: Record<string, Scalar>;
   sort?: { field: string; direction: 'asc' | 'desc' };
@@ -38,6 +39,9 @@ export interface Facts {
   labels?: Readonly<Record<string, Metric>>;
   iteration?: number;
   score?: number;
+  objective?: { metric: string; direction: 'maximize' | 'minimize'; target?: number };
+  /** Session-only equivalence class of input, evaluator and objective. */
+  comparisonGroup?: string;
   reproducible?: boolean;
   targetMet?: boolean;
   revision?: string;
@@ -180,16 +184,66 @@ export function inView(run: Facts, view: View) {
   );
 }
 
-export function query(runs: readonly Facts[], view: View, offset = 0, limit = 100) {
+interface Member {
+  run: Facts;
+  group: Scalar[] | null;
+  best?: { count: number; ties: number };
+}
+
+/** Ranking only selects a delivered artifact to highlight. Keep different inputs,
+ * unverified references and every outstanding decision visible on their own. */
+function highlights(members: Member[], expanded?: ReadonlySet<string>) {
+  if (members.length < 2) return members;
+  const cohorts = new Map<string | Member, Member[]>();
+  for (const member of members) {
+    const { run } = member;
+    const key =
+      member.group &&
+      run.comparisonGroup &&
+      run.objective &&
+      Number.isFinite(run.score) &&
+      run.reproducible !== false &&
+      outcome(run) === 'delivered'
+        ? JSON.stringify([run.comparisonGroup, run.objective.metric, run.objective.direction])
+        : member;
+    const peers = cohorts.get(key) ?? [];
+    peers.push(member);
+    cohorts.set(key, peers);
+  }
+  return [...cohorts.values()].flatMap(peers => {
+    if (peers.length === 1) return peers;
+    const sign = peers[0]!.run.objective!.direction === 'minimize' ? 1 : -1;
+    const first = peers.reduce((leading, candidate) => {
+      const delta = sign * (candidate.run.score! - leading.run.score!);
+      if (delta !== 0) return delta < 0 ? candidate : leading;
+      const earlier =
+        (candidate.run.registered ?? '').localeCompare(leading.run.registered ?? '') ||
+        candidate.run.id.localeCompare(leading.run.id);
+      return earlier < 0 ? candidate : leading;
+    });
+    const ties = peers.filter(member => member.run.score === first.run.score).length;
+    first.best = { count: peers.length, ties };
+    return expanded?.has(first.run.id)
+      ? [first, ...peers.filter(member => member !== first)]
+      : [first];
+  });
+}
+
+export function query(
+  runs: readonly Facts[],
+  view: View,
+  offset = 0,
+  limit = 100,
+  expanded?: ReadonlySet<string>,
+) {
   const selected = runs.filter(run => inView(run, view));
   const sort = view.sort ?? { field: 'updated', direction: 'desc' };
-  if (limit > 0)
-    selected.sort(
-      (left, right) =>
-        order(field(left, sort.field), field(right, sort.field), sort.direction) ||
-        left.id.localeCompare(right.id),
-    );
-  const groups = new Map<string, { run: Facts; group: Scalar[] | null }[]>();
+  const compare = (left: Facts, right: Facts) =>
+    order(field(left, sort.field), field(right, sort.field), sort.direction) ||
+    left.id.localeCompare(right.id);
+  if (limit > 0) selected.sort(compare);
+  const groups = new Map<string, Member[]>();
+  const deliveredTasks = new Set<string>();
   let ungrouped = 0;
   let delivered = 0;
   let attention = 0;
@@ -197,27 +251,36 @@ export function query(runs: readonly Facts[], view: View, offset = 0, limit = 10
   for (const run of selected) {
     const identity = group(run, view.groupBy);
     if (!identity) ungrouped++;
-    if (outcome(run) === 'delivered') delivered++;
-    if (outcome(run) === 'attention') attention++;
+    const state = outcome(run);
+    if (state === 'delivered') delivered++;
+    if (state === 'attention') attention++;
     if ((run.updated ?? '') > latest) latest = run.updated!;
     const key = identity ? JSON.stringify(identity) : run.id;
+    if (identity && state === 'delivered') deliveredTasks.add(key);
     const members = groups.get(key) ?? [];
     members.push({ run, group: identity });
     groups.set(key, members);
   }
-  const rows = [...groups.values()]
-    .flat()
-    .slice(offset, offset + limit)
-    .map(({ run, group }) => ({
-      id: run.id,
-      group,
-      variant: view.compareBy ? field(run, view.compareBy) : null,
-      values: Object.fromEntries(view.columns.map(key => [key, field(run, key)])),
-      ...(view.chart ? { point: field(run, view.chart.metric) } : {}),
-    }));
+  const ordered = [...groups.values()];
+  if (view.bestPerTask) {
+    for (const [index, members] of ordered.entries())
+      ordered[index] = highlights(members, expanded);
+    if (limit > 0) ordered.sort((left, right) => compare(left[0]!.run, right[0]!.run));
+  }
+  const visible = ordered.flat();
+  const rows = visible.slice(offset, offset + limit).map(({ run, group, best }) => ({
+    id: run.id,
+    group,
+    ...(best ? { best } : {}),
+    variant: view.compareBy ? field(run, view.compareBy) : null,
+    values: Object.fromEntries(view.columns.map(key => [key, field(run, key)])),
+    ...(view.chart ? { point: field(run, view.chart.metric) } : {}),
+  }));
   return {
     summary: {
       runs: selected.length,
+      visible: visible.length,
+      deliveredTasks: deliveredTasks.size,
       tasks: groups.size - ungrouped,
       ungrouped,
       delivered,

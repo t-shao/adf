@@ -55,6 +55,7 @@ export function readView(raw: unknown): View {
       'columns',
       'groupBy',
       'compareBy',
+      'bestPerTask',
       'filters',
       'sort',
       'chart',
@@ -69,6 +70,11 @@ export function readView(raw: unknown): View {
       columns,
       groupBy: paths(spec.groupBy, 6),
     };
+    if (spec.bestPerTask !== undefined) {
+      if (typeof spec.bestPerTask !== 'boolean' || (spec.bestPerTask && !view.groupBy.length))
+        throw new Error('Task summaries require a grouping');
+      view.bestPerTask = spec.bestPerTask;
+    }
     if (spec.compareBy !== undefined) view.compareBy = path(spec.compareBy);
     if (spec.filters !== undefined) {
       const filters = object(spec.filters, 'filters');

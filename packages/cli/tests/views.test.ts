@@ -99,3 +99,74 @@ it('groups and pages 10000 completed observations without changing the source ro
   expect(report.rows).toHaveLength(100);
   expect(runs[0]?.id).toBe('0');
 });
+
+it('highlights the best comparable delivery from a whole task before sorting and paging', () => {
+  const compact = readView({
+    ...view,
+    bestPerTask: true,
+    sort: { field: 'score', direction: 'asc' },
+  });
+  const measured = (id: string, task: number, score: number): Facts => ({
+    id,
+    ...matched,
+    score,
+    comparisonGroup: 'same',
+    delivery: 'delivered',
+    objective: { metric: 'score', direction: 'maximize' },
+    metadata: { domain: 'library', job: { id: task } },
+  });
+  const runs = [
+    measured('a', 1, 1),
+    measured('b', 2, 0),
+    measured('c', 1, 10),
+    measured('d', 2, 3),
+    { ...measured('e', 2, 3), registered: 'later' },
+  ];
+  const report = query(runs, compact, 0, 1);
+  expect(report.summary).toMatchObject({ runs: 5, visible: 2, delivered: 5, deliveredTasks: 2 });
+  expect(report.rows).toMatchObject([{ id: 'd', best: { count: 3, ties: 2 } }]);
+  expect(query(runs, compact, 1, 1).rows).toMatchObject([{ id: 'c', best: { count: 2, ties: 1 } }]);
+  const expanded = query(runs, compact, 0, 10, new Set(['d']));
+  expect(expanded.rows.map(row => row.id)).toEqual(['d', 'b', 'e', 'c']);
+  expect(expanded.summary.visible).toBe(4);
+  expect(query(runs, view).rows).toHaveLength(5);
+  expect(query(runs, { ...compact, sort: { field: 'score', direction: 'desc' } }).rows[1]?.id).toBe(
+    'd',
+  );
+});
+
+it('never hides an intervention, missing identity, failed evaluation or different starting point', () => {
+  const compact = readView({ ...view, bestPerTask: true });
+  const run: Facts = {
+    ...matched,
+    id: 'a',
+    delivery: 'delivered',
+    score: 4,
+    comparisonGroup: 'same',
+    objective: { metric: 'cost', direction: 'minimize' },
+  };
+  const cases: Facts[] = [
+    run,
+    { ...run, id: 'b', score: 0 },
+    { ...run, id: 'c', comparisonGroup: 'new' },
+    { ...run, id: 'd', delivery: 'failed' },
+    { ...run, id: 'e', reproducible: false },
+    { ...run, id: 'f', phase: 'waiting_approval', delivery: 'running' },
+    { ...run, id: 'g', metadata: {} },
+    { ...run, id: 'h', metadata: {} },
+    { ...run, id: 'i', objective: { metric: 'cost', direction: 'maximize' } },
+    { ...matched, id: 'j', phase: 'verified' },
+  ];
+  const result = query(cases, compact);
+  expect(result.rows.map(row => row.id)).toEqual(['b', 'c', 'd', 'e', 'f', 'i', 'j', 'g', 'h']);
+  expect(result.summary).toMatchObject({
+    attention: 1,
+    tasks: 1,
+    deliveredTasks: 1,
+    visible: 9,
+    ungrouped: 2,
+  });
+  expect(result.rows[0]?.best).toEqual({ count: 2, ties: 1 });
+  expect(() => readView({ ...compact, groupBy: [] })).toThrow();
+  expect(() => readView({ ...compact, bestPerTask: 'all' })).toThrow();
+});

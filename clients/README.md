@@ -61,7 +61,11 @@ with adf.Client.local(workspace="demo/state") as client:
 The three methods are `workflow.save_view` with a versioned `view`,
 `workflow.views` with no parameters and `workflow.query` with an optional definition
 or saved ID in `view`, plus `offset` and `limit` (1–200). The wire form uses
-`groupBy`, `compareBy` and `version: "adf.view/v1"`. See the
+`groupBy`, `compareBy` and `version: "adf.view/v1"`. With a grouping, set
+`best_per_task=True` (`bestPerTask` on the wire) to highlight the best comparable
+delivery before paging. Different inputs and pending or failed runs remain separate.
+Use `summary.visible` for page counts and `summary.deliveredTasks` for task coverage.
+This setting leaves the first-attempt analysis unchanged. See the
 [view specification](../docs/design/workflow-host.md#成果视图) for supported fields.
 
 ### First attempts

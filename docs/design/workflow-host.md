@@ -174,6 +174,8 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 - `adf.view/v1` 只声明如何查看结果。Python 可通过 [View](../../clients/README.md#result-views) 保存基础视图，网页可切换、搜索、筛选、排序或调整列。只有工作区开启 `--allow-views` 后才可另存个人视图。名称相同也不会覆盖原定义，按内容与类型区分，同内容重试返回同一标识。工作区为本机单用户，个人副本可被同一所有者的其他客户端读取。
 - 字段包括 `metadata.*`、`metrics.*`、`usage.rounds`、`outcome`、`profile`、`workflow`、`title`、`phase`、`score`、`targetMet`、`registered`、`updated` 和 `revision`。元数据按层读取自有属性，指标名保留点号。仅支持标量过滤，条件之间取交集。排序时空值在末尾。列和分组字段分别至多 12 个和 6 个，图表支持 `bar` 和 `dot`。
 - `groupBy` 的字段组合定义稳定任务身份。字段不完整或为空时，运行单列并计入 `ungrouped`，不合并为同一任务。未指定分组时只统计运行。先应用视图筛选，统计全部匹配记录，再分页。未启动的登记不进入结果统计。预算用尽时按宿主核验的交付状态判定成败，不能从工作流名称或已有分数推断。旧格式沿用交付文件和验证状态。已交付、失败、需处理、已停止和进行中分开计数，得分为零和缺少得分分别呈现。首次自主能力的评估使用独立口径。
+- 开启 `bestPerTask: true`（Python `best_per_task=True`）需要非空任务标识。在每项任务中仅合并工作流、输入、评测、指标和方向一致的可复现交付，按主指标方向保留最佳行。并列时先登记者优先，同一登记时间以稳定的运行标识排序。可展开全部同组交付。缺少标识、无法比较、未交付和需要操作的运行分别展示。默认返回全部运行。此选项只影响展示和分页，不改变自主表现。
+- `summary.runs`、`summary.delivered` 按原始运行统计。`summary.deliveredTasks` 为至少交付过一次且身份完整的任务数，`summary.visible` 为分页前可见行数。收拢的行附带 `best.count` 和 `best.ties`，分别表示该组交付数、并列最佳的数量。选优在分页之前完成。
 - 登记项可通过 `task.metrics` 指定每个指标的 `label`、可选 `unit`、`direction` 和同一份验证报告内的 `baseline` 指标名。交付指标来自获选候选，基线缺失时不填零。没有配置原始基线时可显示明确标注的首轮变化。预设、用户元数据和指标都是同一所有者可查看的内容，勿写敏感信息。
 
 #### 自主表现

@@ -22,19 +22,9 @@ export type Phase =
   | 'unavailable';
 
 export interface RunSummary extends Facts {
-  id: string;
-  title: string;
-  profile?: string;
   workflow?: Workflow;
   phase: Phase;
-  missingState?: boolean;
   decisionRecorded?: boolean;
-  /** Session-scoped hint for suggesting comparable delivered results. */
-  comparisonGroup?: string;
   stage?: Stage;
-  updated?: string;
-  iteration?: number;
   limit?: number;
-  score?: number;
-  objective?: { metric: string; direction: 'maximize' | 'minimize'; target?: number };
 }

@@ -7,7 +7,7 @@ import { FileLock } from '@adf/runtime/host';
 import { type WorkflowOwner as Owner, WorkflowInspector } from '../workflow-host.js';
 import { Workspace } from '../workspace.js';
 import { analyze, type Observation } from './ability.js';
-import type { View } from './model.js';
+import { query, type View } from './model.js';
 import type { Phase, RunSummary } from './run.js';
 
 type Inspected = Awaited<ReturnType<WorkflowInspector['read']>>;
@@ -112,6 +112,7 @@ export function summarize(
     delivery === 'delivered'
       ? digest([
           scope,
+          status.workflow,
           inspection.source,
           inspection.evaluator,
           objective.metric,
@@ -341,16 +342,10 @@ export class RunCatalog {
     );
   }
 
-  async clientRuns() {
-    const records = await this.summaries();
-    return records.map(run => ({
-      ...run,
-      id: this.ids.get(run.id) ?? run.id,
-      ...(run.origin
-        ? {
-            origin: { ...run.origin, parent: this.ids.get(run.origin.parent) ?? run.origin.parent },
-          }
-        : {}),
-    }));
+  async clientResults(view: View, offset: number, limit: number) {
+    // Use the same tie-breaker as the browser before returning stable request IDs.
+    const result = query(await this.summaries(), view, offset, limit);
+    for (const row of result.rows) row.id = this.ids.get(row.id) ?? row.id;
+    return result;
   }
 }
