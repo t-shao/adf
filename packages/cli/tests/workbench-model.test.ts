@@ -9,6 +9,7 @@ import { decode, downloadName, tableData } from '../src/web/ui/files.js';
 import { description, phaseName, roundLabel, tone } from '../src/web/ui/language.js';
 import { filterRuns, preferred } from '../src/web/ui/lists.js';
 import { activitySummary } from '../src/web/ui/records.js';
+import { changes } from '../src/web/ui/rounds.js';
 import { explanation, groups, initialStep, interval } from '../src/web/ui/timeline.js';
 import { inspectHistory } from '../src/workflow-inspection.js';
 
@@ -311,4 +312,31 @@ it('distinguishes interrupted publishing, unconfirmed receipts, and running work
   };
   expect(summarize(uncertain, inspected.summary, false, 'session').phase).toBe('uncertain');
   expect(summarize(uncertain, inspected.summary, true, 'session').phase).toBe('pending');
+});
+
+it('preserves both texts in small line comparisons and bounds diff work', () => {
+  for (const [before, after] of [
+    ['x\na\nx\n', 'x\nx\ny\n'],
+    ['', 'a'],
+    ['x\n', 'x'],
+    ['a\r\n', 'a\n'],
+    ['</p>', '<script>'],
+    ['', ''],
+  ] as const) {
+    const edits = changes(before, after)!;
+    expect(
+      edits
+        .filter(item => item.kind !== 'insert')
+        .map(item => item.text)
+        .join(''),
+    ).toBe(before);
+    expect(
+      edits
+        .filter(item => item.kind !== 'remove')
+        .map(item => item.text)
+        .join(''),
+    ).toBe(after);
+  }
+  expect(changes('x'.repeat(131073), '')).toBeUndefined();
+  expect(changes('a\n'.repeat(1000), 'b\n'.repeat(1000))).toBeUndefined();
 });

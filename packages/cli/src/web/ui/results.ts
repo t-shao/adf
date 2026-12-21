@@ -45,6 +45,7 @@ function value(run: RunSummary, key: string) {
   if (key === 'score') return measure(run);
   if (key === 'workflow' && run.workflow) return workflowNames[run.workflow];
   if (key === 'updated' || key === 'registered') return time(String(item));
+  if (key === 'strategySource') return item === 'agent' ? '助手自述' : '流程记录';
   if (key === 'revision') return String(item).slice(0, 10);
   if (typeof item === 'number') {
     const unit = key.startsWith('metrics.') ? run.labels?.[key.slice(8)]?.unit : undefined;
@@ -125,6 +126,14 @@ function table(data: RunSummary[], view: View, sort: (field: string) => void): H
       'result-name',
       el('strong', '', identity === undefined ? title(run) : String(identity)),
       el('small', '', context),
+      run.strategy &&
+        !keys.includes('strategy') &&
+        el(
+          'small',
+          'strategy-excerpt',
+          run.strategySource === 'agent' ? '助手自述 · ' : '流程记录 · ',
+          run.strategy,
+        ),
     );
     const row = el(
       'tr',

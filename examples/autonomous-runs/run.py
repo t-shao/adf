@@ -32,7 +32,7 @@ def configure(root):
     python = str(Path(sys.executable).resolve())
     write(root / "opt.json", {
         "template": "compiler-opt", "budget": {"maxIterations": 4},
-        "generator": {"runner": "shell-exec", "command": {
+        "generator": {"runner": "shell-exec", "strategy": True, "command": {
             "executable": python, "args": ["-I", "-c", (HERE / "optimize.py").read_text()],
         }},
         "evalSpec": {
@@ -45,6 +45,7 @@ def configure(root):
     write(registry, {"bytecode": {
         "config": "opt.json", "policy": "policy.json", "title": "8 位指令优化",
         "task": {
+            "evidence": True,
             "inputs": {"source": {"kind": "text", "entry": True, "roles": ["evaluate"]}},
             "metrics": {
                 "instructions": {"label": "指令数", "unit": "条", "direction": "minimize",
@@ -71,6 +72,16 @@ def run(root, task):
         status = result["status"]
         if "consumed" not in status:
             raise RuntimeError(f"{name} did not deliver a verified artifact: {status['status']}")
+        history = client.rounds(result["runId"])
+        if history["partial"] or len(history["rounds"]) != rounds:
+            raise RuntimeError(f"{name} has incomplete evidence")
+        selected = next(row for row in reversed(history["rounds"]) if row["selected"])
+        if selected["candidate"] != status["consumed"]["digest"]:
+            raise RuntimeError(f"{name} delivery differs from the selected candidate")
+        if client.artifact(result["runId"], selected["baseline"]).decode() != source:
+            raise RuntimeError(f"{name} baseline mismatch")
+        if b"256/256" not in client.artifact(result["runId"], selected["attachment"]):
+            raise RuntimeError(f"{name} missing verifier detail")
         output = client.artifact(result["runId"], status["consumed"]["digest"]).decode().strip()
         return {"case": name, "runId": result["runId"], "result": output,
                 "metrics": status["winner"]["evaluation"]["metrics"], "status": status["status"]}

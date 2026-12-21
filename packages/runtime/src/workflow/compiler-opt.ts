@@ -26,7 +26,7 @@ interface Operation {
   readonly operationKey: string;
 }
 
-interface Winner {
+export interface Winner {
   readonly candidate: Candidate;
   readonly evaluation: Evaluation;
   readonly score: number;
@@ -64,12 +64,33 @@ const State = Annotation.Root({
   >(),
 });
 
+export function compilerKey(runId: string, role: string, iteration: number) {
+  return JSON.stringify([runId, 'compiler-opt/v1', role, iteration]);
+}
+
 function operation(spec: CompilerOptSpec, role: string, iteration: number): Operation {
-  return { spec, operationKey: JSON.stringify([spec.runId, 'compiler-opt/v1', role, iteration]) };
+  return { spec, operationKey: compilerKey(spec.runId, role, iteration) };
 }
 
 function atLeast(spec: CompilerOptSpec, score: number, threshold: number): boolean {
   return spec.direction === 'maximize' ? score >= threshold : score <= threshold;
+}
+
+export function selectCandidate(
+  spec: CompilerOptSpec,
+  candidate: Candidate,
+  evaluation: Evaluation,
+  incumbent: Winner | null,
+) {
+  const score = Object.hasOwn(evaluation.metrics, spec.metric)
+    ? evaluation.metrics[spec.metric]
+    : undefined;
+  const eligible = evaluation.hardPassed === true && score !== undefined && Number.isFinite(score);
+  const best =
+    eligible && (!incumbent || (score !== incumbent.score && atLeast(spec, score, incumbent.score)))
+      ? { candidate, evaluation, score }
+      : incumbent;
+  return { score, eligible, best };
 }
 
 export function createCompilerOptGraph(
@@ -145,18 +166,10 @@ export function createCompilerOptGraph(
       traceNode(
         'select',
         ({ spec, iteration, candidate, evaluation, incumbent }: typeof State.State) => {
-          const score = Object.hasOwn(evaluation.metrics, spec.metric)
-            ? evaluation.metrics[spec.metric]
-            : undefined;
-          const eligible =
-            evaluation.hardPassed === true && score !== undefined && Number.isFinite(score);
-          const best =
-            eligible &&
-            (!incumbent || (score !== incumbent.score && atLeast(spec, score, incumbent.score)))
-              ? { candidate, evaluation, score }
-              : incumbent;
+          const { score, eligible, best } = selectCandidate(spec, candidate, evaluation, incumbent);
           if (
             eligible &&
+            score !== undefined &&
             spec.routerThreshold !== undefined &&
             atLeast(spec, score, spec.routerThreshold)
           ) {

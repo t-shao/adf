@@ -78,6 +78,29 @@ export function copyNode(input: string, output: string): ExecStepNode {
   );
 }
 
+function withStrategy(node: ExecStepNode): ExecStepNode {
+  const command = node.runner.id === commandRunner.id;
+  if (!command && node.config.sandbox !== 'workspace-write')
+    throw new Error('A strategy summary needs a separate workspace candidate output');
+  const strategy = command
+    ? { kind: 'text', relativePath: 'strategy.txt' }
+    : { kind: 'text', fromLastMessage: true };
+  return {
+    ...node,
+    outputs: { ...node.outputs, strategy: { kind: 'text' } },
+    config: {
+      ...node.config,
+      ...(!command
+        ? {
+            instructions:
+              'In your final message, summarize what you actually changed in the candidate and why. State uncertainties. Do not predict test results.',
+          }
+        : {}),
+      outputSpecs: { ...object(node.config.outputSpecs, 'outputSpecs'), strategy },
+    },
+  };
+}
+
 export function generatorNode(
   raw: unknown,
   nodeId: string,
@@ -88,12 +111,19 @@ export function generatorNode(
 ): ExecStepNode {
   const config = object(raw, nodeId);
   const runner = choice(config.runner, `${nodeId}.runner`, generatorIds);
+  if (
+    config.strategy !== undefined &&
+    (typeof config.strategy !== 'boolean' || output !== 'candidate')
+  )
+    throw new Error('Only candidate generators support a strategy summary');
   if (runner === commandRunner.id) {
-    object(config, nodeId, ['runner', 'command']);
-    return commandNode(config.command, `${nodeId}.command`, input, output, extraInputs);
+    object(config, nodeId, ['runner', 'command', 'strategy']);
+    const node = commandNode(config.command, `${nodeId}.command`, input, output, extraInputs);
+    return config.strategy ? withStrategy(node) : node;
   }
   object(config, nodeId, [
     'runner',
+    'strategy',
     'prompt',
     'memories',
     'memory',
@@ -147,5 +177,5 @@ export function generatorNode(
     },
   };
   const base = config.memory === undefined ? node : withMemory(node, config.memory);
-  return assets.pin(nodeId, base, config.release);
+  return assets.pin(nodeId, config.strategy ? withStrategy(base) : base, config.release);
 }

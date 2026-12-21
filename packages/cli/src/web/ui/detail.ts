@@ -18,12 +18,14 @@ import {
 } from './language.js';
 import type { OpenPreset } from './lists.js';
 import { experience, records } from './records.js';
+import { roundHistory } from './rounds.js';
 import type { Diagnosis } from './screen.js';
 import { timeline } from './timeline.js';
 
 export interface Operations {
   start: OpenPreset;
   suggest: SendSuggestion;
+  diff: (before: string, after: string, title: string) => void;
   act: (choice: 'approve' | 'reject' | 'resume' | 'cancel') => void;
   download: (digest: string, name: string) => void;
   preview: (output: Output, name: string) => void;
@@ -237,10 +239,12 @@ export function runPage(
   const decision =
     run.phase === 'waiting_approval' ? review(run, ops, data, diagnosis) : result(run, ops);
   const files = run.outputs.length ? delivery(run, ops) : undefined;
+  const history = roundHistory(run, ops);
   if (dev) {
     page.append(decision);
     if (run.history) page.append(timeline(run));
     if (files) page.append(files);
+    if (history) page.append(history);
     page.append(records(run));
   } else {
     if (run.history && run.workflow && (run.history.events.length || inProgress(run)))
@@ -253,6 +257,7 @@ export function runPage(
       page.append(summary);
       if (chart) page.append(chart.panel);
     }
+    if (history) page.append(history);
     if (run.memory) page.append(experience(run.memory));
   }
   if (inbox?.messages.length) page.append(suggestionHistory(inbox));

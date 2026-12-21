@@ -45,7 +45,7 @@ const State = Annotation.Root({
 });
 type State = typeof State.State;
 
-function key(state: State, stage: string, iteration = 0): string {
+export function repairKey(state: { runId: string }, stage: string, iteration = 0): string {
   return JSON.stringify(['adf-bug-triage/v1', state.runId, stage, iteration]);
 }
 function ref(value: Ref): Ref {
@@ -71,7 +71,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
         )
           throw new Error('Invalid bug-triage run or budget');
         const reproduction = ref(
-          await ops.reproduce({ key: key(state, 'reproduce'), source: ref(state.source) }),
+          await ops.reproduce({ key: repairKey(state, 'reproduce'), source: ref(state.source) }),
         );
         return { reproduction, iteration: 0 };
       }),
@@ -82,7 +82,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
         try {
           const diagnosis = ref(
             await ops.diagnose({
-              key: key(state, 'diagnose'),
+              key: repairKey(state, 'diagnose'),
               reproduction: ref(state.reproduction),
             }),
           );
@@ -99,7 +99,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
     .addNode(
       'review',
       traceNode('review', (state: State, span) => {
-        const request = { id: key(state, 'review'), diagnosis: ref(state.diagnosis) };
+        const request = { id: repairKey(state, 'review'), diagnosis: ref(state.diagnosis) };
         const value: unknown = interrupt(request);
         if (
           !value ||
@@ -128,7 +128,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
         try {
           const candidate = ref(
             await ops.fix({
-              key: key(state, 'fix', iteration),
+              key: repairKey(state, 'fix', iteration),
               iteration,
               diagnosis: ref(state.diagnosis),
               reproduction: ref(state.reproduction),
@@ -149,7 +149,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
       'verify',
       traceNode('verify', async (state: State, span) => {
         const decision = await ops.verify({
-          key: key(state, 'verify', state.iteration),
+          key: repairKey(state, 'verify', state.iteration),
           candidate: ref(state.candidate),
           diagnosis: ref(state.diagnosis),
           iteration: state.iteration,

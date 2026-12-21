@@ -15,6 +15,7 @@ import { decode, downloadName, save } from './files.js';
 import { title, tone } from './language.js';
 import { type Filter, presetsPage, taskQueue } from './lists.js';
 import { displayName, resultsPage } from './results.js';
+import { showChanges } from './rounds.js';
 import { readScreen, type Screen, screenKeys } from './screen.js';
 import { captions, shell } from './shell.js';
 
@@ -174,6 +175,22 @@ function operations(data: Dashboard, run?: RunDetail): Operations {
       };
       if (choice === 'approve') void perform();
       else confirmAction(run, choice, perform);
+    },
+    diff: async (before, after, heading) => {
+      if (!run) return;
+      const from = route();
+      try {
+        const contents = await Promise.all(
+          [before, after].map(async digest => {
+            const blob = await api.artifact(run.id, digest);
+            return decode(blob).catch(() => undefined);
+          }),
+        );
+        if (connected && route() === from && !document.querySelector('dialog'))
+          showChanges(heading, contents[0], contents[1], () => file(run, after, heading, false));
+      } catch (error) {
+        if (!sessionExpired(error)) note(explain(error, 'file'), true);
+      }
     },
     preview: (output, name) =>
       run && file(run, output.digest, name, true, output.kind === 'report'),

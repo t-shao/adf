@@ -1,4 +1,5 @@
 import { computeCanonicalDigest as digest } from '@adf/kernel';
+import type { RoundEvidence, RoundReader } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import type { Descriptor } from './workflow-host.js';
 
@@ -31,6 +32,30 @@ export interface StepEvidence {
 export interface History {
   events: StepEvidence[];
   partial: boolean;
+  rounds?: RoundEvidence[];
+}
+
+export function publishedRound(history: History | undefined, sha: string) {
+  return (
+    history?.rounds?.some(round =>
+      [round.candidate, round.baseline, round.report, round.attachment].includes(sha),
+    ) ?? false
+  );
+}
+
+export function compilerSpec(workflow: Descriptor, runId: string) {
+  const { steps, source, maxIterations } = workflow;
+  if (steps.kind !== 'compiler-opt') throw new Error('Expected a compiler task');
+  const { evalSpec, threshold } = steps;
+  return {
+    runId,
+    source,
+    maxIterations,
+    evalSpecDigest: evalSpec.digest,
+    metric: evalSpec.manifest.metric,
+    direction: evalSpec.manifest.direction,
+    ...(threshold === undefined ? {} : { routerThreshold: threshold }),
+  };
 }
 
 function next(snapshot: StateSnapshot) {
@@ -79,7 +104,9 @@ export async function inspectHistory(
   head: StateSnapshot,
   history: AsyncIterable<StateSnapshot>,
   metric?: string,
+  verify?: (child: StateSnapshot) => Promise<RoundEvidence>,
 ): Promise<History> {
+  const completed: StateSnapshot[] = [];
   let child = head;
   const events: StepEvidence[] = [];
   let partial = false;
@@ -89,6 +116,7 @@ export async function inspectHistory(
       if (!wanted) break;
       if (parent.config.configurable?.checkpoint_id !== wanted) continue;
       const stage = next(parent);
+      if (verify && (stage === 'select' || stage === 'verify')) completed.push(child);
       if (stage) events.push(finished(parent, child, stage, metric));
       else if (parent.next[0] !== '__start__') partial = true;
       child = parent;
@@ -96,15 +124,40 @@ export async function inspectHistory(
   } catch {
     partial = true;
   }
-  return { events: events.reverse(), partial: partial || Boolean(child.parentConfig) };
+  const rounds: RoundEvidence[] = [];
+  if (verify) {
+    try {
+      for (const snapshot of completed.reverse()) rounds.push(await verify(snapshot));
+    } catch {
+      // Never promote an inconsistent checkpoint into a downloadable result.
+      partial = true;
+    }
+  }
+  return {
+    events: events.reverse(),
+    partial: partial || Boolean(child.parentConfig),
+    ...(verify ? { rounds } : {}),
+  };
 }
 
 export async function inspectGraph(
   workflow: Descriptor,
   snapshot: StateSnapshot,
   history?: AsyncIterable<StateSnapshot>,
+  proof?: { reader: RoundReader; runId: string; includeSource: boolean },
 ) {
   const { steps, maxIterations } = workflow;
+  const verify = proof
+    ? async (checkpoint: StateSnapshot) => {
+        const { reader, runId, includeSource } = proof;
+        const round =
+          steps.kind === 'compiler-opt'
+            ? await reader.compiler(checkpoint.values, compilerSpec(workflow, runId), steps)
+            : await reader.repair(checkpoint.values, steps.nodes, workflow.source.digest);
+        if (!includeSource) delete round.baseline;
+        return round;
+      }
+    : undefined;
   const objective =
     steps.kind === 'compiler-opt'
       ? {
@@ -123,6 +176,8 @@ export async function inspectGraph(
     next: next(snapshot),
     error: snapshot.tasks.some(task => Boolean(task.error)),
     objective,
-    history: history ? await inspectHistory(snapshot, history, objective?.metric) : undefined,
+    history: history
+      ? await inspectHistory(snapshot, history, objective?.metric, verify)
+      : undefined,
   };
 }

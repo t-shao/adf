@@ -40,6 +40,8 @@ export interface Facts {
   reproducible?: boolean;
   targetMet?: boolean;
   revision?: string;
+  strategy?: string;
+  strategySource?: 'agent' | 'workflow';
   missingState?: boolean;
 }
 
@@ -112,6 +114,8 @@ export function field(run: Facts, path: string): Scalar | null {
     'updated',
     'registered',
     'revision',
+    'strategy',
+    'strategySource',
   ];
   if (!allowed.includes(path) || !Object.hasOwn(run, path)) return null;
   const value = run[path as keyof Facts];
@@ -130,6 +134,8 @@ export function fields(runs: readonly Facts[]) {
     'registered',
     'updated',
     'revision',
+    'strategy',
+    'strategySource',
   ]);
   function add(values: Values, path: string, depth: number) {
     if (depth > 6 || names.size >= 256) return;

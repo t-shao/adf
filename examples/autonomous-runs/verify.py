@@ -24,14 +24,22 @@ def evaluate(program, value):
 candidate, tests, _, report = map(Path, sys.argv[1:])
 baseline = Path("task/source").read_text().split()
 program = candidate.read_text().split()
-try:
-    passed = all(evaluate(baseline, value) == evaluate(program, value)
-                 for value in range(int(tests.read_text())))
-except ValueError:
-    passed = False
+total = int(tests.read_text())
+matched = 0
+for value in range(total):
+    try:
+        if evaluate(baseline, value) == evaluate(program, value):
+            matched += 1
+    except ValueError:
+        break
+passed = matched == total
+report.with_name("equivalence.txt").write_text(
+    f"Equivalent results: {matched}/{total}\nOriginal: {len(baseline)} instructions\n"
+    f"Candidate: {len(program)} instructions\n")
 report.write_text(json.dumps({
     "hardGatePassed": passed,
     "metrics": {"instructions": len(program), "baseline": len(baseline),
                 "reduction": round(100 * (1 - len(program) / max(1, len(baseline))), 2)},
+    "diagnosticsRelativePath": "handoff/equivalence.txt",
     "summary": "Exhaustive 8-bit equivalence",
 }))

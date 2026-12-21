@@ -7,6 +7,7 @@ import {
   type WorkflowOwner as Owner,
   suggestWorkflow,
 } from '../workflow-host.js';
+import { publishedRound } from '../workflow-inspection.js';
 import { Workspace, type WorkspaceWriter } from '../workspace.js';
 import type { Action, Dashboard, Grants } from './contracts.js';
 import { compare, describePreset, detail } from './projection.js';
@@ -94,7 +95,8 @@ export class Workbench {
     const diagnosis = view.review && 'diagnosis' in view.review && view.review.diagnosis === sha;
     if (
       !(diagnosis && !this.active.has(id) && this.access() === 'write') &&
-      !view.outputs.some(item => item.digest === sha)
+      !view.outputs.some(item => item.digest === sha) &&
+      !publishedRound((await this.catalog.inspect(binding, true)).inspection.history, sha)
     )
       throw new RpcFault('blob_not_found');
     return new BlobStore(binding.owner.dataDir, [], true).read(sha, limit);

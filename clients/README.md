@@ -64,6 +64,17 @@ or saved ID in `view`, plus `offset` and `limit` (1–200). The wire form uses
 `groupBy`, `compareBy` and `version: "adf.view/v1"`. See the
 [view specification](../docs/design/workflow-host.md#成果视图) for supported fields.
 
+### Round evidence
+
+If the host advertises `adf.rounds/v1` and the owner opted in to `task.evidence`,
+`client.rounds(run_id)` calls `workflow.rounds` with `runId`. Each completed
+round includes a verdict, a candidate digest and whether it was selected at
+that point. Optional fields include metrics, a strategy description with its
+source, a baseline, an evaluation report and a verifier attachment. Use
+`client.artifact(run_id, digest)` to retrieve a specific published file.
+Check `partial` before drawing conclusions about a run. A candidate may have
+failed even when the file is available. Only `status.delivery` confirms delivery.
+
 ### Suggestions while a run is active
 
 The owner can declare `task.guidance` with an ordered list of Agent roles.

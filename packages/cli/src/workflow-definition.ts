@@ -200,6 +200,7 @@ export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) 
     inputs,
     autonomous,
     ...(task.guidance ? [task.guidance] : []),
+    ...(task.evidence ? ['adf.rounds/v1'] : []),
   ]);
   const description = {
     profile: name,
@@ -209,6 +210,7 @@ export function taskDefinition(profile: TaskRegistration, cache?: Fingerprints) 
     maxRounds: descriptor.maxIterations,
     autonomous,
     ...(task.guidance ? { guidance: task.guidance } : {}),
+    ...(task.evidence ? { evidence: true } : {}),
     tools,
     trustedExecution: nodes.map(node => ({ runner: node.runner, nodeDigest: digest(node) })),
   };
@@ -244,6 +246,7 @@ export function prepareTask(
     metadata: request.metadata,
     ...(profile.task.guidance ? { guidance: profile.task.guidance } : {}),
     ...(profile.task.labels ? { labels: profile.task.labels } : {}),
+    ...(profile.task.evidence ? { evidence: true } : {}),
     budget: { rounds },
     inputs,
     inputDigest: inputIdentity(source.digest, inputs),

@@ -68,7 +68,15 @@ adf resume --registry registry.json --data-dir state --run-id ID
 - `budget.rounds` 是正整数，至多为模板的 `maxIterations`。请求绑定覆盖输入描述、元数据、预算、配置、策略、角色与程序身份。已完成请求重放不重新解析可变输入，同键异参冲突。任务清单摘要由本次运行回执核对，执行和恢复必须经原登记入口。
 - 任务的 `status.delivery` 区分运行中、已交付和失败，给出本次使用的轮数，交付时带产物摘要和可选指标。编译流程在预算结束后仍消费最佳合格候选；定义目标时单列 `targetMet`。全不合格以 `no_valid_candidate` 结束。修复流程仅在 `verified` 时交付。取消和人工中断可直接查看 `status` 与审批详情。
 
-### 向运行中的 Agent 提供建议
+### 轮次证据
+
+- 只有预设声明 `task.evidence: true` 时，`workflow.rounds({runId})` 和工作台时间线才开放该次运行的逐轮证据。登记时应核对可公开范围，包括起点快照、失败候选、生成说明和评测器附件。外部引用不直接导出为基线。生成产物和说明仍可能含有输入内容，所有者需自行控制。
+- 按当前检查点的祖先顺序核对已完成选优或验证的轮次。核对生成与验证操作键、成功回执、产物描述和报告归属，逐轮重算选优。只返回核实过的记录，链路不全时标注 `partial`。缺少交付所需的回执时拒绝确认交付。列表不读取完整历史。
+- 返回 `rounds` 中每项的 `round`、`candidate` 摘要、`verdict`（通过、失败、指标无效或验证中止）和 `selected`（当轮成为最佳）。可选 `metrics`、`baseline`、`report`、`attachment`。最后三项均为可通过产物接口读取的摘要。专业报告使用评测器的 `diagnosticsRelativePath`，工作台只提供安全文本预览和附件下载。大文件受现有读取上限约束。
+- 编译的 `generator` 或修复的 `fix` 可启用 `strategy: true`。命令生成器同时写入 `strategy.txt`，可写 Codex 用最终回答描述实际改动。该项成为受信节点输出契约的一部分，须核对新的节点摘要。仅展示同一生成回执中的短文本（上限 8 KiB），标明 `workflow` 或 `agent`。成果视图的 `strategy` 取已交付说明的前 120 个字符，`strategySource` 指明来源。描述不构成验证结论，亦不自动写入 Memory。未开启此项时原输出契约保持不变。
+- [本地示例](../../examples/autonomous-runs/run.py) 用独立解释器逐一检验 256 个输入，Python 回读获选实现、原始基线和验证明细。工作台可按轮比较文本及查看外部报告，超出预览规模时只提供文件。
+
+## 向运行中的 Agent 提供建议
 
 - 登记项可用 `task.guidance` 指定允许接收者，首项为默认角色。例如 `["fix","diagnose"]`。仅允许已经接纳且有空闲标准输入端口的 Agent 节点。范围和顺序绑定到任务版本。增改端口后须重新核对节点许可和预授权。
 - 通过 [Python 客户端](../../clients/README.md#suggestions-while-a-run-is-active) 或 `workflow.suggest` 发送。独立客户端可在原客户端执行期间写入。每条最多 2048 UTF-8 字节，每个角色最多积压 8 条，每次运行最多 64 条。幂等键在单次运行内唯一。相同请求可在结束后核对，内容或角色变化返回冲突。
@@ -127,6 +135,7 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 | `GET …/:id/compare/:other` | 两次运行的结果和条件核对 |
 | `GET …/:id/artifact/:digest` | 当前获准的文件，最多 1 MiB |
 | `POST /api/workspace/runs` | `profile`、`revision`、`key`。登记成功返回 202 和运行句柄，执行结果看后续状态 |
+| `POST …/:id/suggest` | 发送 `text`、`key`、可选 `role`，请求体上限 4 KiB |
 | `POST …/:id/decide` | 当前 `approval`、`decision`（`approve` 或 `reject`）、`key` |
 | `POST …/:id/resume`、`POST …/:id/cancel` | 空 JSON 对象 |
 

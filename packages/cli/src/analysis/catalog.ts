@@ -108,6 +108,12 @@ export function summarize(
       : undefined;
   return {
     ...base,
+    ...('strategy' in status && status.strategy
+      ? {
+          strategy: Array.from(status.strategy.text).slice(0, 120).join(''),
+          strategySource: status.strategy.source,
+        }
+      : {}),
     ...(status.task
       ? {
           metadata: status.task.metadata,

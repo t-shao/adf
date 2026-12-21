@@ -13,6 +13,8 @@ const names: Record<string, string> = {
   updated: '最后更新',
   registered: '启动时间',
   revision: '配置版本',
+  strategy: '获选策略',
+  strategySource: '策略来源',
   'usage.rounds': '使用轮数',
 };
 

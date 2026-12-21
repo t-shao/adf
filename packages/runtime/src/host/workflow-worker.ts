@@ -130,7 +130,9 @@ export function workflowWorker(
             permissions: sandbox,
             inputs: Object.keys(request.inputs),
             ...(guidance ? { guidance: guidance.messages } : {}),
-            prompt: asset(promptRef),
+            prompt: [request.node.config.instructions, asset(promptRef)]
+              .filter(Boolean)
+              .join('\n\n'),
             ...(Array.isArray(skills) && skills.length ? { skills: skills.map(asset) } : {}),
             memories: [
               ...(Array.isArray(memories) ? memories.map(asset) : []),

@@ -163,10 +163,17 @@ export function trend(run: RunDetail, choose?: (index: number) => void) {
     'trend',
     el('div', 'section-heading', el('h2', '', metricName(run), '趋势'), readout),
   );
-  const chart = series(run, points, values, readout, index => {
-    if (choose) choose(index);
-    else chart.select(index);
-  });
+  function activate(index: number) {
+    if (choose) return choose(index);
+    chart.select(index);
+    const round = run.history?.events[index]?.round;
+    const details = document.getElementById(`evidence-${round}`);
+    if (details instanceof HTMLDetailsElement) {
+      details.open = true;
+      details.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  const chart = series(run, points, values, readout, activate);
   const best = run.history?.partial
     ? undefined
     : points.find(point => point.value === run.score && point.value !== undefined);
@@ -179,13 +186,7 @@ export function trend(run: RunDetail, choose?: (index: number) => void) {
   );
   if (best) {
     const text = `最佳 · 第 ${best.round} 轮`;
-    caption.append(
-      button(
-        text,
-        () => (choose ? choose(best.index) : chart.select(best.index)),
-        'text-link chart-best',
-      ),
-    );
+    caption.append(button(text, () => activate(best.index), 'text-link chart-best'));
   }
   panel.append(chart.graph, caption);
   chart.select(best?.index ?? points.at(-1)!.index);

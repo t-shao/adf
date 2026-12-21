@@ -19,6 +19,7 @@ export interface TaskProfile {
   readonly autonomous: readonly string[];
   readonly labels?: Record<string, Metric>;
   readonly guidance?: readonly string[];
+  readonly evidence?: true;
   readonly authorization?: string;
 }
 
@@ -39,6 +40,7 @@ export interface TaskManifest {
   readonly autonomous: readonly string[];
   readonly labels?: Record<string, Metric>;
   readonly guidance?: readonly string[];
+  readonly evidence?: true;
 }
 
 function port(root: string, raw: unknown): TaskPort {
@@ -75,6 +77,7 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
     'authorization',
     'metrics',
     'guidance',
+    'evidence',
   ]);
   const ports = Object.entries(object(task.inputs ?? {}, 'inputs')).map(([key, value]) => {
     if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(key)) throw new Error('Invalid task input name');
@@ -88,6 +91,8 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
     throw new Error('Too many or conflicting task inputs');
   const autonomous = strings(task.autonomous ?? [], 'autonomous');
   if (autonomous.length !== new Set(autonomous).size) throw new Error('Duplicate autonomous role');
+  if (task.evidence !== undefined && typeof task.evidence !== 'boolean')
+    throw new Error('Expected a boolean evidence grant');
   const guidance = task.guidance === undefined ? undefined : strings(task.guidance, 'guidance');
   if (guidance && (!guidance.length || new Set(guidance).size !== guidance.length))
     throw new Error('Specify one or more distinct Agent roles for guidance');
@@ -102,6 +107,7 @@ export function ownerTask(name: string, root: string, raw: unknown): TaskProfile
     autonomous,
     ...(authorization ? { authorization } : {}),
     ...(guidance ? { guidance } : {}),
+    ...(task.evidence === true ? { evidence: true } : {}),
   };
 }
 
@@ -150,6 +156,7 @@ export function submission(params: Record<string, unknown>) {
 export function taskSummary(task: TaskManifest) {
   return {
     profile: task.profile,
+    ...(task.evidence ? { evidence: true } : {}),
     ...(task.labels ? { labels: task.labels } : {}),
     revision: task.revision,
     metadata: task.metadata,

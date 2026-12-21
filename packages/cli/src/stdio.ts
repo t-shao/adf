@@ -15,7 +15,13 @@ import { RunCatalog } from './analysis/catalog.js';
 import { query } from './analysis/model.js';
 import { listViews, resolveView, saveView } from './analysis/views.js';
 import { submission } from './task-request.js';
-import { executeWorkflowHost, suggestWorkflow, workflowOutputs } from './workflow-host.js';
+import {
+  executeWorkflowHost,
+  suggestWorkflow,
+  WorkflowInspector,
+  workflowOutputs,
+} from './workflow-host.js';
+import { publishedRound } from './workflow-inspection.js';
 import { submissionId, Workspace } from './workspace.js';
 
 type Params = Readonly<Record<string, unknown>>;
@@ -30,6 +36,7 @@ const extensions = {
   'workflow.status': 'read',
   'workflow.locate': 'read',
   'workflow.artifact': 'read',
+  'workflow.rounds': 'read',
 } as const;
 
 function only(body: Params, keys: readonly string[]) {
@@ -64,6 +71,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
           tasks: 'adf.task/v1',
           views: 'adf.view/v1',
           guidance: 'adf.guidance/v1',
+          rounds: 'adf.rounds/v1',
           blobStaging: false,
           preview: false,
           durableExecution: true,
@@ -118,6 +126,15 @@ class WorkflowRpcHandler implements RpcMethodHandler {
         ...owner,
       });
     }
+    if (method === 'workflow.rounds') {
+      only(params, ['runId']);
+      const { history } = (await new WorkflowInspector().read(owner, true)).inspection;
+      if (!history?.rounds) throw new RpcFault('invalid_params', 'Round evidence is not enabled');
+      const result = { rounds: history.rounds, partial: history.partial };
+      if (!context.fits(result))
+        throw new RpcFault('invalid_request', 'Round evidence exceeds the frame limit');
+      return result;
+    }
     if (method === 'workflow.suggest') {
       only(params, ['runId', 'idempotencyKey', 'text', 'role']);
       if (typeof params.text !== 'string') throw new RpcFault('invalid_params');
@@ -142,7 +159,11 @@ class WorkflowRpcHandler implements RpcMethodHandler {
     const diagnosis = 'approval' in status ? status.approval?.diagnosis : undefined;
     if (
       diagnosis?.digest !== sha &&
-      !workflowOutputs(status).some(output => output.ref.digest === sha)
+      !workflowOutputs(status).some(output => output.ref.digest === sha) &&
+      !(
+        status.task?.evidence &&
+        publishedRound((await new WorkflowInspector().read(owner, true)).inspection.history, sha)
+      )
     )
       throw new RpcFault('blob_not_found', 'Artifact is not a published output of this run');
     const blob = new BlobStore(owner.dataDir, [], true).read(sha, 64 * 1024);

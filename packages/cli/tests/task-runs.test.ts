@@ -2,13 +2,15 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { hostPython } from '@adf/runtime';
 import { expect, it, onTestFinished } from 'vitest';
+import { handle } from '../src/analysis/catalog.js';
 import { ownerTask, submission } from '../src/task-request.js';
 import { Workbench } from '../src/web/workbench.js';
 import { taskDefinition } from '../src/workflow-definition.js';
-import { executeWorkflowHost, suggestWorkflow } from '../src/workflow-host.js';
+import { executeWorkflowHost, suggestWorkflow, WorkflowInspector } from '../src/workflow-host.js';
 import { ownerProfiles, Workspace } from '../src/workspace.js';
 
 const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
@@ -33,6 +35,7 @@ function repairProfile(automatic = true, guided = false) {
   const script = `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "codex-cli 0.174.0"; exit 0; fi
 if test -f diagnosis; then
+  ${guided ? 'printf "Changed only the output" > codex-last-message.txt' : ''}
   test ! -e task/spec || exit 22
   ${guided ? 'case "$(cat)" in *smaller*diff*) printf "guided" > candidate ;; *) exit 23 ;; esac' : 'cat reproduction > candidate'}
 else
@@ -49,7 +52,7 @@ fi
       budget: { maxIterations: 3 },
       reproduce: { executable: '/bin/cp', args: ['{{input.source}}', '{{output.reproduction}}'] },
       diagnose: agent,
-      fix: agent,
+      fix: guided ? { ...agent, strategy: true } : agent,
       verify: { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
     }),
   );
@@ -64,7 +67,7 @@ fi
         options: { kind: 'json', roles: ['fix'] },
       },
       autonomous: automatic ? ['diagnose', 'fix'] : [],
-      ...(guided ? { guidance: ['fix', 'diagnose'] } : {}),
+      ...(guided ? { guidance: ['fix', 'diagnose'], evidence: true } : {}),
     },
   };
   const register = (authorization?: string) =>
@@ -165,6 +168,8 @@ it('[os-agent] preauthorizes only the declared roles, preserves diagnosis review
     delivery: { state: 'delivered', usage: { rounds: 1 } },
   });
   const { owner } = state.binding(runId);
+  const historical = await new WorkflowInspector().read(owner, true);
+  expect(historical.inspection.history?.rounds).toBeUndefined();
   const marker = join(owner.dataDir, 'workflow-manifest.json');
   const altered = JSON.parse(readFileSync(marker, 'utf8'));
   delete altered.task;
@@ -185,7 +190,7 @@ it('[os-agent] does not upgrade an ordinary approval profile, and changed inputs
   expect(current.status).not.toBe('verified');
 }, 30000);
 
-it('[os-candidate] runs two inputs through the Python client and uses the CLI to replay or reject an invalid candidate', () => {
+it('[os-candidate] runs two inputs through the Python client and uses the CLI to replay or reject an invalid candidate', async () => {
   const root = directory();
   const dir = join(root, 'demo');
   const results = JSON.parse(
@@ -237,6 +242,44 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
     delivery: { state: 'failed', usage: { rounds: 2 } },
   });
   expect(rejected.status).not.toHaveProperty('winner');
+  const workspace = new Workspace(join(dir, 'state'), join(dir, 'registry.json'), true);
+  const app = new Workbench(workspace, { run: false, decide: false, cancel: false, resume: false });
+  await app.dashboard();
+  const id = handle(results[0].runId);
+  const view = await app.read(id, true);
+  expect(view.history).toMatchObject({
+    partial: false,
+    rounds: [
+      {
+        round: 1,
+        strategy: { source: 'workflow', text: expect.stringContaining('加零') },
+        metrics: { instructions: 7 },
+      },
+      { round: 2, metrics: { instructions: 5 } },
+      { round: 3, metrics: { instructions: 3 }, selected: true },
+    ],
+  });
+  const first = view.history!.rounds![0]!;
+  expect((await app.artifact(id, first.candidate, 1024)).toString().trim()).toBe('x 3 4 + + 1 *');
+  expect((await app.artifact(id, first.attachment!, 1024)).toString()).toContain('256/256');
+  await expect(app.artifact(id, 'a'.repeat(64), 1024)).rejects.toThrow(/blob_not_found/);
+  const invalid = await app.read(handle(rejected.runId), true);
+  expect(invalid.outputs).toEqual([]);
+  expect(invalid.history?.rounds?.map(item => item.verdict)).toEqual(['failed', 'failed']);
+  const { owner } = workspace.binding(results[0].runId);
+  const receipts = new DatabaseSync(join(owner.dataDir, 'receipts.sqlite'));
+  try {
+    receipts.exec(`UPDATE process_receipts SET external_unknown=1 WHERE execution_seq=(
+      SELECT MIN(execution_seq) FROM process_receipts WHERE runner_id='shell-evaluator')`);
+    expect((await app.read(id, true)).history).toMatchObject({ partial: true, rounds: [] });
+    await expect(app.artifact(id, first.candidate, 1024)).rejects.toThrow(/blob_not_found/);
+    receipts.exec(
+      "UPDATE process_receipts SET external_unknown=1 WHERE runner_id='shell-evaluator'",
+    );
+    await expect(executeWorkflowHost({ ...owner, action: 'status' })).rejects.toThrow(/evidence/);
+  } finally {
+    receipts.close();
+  }
 }, 60000);
 
 it('[os-agent] delivers through the actual stdin port on the next matching call and marks later advice undelivered', async () => {
@@ -289,6 +332,7 @@ with Client.local(executable=sys.argv[2:4],workspace=sys.argv[4],registry=sys.ar
   const completed = await decide();
   expect(completed).toMatchObject({
     status: 'verified',
+    strategy: { source: 'agent', text: 'Changed only the output' },
     guidance: {
       closed: true,
       messages: [
@@ -296,6 +340,16 @@ with Client.local(executable=sys.argv[2:4],workspace=sys.argv[4],registry=sys.ar
         { role: 'fix', state: 'undelivered' },
       ],
     },
+  });
+  expect((await app.read(id, true)).history).toMatchObject({
+    partial: false,
+    rounds: [
+      {
+        round: 1,
+        verdict: 'passed',
+        strategy: { source: 'agent', text: 'Changed only the output' },
+      },
+    ],
   });
   expect(await suggestWorkflow(owner, late)).toMatchObject({ role: 'fix' });
   await expect(suggestWorkflow(owner, { ...late, key: 'other' })).rejects.toThrow(/closed/);

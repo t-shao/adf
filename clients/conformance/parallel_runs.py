@@ -1,6 +1,6 @@
 """Two independent hosts must both reach a barrier before either can finish."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 import sqlite3
 import sys
@@ -41,8 +41,16 @@ def await_barrier(reader, request, future):
             continue
         path = Path(directory) / "runs" / run_id / "receipts.sqlite"
         if path.exists():
-            with sqlite3.connect("file:" + quote(str(path)) + "?mode=ro", uri=True) as db:
-                row = db.execute("SELECT workspace_path FROM process_receipts WHERE phase='launched'").fetchone()
+            # The file appears before the schema transaction commits. Close the
+            # reader between probes so the host can switch to WAL mode.
+            uri = "file:" + quote(str(path)) + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                ready = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='process_receipts'"
+                ).fetchone()
+                row = ready and db.execute(
+                    "SELECT workspace_path FROM process_receipts WHERE phase='launched'"
+                ).fetchone()
             if row and (Path(row[0]) / "ready").exists():
                 return run_id, Path(row[0]) / "continue"
         time.sleep(0.025)

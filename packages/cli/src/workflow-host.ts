@@ -30,6 +30,8 @@ import {
   MemoryRun,
   type MemoryRunRequest,
   ReceiptStore,
+  type RoundEvidence,
+  RoundReader,
   type RunnerGrants,
   readMemoryActivity,
   recordMemoryActivity,
@@ -56,7 +58,7 @@ export { runnerBindings } from './workflow-definition.js';
 
 import { type TaskManifest, taskSummary } from './task-request.js';
 import { choice } from './templates/validation.js';
-import { inspectGraph } from './workflow-inspection.js';
+import { compilerSpec, inspectGraph } from './workflow-inspection.js';
 
 const version = 'adf.workflow-manifest/v1';
 const usage =
@@ -288,21 +290,7 @@ async function optimize(
   let snapshot = await graph.getState(config);
   if (!snapshot.config.configurable?.checkpoint_id && (action === 'run' || action === 'resume')) {
     await port.recordIdentity(descriptor.source);
-    const { evalSpec, threshold } = steps;
-    await graph.invoke(
-      {
-        spec: {
-          runId,
-          source: descriptor.source,
-          maxIterations: descriptor.maxIterations,
-          evalSpecDigest: evalSpec.digest,
-          metric: evalSpec.manifest.metric,
-          direction: evalSpec.manifest.direction,
-          ...(threshold === undefined ? {} : { routerThreshold: threshold }),
-        },
-      },
-      config,
-    );
+    await graph.invoke({ spec: compilerSpec(descriptor, runId) }, config);
   } else if (action === 'resume' || action === 'decide') {
     await advanceReview(snapshot, request, saver, config, receipts, runId, manifestDigest, resume =>
       graph.invoke(resume ? new Command({ resume }) : null, config),
@@ -672,6 +660,24 @@ async function performWorkflow(
           Boolean(cancellation) ||
           (snapshot.next.length === 0 && result.status !== 'pending' && !result.approval);
         if (terminal && !readOnly) guidance?.close();
+        const rounds = new RoundReader(
+          runId,
+          port,
+          receipts,
+          blobs,
+          task?.inputs.find(input => input.entry)?.sha256,
+        );
+        const delivered = task && !cancellation ? delivery(workflow, result, snapshot) : undefined;
+        let strategy: RoundEvidence['strategy'];
+        if (delivered?.state === 'delivered') {
+          if (workflow.steps.kind === 'compiler-opt')
+            strategy = await rounds.confirmDelivery(
+              snapshot.values,
+              compilerSpec(workflow, runId),
+              workflow.steps,
+            );
+          else strategy = await rounds.confirmRepair(snapshot.values, workflow.steps.nodes);
+        }
         // A decision can be durable even when the checkpoint has not advanced yet.
         const gate = inspect && !cancellation ? result.approval : undefined;
         const decided =
@@ -681,7 +687,8 @@ async function performWorkflow(
           status: {
             ...(cancellation ?? result),
             ...memoryStatus(terminal),
-            ...(task && !cancellation ? { delivery: delivery(workflow, result, snapshot) } : {}),
+            ...(delivered ? { delivery: delivered } : {}),
+            ...(task?.evidence && strategy ? { strategy } : {}),
             executions: (await worker.queryRun(runId)).executions,
           },
           inspection: inspect
@@ -690,6 +697,15 @@ async function performWorkflow(
                   workflow,
                   snapshot,
                   inspect.history ? history() : undefined,
+                  inspect.history && task?.evidence
+                    ? {
+                        reader: rounds,
+                        runId,
+                        includeSource: !task.inputs.some(
+                          input => input.entry && input.mode === 'reference',
+                        ),
+                      }
+                    : undefined,
                 )),
                 ...(task ? { source: task.inputDigest, definition: task.revision } : {}),
                 ...(decided ? { decisionRecorded: true } : {}),

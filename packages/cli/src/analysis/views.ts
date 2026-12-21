@@ -30,6 +30,8 @@ function path(value: unknown) {
         'updated',
         'registered',
         'revision',
+        'strategy',
+        'strategySource',
         'usage.rounds',
       ].includes(key) || /^(?:metadata|metrics)\.[^.]+(?:\.[^.]+)*$/u.test(key)
     )

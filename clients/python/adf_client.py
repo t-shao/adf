@@ -121,6 +121,10 @@ class Client:
         return self.call("workflow.decide", {"runId": run_id, "approval": approval,
                                             "outcome": outcome, "idempotencyKey": idempotency_key})
 
+    def rounds(self, run_id):
+        self._require("rounds", "adf.rounds/v1")
+        return self.call("workflow.rounds", {"runId": run_id})
+
     def artifact(self, run_id, digest):
         result = self.call("workflow.artifact", {"runId": run_id, "digest": digest})
         content = base64.b64decode(result["contentBase64"], validate=True)
