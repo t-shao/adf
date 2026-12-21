@@ -631,6 +631,27 @@ it('cannot substitute a fresh successful trial for a pinned one or reinterpret n
   expect(() => project.rsi.publish(measured.review.id, decision)).toThrow(/changed/);
 });
 
+it('excludes source bytes seen through a composite task without exporting or re-keying the entry', async () => {
+  const { review } = reviewed();
+  const { implementation: _unused, ...input } = observation(10);
+  const sourceDigest = syntheticHoldout().taskDigest;
+  const id = await project.observe(input);
+  expect(await project.observe({ ...input, sourceDigest })).toBe(id);
+  expect(await project.observe(input)).toBe(id);
+  expect(project.inspect(id).document).not.toHaveProperty('sourceDigest');
+  expect(project.rsi.preview(request, request.holdouts)).toEqual({
+    eligible: false,
+    reason: 'overlap',
+  });
+  await expect(project.observe({ ...input, sourceDigest: digest('replacement') })).rejects.toThrow(
+    /Conflicting/,
+  );
+  await expect(project.observe({ ...input, sourceDigest: 'invalid' })).rejects.toThrow(/Invalid/);
+  expect(() => project.rsi.publish(review.id, decision)).toThrow(/overlaps/);
+  project.retract(id, 'no longer used');
+  expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
+});
+
 it('protects holdout specifications on untagged evaluations, even after withdrawal', async () => {
   const { review } = reviewed();
   const test = syntheticHoldout();

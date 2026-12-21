@@ -17,6 +17,7 @@ export interface ReleaseActions {
 type Proposal = Releases['proposals'][number];
 const labels = { publish: '发布', rollback: '回滚', revoke: '撤销' };
 const reasons: Record<string, string> = {
+  overlap: '验证样本或评测规格已用于开发，请更换独立样本',
   missing_evidence: '缺少关联任务的开发证据',
   missing_metric: '缺少必要指标',
   negative_or_missing_result: '存在反例，或部分测量不完整',

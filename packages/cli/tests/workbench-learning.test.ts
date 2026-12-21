@@ -167,6 +167,14 @@ it('holds an exact workbench plan across an interrupted validation and separates
         ...view.releases,
       };
     };
+    const seen = new Workbench(workspace, { ...grants, validate: true }, undefined, [
+      {
+        ...plan,
+        cases: [{ taskDigest: record.taskDigest, gate: plan.cases[0]!.gate }],
+      },
+    ]);
+    expect((await page(seen)).candidates).toMatchObject([{ reason: 'overlap' }]);
+    expect(closed).toBe(0);
     const initial = await page();
     const candidate = initial.candidates[0]!;
     if (!('id' in candidate)) throw new Error('Expected validation proposal');

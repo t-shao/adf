@@ -96,7 +96,9 @@ function restoreMemory(
           const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
           try {
             project.assertFrozen(request, pinned);
-            return await project.observe(feedback);
+            const sourceDigest =
+              task?.inputs.find(input => input.entry)?.sha256 ?? descriptor.source.digest;
+            return await project.observe(task ? { ...feedback, sourceDigest } : feedback);
           } finally {
             project.close();
           }

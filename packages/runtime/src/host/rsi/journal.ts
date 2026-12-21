@@ -74,12 +74,12 @@ function initializeJournal(db: DatabaseSync) {
 /** The same transaction protects the evidence read and the publication decision.
  * Business logic only receives a read-only evidence source and an append-only journal. */
 export function openRsiStore(
-  ledger: Pick<FeedbackLedger, 'development' | 'assertUnseen' | 'transaction' | 'readOnly'>,
+  ledger: Pick<FeedbackLedger, 'development' | 'overlaps' | 'transaction' | 'readOnly'>,
 ) {
   if (!ledger.readOnly) ledger.transaction(initializeJournal);
   return {
     development: ledger.development.bind(ledger),
-    assertUnseen: ledger.assertUnseen.bind(ledger),
+    overlaps: ledger.overlaps.bind(ledger),
     transaction<T>(body: (journal: Journal) => T, mode: 'read' | 'write' = 'write') {
       return ledger.transaction(db => body(new Journal(db)), mode);
     },

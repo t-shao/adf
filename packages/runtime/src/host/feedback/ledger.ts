@@ -127,6 +127,8 @@ export class FeedbackLedger {
             ON feedback(workflow,role,provider,state,seq DESC) WHERE retired IS NULL;
           CREATE INDEX IF NOT EXISTS feedback_topics
             ON feedback(workflow,role,json_extract(body,'$.topics')) WHERE retired IS NULL;
+          CREATE TABLE IF NOT EXISTS feedback_inputs (task TEXT PRIMARY KEY, source TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS feedback_source ON feedback_inputs(source);
           CREATE TABLE IF NOT EXISTS feedback_eval_specs (id TEXT PRIMARY KEY, spec TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS feedback_eval_spec ON feedback_eval_specs(spec);
           CREATE TABLE IF NOT EXISTS feedback_reconciliations (
@@ -192,7 +194,22 @@ export class FeedbackLedger {
   }
 
   // A retired development example is still a seen example.
-  assertUnseen(tasks: readonly string[], specifications: readonly string[]) {
+  overlaps(tasks: readonly string[], specifications: readonly string[]) {
+    // Older read-only projects have no entry index. Opening for a write adds it without
+    // rewriting documents. The caller still owns semantic train/holdout separation.
+    if (
+      !this.readOnly ||
+      this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feedback_inputs'")
+        .get()
+    ) {
+      const seen = this.db
+        .prepare(
+          'SELECT 1 FROM feedback_inputs WHERE source IN (SELECT value FROM json_each(?)) LIMIT 1',
+        )
+        .get(canonicalJson(tasks));
+      if (seen) return true;
+    }
     // Untagged v1 reports only recorded the specification in their fixed fact suffix.
     // This fallback can veto a holdout, never qualify a strategy.
     const overlap = this.db
@@ -206,7 +223,7 @@ export class FeedbackLedger {
             WHERE instr(json_extract(body,'$.fact'), ' EvalSpec ' || spec.value || ', generator envelope ')>0))
         LIMIT 1`)
       .get({ $tasks: canonicalJson(tasks), $specs: canonicalJson(specifications) });
-    if (overlap) throw new Error('Holdout overlaps development evidence');
+    return Boolean(overlap);
   }
 
   append(
@@ -221,6 +238,14 @@ export class FeedbackLedger {
     const { workflow, role, runId, reportDigest, attemptId } = document;
     const event = digest([workflow, role, runId, attemptId ?? reportDigest, supersedes ?? null]);
     return this.transaction(() => {
+      if (input.sourceDigest && document.taskDigest) {
+        const task = document.taskDigest;
+        const link = this.db.prepare('SELECT source FROM feedback_inputs WHERE task=?').get(task);
+        if (link && link.source !== input.sourceDigest)
+          throw new Error('Conflicting development entry');
+        if (!link)
+          this.db.prepare('INSERT INTO feedback_inputs VALUES (?,?)').run(task, input.sourceDigest);
+      }
       const prior = this.db.prepare('SELECT id, state FROM feedback WHERE event=?').get(event);
       if (prior) {
         if (prior.id !== id) throw new Error('Conflicting feedback for the same event');

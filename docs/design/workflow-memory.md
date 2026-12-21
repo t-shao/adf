@@ -102,7 +102,9 @@ try {
 
 仅需读取时可直接 `new MemoryRun(owner.memory, request, manifest, runBlobs)`，无需打开项目库。嵌入方须自行验证持久化清单的身份并固定审批绑定。
 
-对自定义受信评测，宿主可用 `project.observe({partition: 'development', workflow, role, topics, runId, reportDigest, summary, fact})` 写入已审核投影，返回文档 ID。可选的 `attemptId` 用于同一执行尝试的去重，`taskDigest` 用于相同输入的优先级。对没有策略标签的评测，可以一并传入 `attemptId` 和 `evalSpecDigest`，将该规格排除在留出样本外。该关联与事实在同一事务内写入，不改变导出文档的摘要。宿主须验证原始回执及分区，SDK 无法识别被误标为开发数据的正文。
+对自定义受信评测，宿主可用 `project.observe({partition: 'development', workflow, role, topics, runId, reportDigest, summary, fact})` 写入已审核投影，返回文档 ID。可选的 `attemptId` 用于同一执行尝试的去重，`taskDigest` 用于相同输入的优先级。对没有策略标签的评测，可以一并传入 `attemptId` 和 `evalSpecDigest`，将该规格排除在留出样本外。该关联与事实在同一事务内写入，不改变导出文档的摘要。
+
+使用复合输入时，Workflow Host 将 `taskDigest` 绑定到完整输入，同时为开发反馈记录入口内容的 `sourceDigest`。嵌入式调用方也可提供这两个摘要。入口关联只保存在本地，用于排除已见源码，禁止为同一任务换绑入口。撤回记录不清除此关联。历史记录没有关联时无法从复合摘要还原源码，重放相同反馈可补充索引。宿主须验证原始回执及分区，SDK 无法识别被误标为开发数据的正文。
 
 - `await project.correct(id, {runId, reportDigest, summary, fact})` 接受一条有来源的用户纠正。宿主为明确的用户输入保留原件并提供摘要。替代项继承原作用域，原件留作追溯。
 - `project.retract(id, reason)` 撤回失效证据。后续快照同时排除依赖它的建议。已有运行仍使用已批准的快照。撤回不删除远端副本。

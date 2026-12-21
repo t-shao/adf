@@ -68,7 +68,7 @@ export function preview(rsi: RsiReader, source: Source, plan: ValidationPlan) {
       return { taskDigest, gate: rule ? { ...rule, evalSpecDigest: gate.evalSpecDigest } : gate };
     }),
   );
-  const selection = rsi.preview(request);
+  const selection = rsi.preview(request, roster);
   if (!selection.eligible) return selection;
   const id = digest(['adf.validation/v1', source.scope.id, plan.revision, roster, selection.token]);
   return { ...selection, request, rule, id, roster };

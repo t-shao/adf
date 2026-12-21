@@ -108,10 +108,13 @@ export class ProjectRsi {
 
   private checkEvidence(draft: RsiProposal) {
     if (!this.stillSupported(draft)) throw new Error('Development evidence changed');
-    this.store.assertUnseen(
-      draft.tests.map(test => test.taskDigest),
-      draft.tests.map(test => test.plan.gate.evalSpecDigest),
-    );
+    if (
+      this.store.overlaps(
+        draft.tests.map(test => test.taskDigest),
+        draft.tests.map(test => test.plan.gate.evalSpecDigest),
+      )
+    )
+      throw new Error('Holdout overlaps development evidence');
     const gate = ruleGate(draft.tests.map(test => test.plan));
     if (gate) return this.rules.lookup(draft.target, gate);
   }
@@ -168,7 +171,18 @@ export class ProjectRsi {
     }, 'read');
   }
 
-  preview(input: Omit<RsiRequest, 'holdouts'>) {
+  preview(
+    input: Omit<RsiRequest, 'holdouts'>,
+    cases?: readonly { taskDigest: string; gate: { evalSpecDigest: string } }[],
+  ) {
+    if (
+      cases &&
+      this.store.overlaps(
+        cases.map(test => test.taskDigest),
+        cases.map(test => test.gate.evalSpecDigest),
+      )
+    )
+      return { eligible: false as const, reason: 'overlap' };
     const planned = this.nomination(normalizeJsonValue(input));
     if (!planned.eligible) return planned;
     const { token, parent, documentIds, assets } = planned;

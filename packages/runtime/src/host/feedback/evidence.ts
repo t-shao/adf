@@ -47,6 +47,8 @@ export interface MemorySelection {
 export interface MemoryObservation extends MemorySelection, Omit<DevelopmentEvidence, 'project'> {
   readonly summary: string;
   readonly taskDigest?: string;
+  /** Local holdout exclusion for an entry resource whose task has other inputs. */
+  readonly sourceDigest?: string;
   readonly attemptId?: string;
   /** For evaluations without strategy labels. Stored separately to keep v1 document IDs stable. */
   readonly evalSpecDigest?: string;
@@ -60,7 +62,7 @@ export type RunFeedback = Pick<
 
 export interface FeedbackDocument
   extends DevelopmentEvidence,
-    Omit<MemoryObservation, 'evalSpecDigest'> {
+    Omit<MemoryObservation, 'evalSpecDigest' | 'sourceDigest'> {
   readonly kind: 'fact' | 'correction';
   readonly supersedes?: string;
 }
@@ -156,6 +158,7 @@ export function projectDocument(
         (input.implementation !== undefined &&
           input.implementation?.evalSpecDigest !== input.evalSpecDigest))) ||
     (taskDigest !== undefined && !isDigest(taskDigest)) ||
+    (input.sourceDigest !== undefined && (!taskDigest || !isDigest(input.sourceDigest))) ||
     (attemptId !== undefined && !validText(attemptId, 160))
   ) {
     throw new Error('Invalid development feedback');
