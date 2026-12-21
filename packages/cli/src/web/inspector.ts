@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { parseArgs } from 'node:util';
 import { BlobStore } from '@adf/runtime/host';
 import { openBrowser, webSessionUrl } from '../browser.js';
+import type { ValidationPlan } from '../improvement/validation.js';
 import {
   executeWorkflowHost,
   parseRunnerFlags,
@@ -160,7 +161,11 @@ function singleRun(
   };
 }
 
-export async function serveInspector(args: readonly string[], submitter?: ExplorationSubmitter) {
+export async function serveInspector(
+  args: readonly string[],
+  submitter?: ExplorationSubmitter,
+  plans: readonly ValidationPlan[] = [],
+) {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -170,6 +175,9 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
       'allow-run': { type: 'boolean' },
       'allow-views': { type: 'boolean' },
       'allow-guidance': { type: 'boolean' },
+      'allow-rsi': { type: 'boolean' },
+      'allow-validate': { type: 'boolean' },
+      'allow-publish': { type: 'boolean' },
       'allow-memory': { type: 'boolean' },
       'allow-feedback': { type: 'boolean' },
       'allow-explore': { type: 'boolean' },
@@ -184,7 +192,7 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
   });
   if (values.help) {
     process.stdout.write(
-      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views] [--allow-guidance] [--allow-explore] [--allow-memory [--allow-feedback]]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
+      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views] [--allow-guidance] [--allow-explore] [--allow-memory [--allow-feedback] [--allow-rsi [--allow-validate] [--allow-publish]]]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
     );
     return 0;
   }
@@ -193,7 +201,8 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
     !directory ||
     Boolean(values.policy) === Boolean(values.registry) ||
     (values.registry && values['runner-executable']) ||
-    (values['allow-feedback'] && !values['allow-memory']) ||
+    ((values['allow-feedback'] || values['allow-rsi']) && !values['allow-memory']) ||
+    ((values['allow-validate'] || values['allow-publish']) && !values['allow-rsi']) ||
     (values.policy &&
       (values['allow-run'] ||
         values['allow-memory'] ||
@@ -204,7 +213,12 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
     throw new Error(
       'Select --data-dir and either --policy for one run or --registry for a workspace',
     );
+  if (values['allow-validate'] && !plans.length)
+    throw new Error('Validation requires plans registered by the embedding workflow host');
   const grants = {
+    ...(values['allow-rsi'] ? { rsi: true } : {}),
+    ...(values['allow-validate'] ? { validate: true } : {}),
+    ...(values['allow-publish'] ? { publish: true } : {}),
     run: Boolean(values['allow-run']),
     ...(values.registry && values['allow-memory'] ? { memory: true } : {}),
     ...(values.registry && values['allow-feedback'] ? { feedback: true } : {}),
@@ -228,7 +242,7 @@ export async function serveInspector(args: readonly string[], submitter?: Explor
     values.registry && grants.explore
       ? (submitter ?? localSubmitter(directory, values.registry))
       : undefined;
-  const workbench = new Workbench(scope, grants, launch);
+  const workbench = new Workbench(scope, grants, launch, plans);
   const legacy: Partial<ReturnType<typeof singleRun>> =
     scope instanceof Workspace ? {} : singleRun(scope, workbench);
   await legacy.status?.();

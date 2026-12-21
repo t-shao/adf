@@ -1,6 +1,8 @@
 import type { Analysis } from '../../analysis/ability.js';
 import type { SavedView, Scalar, View } from '../../analysis/model.js';
 import type { FeedbackChange, Learning, LearningQuery } from '../../improvement/memory.js';
+import type { AssetDetails } from '../../improvement/releases.js';
+import type { Approval } from '../../improvement/validation.js';
 import type { Comparison, Dashboard, Exploration, Preset, RunDetail } from '../contracts.js';
 
 export class RequestError extends Error {
@@ -69,6 +71,10 @@ export function client(token: string) {
   return {
     learning: async (query: LearningQuery, signal: AbortSignal): Promise<Learning> =>
       (await request('/learning', query, signal)).json(),
+    change: async (scope: string, id: string): Promise<AssetDetails> =>
+      (await request('/rsi/change', { scope, id })).json(),
+    validate: (scope: string, id: string) => request('/rsi/validate', { scope, id }),
+    decide: (approval: Approval) => request('/rsi/decide', approval),
     feedback: (change: FeedbackChange) => request('/feedback', change),
     analyze: async (view: View, pair?: Scalar[]): Promise<Analysis> =>
       (await request('/analysis', { view, pair })).json(),

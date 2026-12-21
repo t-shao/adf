@@ -8,6 +8,7 @@ import type { StrategyRule } from './strategy.js';
 
 export interface RsiProposal {
   readonly kind: 'proposal';
+  readonly planId?: string;
   readonly target: string;
   readonly parent: string | null;
   readonly scope: MemorySelection;
@@ -63,6 +64,8 @@ function initializeJournal(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS rsi_history ON rsi_events(target,seq);
     CREATE UNIQUE INDEX IF NOT EXISTS rsi_revocation
       ON rsi_events(json_extract(body,'$.proposal')) WHERE kind='revoke';
+    CREATE UNIQUE INDEX IF NOT EXISTS rsi_validations
+      ON rsi_events(json_extract(body,'$.planId')) WHERE kind='proposal';
     CREATE UNIQUE INDEX IF NOT EXISTS rsi_verdict
       ON rsi_events(json_extract(body,'$.proposalId')) WHERE kind='review';
   `);
@@ -109,7 +112,14 @@ class Journal {
     return { ...entry, id };
   }
 
+  private initialized() {
+    return Boolean(
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'").get(),
+    );
+  }
+
   head(target: string) {
+    if (!this.initialized()) return;
     const row = this.db
       .prepare(`SELECT id FROM rsi_events WHERE target=?
     AND kind IN ('publish','rollback') ORDER BY seq DESC LIMIT 1`)
@@ -180,10 +190,7 @@ class Journal {
   }
 
   history(target: string) {
-    if (
-      !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'").get()
-    )
-      return [];
+    if (!this.initialized()) return [];
     return this.db
       .prepare('SELECT id,kind,at FROM rsi_events WHERE target=? ORDER BY seq DESC')
       .all(target)

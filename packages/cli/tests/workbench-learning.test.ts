@@ -1,0 +1,250 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { computeCanonicalDigest as digest } from '@adf/kernel';
+import { MemoryHost } from '@adf/runtime/host';
+import { expect, it } from 'vitest';
+import { syntheticHoldout, syntheticPair } from '../../runtime/tests/fixtures/rsi.js';
+import type { ValidationPlan } from '../src/improvement/validation.js';
+import { Workbench } from '../src/web/workbench.js';
+import { Workspace } from '../src/workspace.js';
+import { fixture, topics } from './memory-fixture.js';
+
+it('limits corrections to a registered role and shows the frozen context separately', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-context-'));
+  const { config, policy, options } = fixture(root);
+  const project = MemoryHost.open(policy.memory);
+  try {
+    const registry = join(root, 'registry.json');
+    writeFileSync(
+      registry,
+      JSON.stringify({ repair: { config, policy: options.policyPath, runners: options.runners } }),
+    );
+    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const app = new Workbench(workspace, {
+      run: false,
+      resume: false,
+      decide: false,
+      cancel: false,
+      memory: true,
+      feedback: true,
+    });
+    const id = await project.observe({
+      role: 'diagnose',
+      workflow: 'bug-triage',
+      topics,
+      partition: 'development',
+      reportDigest: digest('result'),
+      runId: 'prior',
+      summary: 'Old finding',
+      fact: 'Development record',
+    });
+    const start = await workspace.write(writer => writer.submit('repair', 'first'));
+    const data = await app.dashboard();
+    const run = data.runs[0]!.id;
+    expect(start.status.memory?.runId).toBeTruthy();
+    expect(JSON.stringify(data)).not.toContain('Old finding');
+    const view = await app.learning({ run });
+    if (!('scope' in view)) throw new Error('Missing learning page');
+    expect(view.history?.entries).toMatchObject([{ text: 'Development record', reads: 0 }]);
+    expect(view.records).toEqual([]);
+    expect(JSON.stringify(view)).not.toContain(root);
+    expect(JSON.stringify(view)).not.toContain('prior');
+    const scope = view.scope.id;
+    const correction = { scope, id, action: 'correct', text: 'Check the token boundary.' };
+    await expect(
+      app.feedback({ ...correction, scope: view.options.find(item => item.role === 'fix')!.id }),
+    ).rejects.toThrow();
+    await expect(app.feedback({ ...correction, strategies: ['unauthorized'] })).rejects.toThrow();
+    await app.feedback(correction);
+    await app.feedback(correction);
+    expect(await app.learning({ run })).toEqual(view);
+    const current = await app.learning({ scope });
+    if (!('scope' in current)) throw new Error('Missing corrected record');
+    expect(current.records).toMatchObject([
+      { fact: correction.text, kind: 'correction', previous: 'Old finding' },
+    ]);
+    const updated = await workspace.write(writer => writer.submit('repair', 'next'));
+    expect(JSON.stringify(updated.status.approval)).toContain('Check the token boundary.');
+    const retract = {
+      scope,
+      id: current.records[0]!.id,
+      action: 'retract',
+      text: 'Wrong assumption.',
+    };
+    await app.feedback(retract);
+    expect(await app.learning({ scope })).toMatchObject({ records: [] });
+    writeFileSync(registry, '{}');
+    await expect(app.feedback(retract)).rejects.toThrow();
+  } finally {
+    project.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('holds an exact workbench plan across an interrupted validation and separates explicit release authority', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-validation-'));
+  const { config, policy, options } = fixture(root);
+  const project = MemoryHost.open(policy.memory);
+  try {
+    const registry = join(root, 'registry.json');
+    writeFileSync(
+      registry,
+      JSON.stringify({ repair: { config, policy: options.policyPath, runners: options.runners } }),
+    );
+    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const record = {
+      role: 'diagnose',
+      workflow: 'bug-triage',
+      topics,
+      partition: 'development' as const,
+      reportDigest: digest('result'),
+      runId: 'prior',
+      taskDigest: digest('development'),
+      summary: 'Missing bounds',
+      fact: 'Check token bounds',
+    };
+    const source = await project.observe(record);
+    const grants = {
+      run: false,
+      resume: false,
+      decide: false,
+      cancel: false,
+      memory: true,
+      rsi: true,
+    };
+    let calls = 0;
+    let closed = 0;
+    const plan: ValidationPlan = {
+      profile: 'repair',
+      role: 'diagnose',
+      revision: digest('fixture'),
+      cases: [
+        {
+          taskDigest: syntheticHoldout().taskDigest,
+          gate: { evalSpecDigest: syntheticHoldout().gate.evalSpecDigest },
+        },
+      ],
+      basis: 'observations',
+      summary: 'Check bounds',
+      change: { kind: 'prompt', text: 'Look for token bounds.' },
+      rule: {
+        id: 'fixed',
+        revision: digest('rule'),
+        allowFailedBaseline: true,
+        evaluate: () => ({ decision: 'accept', reason: 'fixed' }),
+      },
+      async prepare({ rule, target }) {
+        const test = syntheticHoldout();
+        const holdout = { ...test, gate: { ...rule!, evalSpecDigest: test.gate.evalSpecDigest } };
+        return {
+          close() {
+            closed++;
+          },
+          trials: [
+            {
+              holdout,
+              async run(reader, id) {
+                calls++;
+                if (calls === 1) throw new Error('Simulated interruption');
+                const frozen = reader.variants(target, id);
+                return syntheticPair(frozen.tests[0]!, 0, true, 0, {
+                  baselineFailure: 'correctness_failed',
+                });
+              },
+            },
+          ],
+        };
+      },
+    };
+    const host = new Workbench(workspace, { ...grants, validate: true }, undefined, [plan]);
+    const page = async (app = host) => {
+      const view = await app.learning({});
+      if (!('scope' in view) || !view.releases) throw new Error('Missing improvement page');
+      return {
+        scope: view.scope.id,
+        fix: view.options.find(option => option.role === 'fix')!.id,
+        ...view.releases,
+      };
+    };
+    const initial = await page();
+    const candidate = initial.candidates[0]!;
+    if (!('id' in candidate)) throw new Error('Expected validation proposal');
+    const request = { scope: initial.scope, id: candidate.id };
+    expect(await host.change(request)).toMatchObject({
+      before: 'Diagnose the problem.',
+      after: plan.change.text,
+      evidence: [{ summary: record.summary }],
+    });
+    expect(calls).toBe(0);
+    await expect(host.validate({ ...request, decision: 'accept' })).rejects.toThrow();
+    for (const cases of [
+      [...plan.cases, ...plan.cases],
+      [{ ...plan.cases[0]!, taskDigest: digest('substituted') }],
+    ]) {
+      const mismatch = new Workbench(workspace, { ...grants, validate: true }, undefined, [
+        { ...plan, cases },
+      ]);
+      const invalid = (await page(mismatch)).candidates[0]!;
+      if (!('id' in invalid)) throw new Error('Expected candidate');
+      await expect(mismatch.validate({ ...request, id: invalid.id })).rejects.toThrow();
+    }
+    expect(calls).toBe(0);
+    expect(closed).toBe(2);
+    closed = 0;
+    await expect(host.validate(request)).rejects.toThrow(/interruption/);
+    expect(closed).toBe(1);
+    expect((await page()).candidates).toMatchObject([{ resume: true }]);
+    const first = host.validate(request);
+    await expect(host.validate(request)).rejects.toThrow();
+    await first;
+    await host.validate(request);
+    expect(calls).toBe(2);
+    expect(closed).toBe(2);
+    const reviewed = await page();
+    expect(reviewed.versions).toEqual([]);
+    expect(reviewed.candidates).toEqual([]);
+    expect(reviewed.proposals).toMatchObject([
+      { review: { accepted: true, passed: 1 }, stale: false },
+    ]);
+    expect(JSON.stringify(reviewed)).not.toContain('synthetic-non-os');
+    const proposal = reviewed.proposals[0]!;
+    await expect(host.change({ id: proposal.id, scope: initial.fix })).rejects.toThrow();
+    const approval = {
+      scope: initial.scope,
+      id: proposal.review!.id,
+      action: 'publish',
+      reason: 'Checked the controlled comparison',
+    };
+    expect(() => host.decide(approval)).toThrow();
+    const publisher = new Workbench(workspace, { ...grants, publish: true }, undefined, [plan]);
+    expect(() => publisher.decide({ ...approval, scope: initial.fix })).toThrow();
+    expect(() => publisher.decide({ ...approval, owner: 'spoofed' })).toThrow();
+    expect(() => publisher.decide({ ...approval, reason: '' })).toThrow();
+    expect(() => new Workbench(workspace, { ...grants, publish: true }).decide(approval)).toThrow(
+      /trusted/,
+    );
+    publisher.decide(approval);
+    publisher.decide(approval);
+    const released = await page();
+    expect(released.versions).toHaveLength(1);
+    expect(released.candidates).toEqual([]);
+    const release = released.versions[0]!.id;
+    const revoke = { ...approval, id: release, action: 'revoke' };
+    expect(() => publisher.decide(revoke)).toThrow(/exact/);
+    publisher.decide({ ...revoke, blockStable: release });
+    expect((await page()).versions[0]?.revoked).toBeTruthy();
+    publisher.decide({ ...revoke, action: 'rollback' });
+    expect((await page()).versions[0]?.proposal).toBeNull();
+    const current = (await page()).candidates[0]!;
+    if (!('id' in current)) throw new Error('Missing renewed plan');
+    await host.validate({ scope: initial.scope, id: current.id });
+    const latest = (await page()).proposals[0]!;
+    project.retract(source, 'No longer supported');
+    expect((await page()).proposals[0]?.stale).toBe(true);
+    expect(() => publisher.decide({ ...approval, id: latest.review!.id })).toThrow(/changed/);
+  } finally {
+    project.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

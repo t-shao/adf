@@ -150,7 +150,7 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 - **中断与重试** 使用相同提交键和原请求重放已完成响应。尚未确认的请求保持待核对，不会派发第二次。可用 `workflow.locate({idempotencyKey})` 取得已登记的 `runId` 与 `profile`，再用 `workflow.status` 读取当前状态。登记不代表已经执行。缺少绑定或清单时，检查目录和外部副作用，不能在原目录二次启动。审批请求同样绑定幂等键与当前中断标识。
 - **执行证据** 只显示当前检查点父链上可确认的步骤，缺失时标注记录不完整。验证失败或没有成绩的轮次不进入有效曲线。最佳方案交付前不开放最终文件。未通过验证的修复候选单独标明。历史对比仅在两次优化都已交付且输入、评测规格、指标和方向一致时显示差值。对比不构成受控实验、验收或发布。
 
-工作区专用的 `--allow-memory` 允许查看开发经验和历史快照正文，可另开 `--allow-feedback` 纠正或撤回。两个开关均默认关闭，详见[经验追溯](workflow-memory.md#工作台追溯与纠正)。
+工作区专用的 `--allow-memory` 允许查看开发经验和历史快照正文，可另开 `--allow-feedback` 纠正或撤回。两个开关均默认关闭，详见[经验追溯](workflow-memory.md#工作台追溯与纠正)。查看资产变更需要追加 `--allow-rsi`。验证和发布通过 `--allow-validate` 与 `--allow-publish` 独立授权，详见[对照与发布](workflow-rsi.md#工作台中的对照与发布)。
 
 #### 成果视图
 

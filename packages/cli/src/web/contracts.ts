@@ -14,6 +14,9 @@ export type Grants = Readonly<
     explore?: boolean;
     memory?: boolean;
     feedback?: boolean;
+    rsi?: boolean;
+    validate?: boolean;
+    publish?: boolean;
   }
 >;
 

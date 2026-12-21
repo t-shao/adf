@@ -144,12 +144,7 @@ export function changes(before: string, after: string): Edit[] | undefined {
   return edits;
 }
 
-export function showChanges(
-  title: string,
-  before: string | undefined,
-  after: string | undefined,
-  download: () => void,
-) {
+export function changeContent(before: string | undefined, after: string | undefined) {
   const edits = before !== undefined && after !== undefined ? changes(before, after) : undefined;
   const content = el('div', 'diff');
   if (!edits) content.append(el('p', 'muted', '文件较大或包含非文本内容，无法在线对比。'));
@@ -174,9 +169,18 @@ export function showChanges(
       view,
     );
   }
+  return content;
+}
+
+export function showChanges(
+  title: string,
+  before: string | undefined,
+  after: string | undefined,
+  download: () => void,
+) {
   show(
     title,
-    content,
+    changeContent(before, after),
     el('div', 'dialog-actions', button('下载方案', download, 'button primary', 'download')),
   ).classList.add('wide');
 }

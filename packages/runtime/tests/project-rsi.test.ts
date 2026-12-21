@@ -130,6 +130,26 @@ function reviewed(input = request) {
   return { draft, pairs, review };
 }
 
+it('reserves an exact preview and protects a workbench plan against changed evidence or holdouts', async () => {
+  const { rsi } = project;
+  const before = rsi.preview(request);
+  if (!before.eligible) throw new Error(before.reason);
+  expect(rsi.history(target)).toEqual([]);
+  const reservation = { preview: before.token, planId: digest('plan') };
+  const draft = rsi.propose(request, reservation);
+  expect(rsi.propose(request, reservation)).toEqual(draft);
+  expect(draft.planId).toBe(reservation.planId);
+  expect(() =>
+    rsi.propose({ ...request, holdouts: [syntheticHoldout('changed')] }, reservation),
+  ).toThrow();
+  expect(() => rsi.propose({ ...request, change: skill }, reservation)).toThrow(/Stale/);
+  await project.observe(observation(4));
+  expect(rsi.preview(request)).toMatchObject({ eligible: false, reason: 'insufficient_coverage' });
+  await project.observe(observation(5));
+  expect(() => rsi.propose(request, reservation)).toThrow(/Stale/);
+  expect(rsi.history(target)).toHaveLength(1);
+});
+
 it('deduplicates feedback, freezes a shared snapshot and publishes only one competing review across processes', async () => {
   const policy = {
     project: 'rsi',

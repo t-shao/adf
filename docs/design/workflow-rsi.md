@@ -11,6 +11,18 @@
 | 确认使用 | `rsi.publish(reviewId, decision)` | 新版本摘要。宿主另行授权节点，工作流显式选用 |
 | 发现回归 | `rsi.rollback(releaseId, decision)` | 生成指回上一份获批内容的新版本，保留审计历史 |
 
+## 工作台中的对照与发布
+
+工作区使用 `--allow-memory --allow-rsi` 可查看「改进」中的验证计划、开发依据、文本差异、结论、历史版本及撤销记录。两项权限都开启才会返回资产文本。正文按需读取。页面显示留出对照的通过组数和规则，不显示留出任务、报告、调用详情或原始样本。模型归纳只能提供思路。
+
+受信宿主可用 `@adf/cli` 的 `serveWorkbench(args, submitter?, plans?)` 登记 `ValidationPlan[]`。启动命令中的授权互相独立。
+
+- `--allow-validate` 仅启动登记过的对照。每项计划声明 `profile`、`role`、`revision`、`basis`、`summary`、`change` 和有序的 `cases`。每例固定 `taskDigest` 和数值 `gate`。使用可信代码时在计划上登记 `rule`，每例的 `gate` 只填 `evalSpecDigest`。宿主用 `revision` 绑定环境、准备代码、预算及样本版本。
+- `prepare({target, planId, rule, check})` 只在显式提交验证后调用，返回有序的 `trials` 及可选的 `close`。每项是 `{holdout, run(reader, proposalId)}`，可以直接用 `prepareCompilerHoldout`。准备函数须以 `planId` 复用原目录、只读快照、受信执行器、检查点和回执，在每次实际派发前执行 `check()` 并核验自己的执行授权。若准备本身抛错，由准备函数释放资源。传给试验的 `reader` 只解析这次提案的两个版本。不得向开发 Memory 写入留出内容。
+- `--allow-publish` 允许人工确认指定审核、回滚、永久撤销。使用代码门禁的发布须登记相同版本的规则。工作台取本机所有者身份并要求填写原因。发布通过不会扩大运行授权。新版本可在「版本」中复制完整标识。撤销当前稳定版本必须额外确认阻止后续跟随启动。
+
+`rsi.preview(requestWithoutHoldouts)` 在现有项目上读取候选与精确开发证据，不执行评测或创建提案。工作台将其令牌与当前登记、规则、样本和版本绑定。准备完成后，按顺序核对各例输入和门禁，再用 `rsi.propose(request, {preview, planId})` 固定提案。原有单参数接口不变。同一目标的验证互斥，重复提交已完成的计划直接读取原结论。未完成的验证可用原条件继续。候选、基线或开发证据发生变化时须重新核对，不允许用原计划替换评测样本。浏览器仅能选择服务端计划，不能传入脚本、成绩、通过结论或文件路径。
+
 ## 哪些证据可以提名
 
 `compiler-opt.generate` 使用[受信 verifier 标出的实现特征](workflow-memory.md#关联实现策略与评测结果)。相同项目、工作流、角色及完整主题集合下，所有含指定策略的有效记录一起参与。硬门禁失败、缺失测量、同一候选混用不同任务、同一任务混用评测规格、混合多个标签、重复报告或尝试都会阻止提名。按项目内的 `(runId, attemptId)` 识别尝试。不同运行目录可以使用相同的工作流运行名，跨运行复用同一报告摘要仍会被拒绝。重复生成相同实现只算一个候选，全部测量都影响判断。每次测量必须严格优于 `trialThreshold`，每个候选的中位数必须达到 `medianThreshold`。两个阈值使用原指标单位，按 `direction` 判定。

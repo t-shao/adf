@@ -249,14 +249,23 @@ function screen(view: Screen) {
   const ops = operations(data, run);
   switch (page) {
     case 'learning':
-      return learningPage(data, view.learning!, change =>
-        submit(
-          () => api.feedback(change),
-          change.action === 'correct'
-            ? '已保存纠正，后续运行可用。'
-            : '已撤回，后续运行将不再选取这条经验。',
-          'write',
-        ),
+      return learningPage(
+        data,
+        view.learning!,
+        change =>
+          submit(
+            () => api.feedback(change),
+            change.action === 'correct'
+              ? '已保存纠正，后续运行可用。'
+              : '已撤回，后续运行将不再选取这条经验。',
+            'write',
+          ),
+        {
+          details: api.change,
+          validate: (scope, id) =>
+            submit(() => api.validate(scope, id), '独立验证完成，请查看结论。', 'write'),
+          decide: approval => submit(() => api.decide(approval), '已更新版本记录。', 'write'),
+        },
       );
     case 'results':
       return resultsPage(data, api.saveView, api.analyze);

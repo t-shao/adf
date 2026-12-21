@@ -4,6 +4,8 @@ import { handle, RunCatalog } from '../analysis/catalog.js';
 import { listViews, readView, saveView } from '../analysis/views.js';
 import { forkRequest } from '../exploration.js';
 import { readLearning, reviseFeedback } from '../improvement/memory.js';
+import { readChange } from '../improvement/releases.js';
+import { type ValidationPlan, Validations } from '../improvement/validation.js';
 import {
   executeWorkflowHost,
   type WorkflowOwner as Owner,
@@ -19,13 +21,18 @@ export class Workbench {
   private readonly active = new Set<string>();
   private readonly catalog: RunCatalog;
   private readonly workspace?: Workspace;
+  private readonly validations?: Validations;
   constructor(
     scope: Workspace | Owner,
     readonly grants: Grants,
     private readonly submitter?: ExplorationSubmitter,
+    plans: readonly ValidationPlan[] = [],
   ) {
     this.catalog = new RunCatalog(scope, this.active);
-    if (scope instanceof Workspace) this.workspace = scope;
+    if (scope instanceof Workspace) {
+      this.workspace = scope;
+      if (grants.rsi && grants.memory) this.validations = new Validations(scope, plans);
+    }
   }
   get isSingle() {
     return this.catalog.isSingle;
@@ -33,7 +40,22 @@ export class Workbench {
 
   learning(query: Record<string, unknown>) {
     if (!this.workspace || !this.grants.memory) throw new RpcFault('invalid_params');
-    return readLearning(this.workspace, this.catalog, query);
+    return readLearning(this.workspace, this.catalog, query, this.validations);
+  }
+
+  async change(query: Record<string, unknown>) {
+    if (!this.workspace || !this.validations) throw new RpcFault('invalid_params');
+    return readChange(this.workspace, this.validations, await this.catalog.memoryOrigins(), query);
+  }
+
+  validate(body: Record<string, unknown>) {
+    if (!this.validations || !this.grants.validate) throw new RpcFault('invalid_params');
+    return this.validations.validate(body);
+  }
+
+  decide(body: Record<string, unknown>) {
+    if (!this.validations || !this.grants.publish) throw new RpcFault('invalid_params');
+    return this.validations.decide(body);
   }
 
   feedback(change: Record<string, unknown>) {
@@ -51,7 +73,11 @@ export class Workbench {
     return saveView(this.workspace.root, raw, true);
   }
   private access(): Dashboard['access'] {
-    if (!Object.entries(this.grants).some(([key, enabled]) => key !== 'memory' && enabled))
+    if (
+      !Object.entries(this.grants).some(
+        ([key, enabled]) => key !== 'memory' && key !== 'rsi' && enabled,
+      )
+    )
       return 'read';
     return this.workspace?.busy() ? 'busy' : 'write';
   }

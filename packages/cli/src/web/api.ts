@@ -66,6 +66,16 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, app:
     if (!body) return send(response, 400, 'Invalid feedback');
     return json(response, await app.feedback(body));
   }
+  if (request.method === 'POST' && path.startsWith('/api/workspace/rsi/') && app.grants.rsi) {
+    const body = await jsonBody(request, 4096).catch(() => undefined);
+    if (!body) return send(response, 400, 'Invalid request');
+    if (path === '/api/workspace/rsi/change') return json(response, await app.change(body));
+    if (path === '/api/workspace/rsi/validate' && app.grants.validate)
+      return json(response, await app.validate(body));
+    if (path === '/api/workspace/rsi/decide' && app.grants.publish)
+      return json(response, app.decide(body));
+    return send(response, 405, 'Method not allowed');
+  }
   if (request.method === 'POST' && path === '/api/workspace/analysis') {
     const body = await jsonBody(request, 64 * 1024).catch(() => undefined);
     if (!body || Object.keys(body).some(key => key !== 'view' && key !== 'pair'))

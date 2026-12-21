@@ -116,62 +116,108 @@ export class ProjectRsi {
     if (gate) return this.rules.lookup(draft.target, gate);
   }
 
-  propose(input: RsiRequest) {
-    const { target, topics, basis, summary, change, holdouts } = normalizeJsonValue(input);
+  /** Read an exact development cohort and asset baseline before preparing any holdout. */
+  private nomination(input: Omit<RsiRequest, 'holdouts'>) {
+    const { target, topics, basis, summary, change } = input;
     const { workflow, role, node } = target;
     const key = targetKey(this.policy.project, target);
-    const rule = ruleGate(holdouts);
-    if (rule) this.rules.lookup(key, rule);
     const scope = { workflow, role, topics: memoryTopics(topics, this.policy.topics) };
-    const hasMemory = node.config.memory !== undefined;
-    if (hasMemory && digest(declaredTopics(node, this.policy.topics)) !== digest(scope.topics))
+    if (
+      node.config.memory !== undefined &&
+      digest(declaredTopics(node, this.policy.topics)) !== digest(scope.topics)
+    )
       throw new Error('RSI scope must match node topics');
-    if (holdouts.some(test => (test.memoryDigest !== undefined) !== hasMemory))
+    if (!summary.trim() || summary.length > 512) throw new Error('Invalid RSI summary');
+    return this.store.transaction(journal => {
+      const documents = [...this.evidence(scope, basis)];
+      if (basis !== 'observations') {
+        const result = assessMeasurements(
+          { ...scope, project: this.policy.project, rule: basis },
+          documents,
+        );
+        if (!result.eligible) return { eligible: false as const, reason: result.reason };
+      }
+      if (!documents.length || documents.some(item => !item.document.taskDigest))
+        return { eligible: false as const, reason: 'missing_evidence' };
+      const batch = developmentExport(documents);
+      const release = journal.head(key);
+      const parent = release?.id ?? null;
+      if (release && journal.revocation(release))
+        return { eligible: false as const, reason: 'revoked' };
+      const previous = journal.activeAssets(release);
+      const assets = revise(node, previous, change, (release?.revision ?? 0) + 1);
+      if (!assets) return { eligible: false as const, reason: 'unchanged' };
+      const variants = {
+        baseline: digest(materialize(node, previous).node),
+        proposed: digest(materialize(node, assets).node),
+      };
+      const documentIds = documents.map(item => item.id);
+      const token = digest([key, parent, scope, basis, batch.digest, variants, summary]);
+      return {
+        eligible: true as const,
+        token,
+        key,
+        parent,
+        scope,
+        assets,
+        variants,
+        documentIds,
+        evidenceDigest: batch.digest,
+        evidenceRunIds: batch.evidenceRunIds,
+      };
+    }, 'read');
+  }
+
+  preview(input: Omit<RsiRequest, 'holdouts'>) {
+    const planned = this.nomination(normalizeJsonValue(input));
+    if (!planned.eligible) return planned;
+    const { token, parent, documentIds, assets } = planned;
+    return { eligible: true as const, token, parent, documentIds, assets };
+  }
+
+  propose(input: RsiRequest, reservation?: { preview: string; planId: string }) {
+    const request = normalizeJsonValue(input);
+    const { target, basis, summary, change, holdouts } = request;
+    const rule = ruleGate(holdouts);
+    if (rule) this.rules.lookup(targetKey(this.policy.project, target), rule);
+    if (
+      holdouts.some(
+        test => (test.memoryDigest !== undefined) !== (target.node.config.memory !== undefined),
+      )
+    )
       throw new Error('RSI holdouts must pin the declared memory input');
     return traceOperation('rsi', 'propose', () => {
-      // Build the candidate on a consistent read snapshot without holding the writer lock.
-      const draft = this.store.transaction<RsiProposal>(journal => {
-        const documents = [...this.evidence(scope, basis)];
-        if (basis !== 'observations') {
-          const result = assessMeasurements(
-            { ...scope, project: this.policy.project, rule: basis },
-            documents,
-          );
-          if (!result.eligible) throw new Error(`Ineligible strategy: ${result.reason}`);
-        }
-        if (!documents.length || documents.some(item => !item.document.taskDigest))
+      const planned = this.nomination(request);
+      if (!planned.eligible) {
+        if (planned.reason === 'unchanged')
+          throw new Error('Invalid version or unchanged RSI asset');
+        if (planned.reason === 'revoked') throw new Error('Revoked RSI version');
+        if (planned.reason === 'missing_evidence')
           throw new Error('RSI requires task-bound development evidence');
-        const batch = developmentExport(documents);
-        const release = journal.head(key);
-        const parent = release?.id ?? null;
-        const previous = journal.activeAssets(release);
-        const assets = revise(node, previous, change, (release?.revision ?? 0) + 1);
-        const variants = {
-          baseline: digest(materialize(node, previous).node),
-          proposed: digest(materialize(node, assets).node),
-        };
-        const tests = freezeHoldouts(
-          {
-            kind: change.kind,
-            variants,
-            summary,
-            evidenceRunIds: batch.evidenceRunIds,
-            binding: digest([key, parent, scope, basis, batch.digest, variants, summary, holdouts]),
-          },
-          holdouts,
-        );
-        return {
-          kind: 'proposal',
-          target: key,
-          parent,
-          scope,
-          basis,
-          evidenceDigest: batch.digest,
-          documentIds: documents.map(item => item.id),
-          assets,
-          tests,
-        };
-      }, 'read');
+        throw new Error(`Ineligible strategy: ${planned.reason}`);
+      }
+      if (reservation && (reservation.preview !== planned.token || !isDigest(reservation.planId)))
+        throw new Error('Stale RSI preview');
+      const { key, parent, scope, variants, documentIds, assets, evidenceDigest, evidenceRunIds } =
+        planned;
+      const binding = [key, parent, scope, basis, evidenceDigest, variants, summary, holdouts];
+      if (reservation) binding.push(reservation.planId);
+      const tests = freezeHoldouts(
+        { kind: change.kind, variants, summary, evidenceRunIds, binding: digest(binding) },
+        holdouts,
+      );
+      const draft: RsiProposal = {
+        kind: 'proposal',
+        target: key,
+        parent,
+        scope,
+        basis,
+        evidenceDigest,
+        documentIds,
+        assets,
+        tests,
+        ...(reservation ? { planId: reservation.planId } : {}),
+      };
       return this.store.transaction(journal => {
         journal.baseline(draft);
         this.checkEvidence(draft);

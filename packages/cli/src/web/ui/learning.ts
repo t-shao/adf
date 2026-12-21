@@ -4,6 +4,7 @@ import { sourceLabel, uncertainty } from './approval.js';
 import { dismiss, show } from './dialogs.js';
 import { button, el, empty, fold, icon, link, writeButton } from './elements.js';
 import { number, steps, title } from './language.js';
+import { type ReleaseActions, releasePage } from './releases.js';
 import { displayName } from './results.js';
 import { select } from './view-editor.js';
 
@@ -177,7 +178,12 @@ function path(page: LearningPage, offset = 0) {
   return `learning/${page.scope.id}/${page.history?.run ?? 'all'}/${offset}`;
 }
 
-export function learningPage(data: Dashboard, view: Learning, save: Change) {
+export function learningPage(
+  data: Dashboard,
+  view: Learning,
+  save: Change,
+  actions: ReleaseActions,
+) {
   if (!('scope' in view)) {
     return view.missing || view.unavailable
       ? empty(
@@ -195,9 +201,12 @@ export function learningPage(data: Dashboard, view: Learning, save: Change) {
         `${source.title} · ${steps[source.role as keyof typeof steps] ?? source.role}`,
       ] as const,
   );
+  const selection = location.hash.split('/')[3];
+  const tab =
+    view.releases && (selection === 'reviews' || selection === 'versions') ? selection : 'all';
   const choose = select('工作流和角色', options, scope.id);
   choose.onchange = () => {
-    location.hash = `/learning/${choose.value}/${history?.run ?? 'all'}`;
+    location.hash = `/learning/${choose.value}/${history?.run ?? tab}`;
   };
   const intro = el(
     'header',
@@ -225,6 +234,28 @@ export function learningPage(data: Dashboard, view: Learning, save: Change) {
   if (view.unavailable)
     page.append(el('p', 'warning', `${view.unavailable} 个工作流的配置暂时无法核实。`));
   if (history) page.append(frozenCatalog(data, history));
+  if (view.releases) {
+    const log = view.releases;
+    const ready = log.proposals.filter(
+      row => row.review?.accepted && !row.published && !row.stale,
+    ).length;
+    const tabs = el('nav', 'result-tabs release-tabs');
+    tabs.setAttribute('aria-label', '改进步骤');
+    for (const [value, name] of [
+      ['all', '经验'],
+      ['reviews', ready ? `验证 · ${ready} 待发布` : '验证'],
+      ['versions', '版本'],
+    ] as const) {
+      const anchor = link(`learning/${scope.id}/${value}`, 'mode', name);
+      if (tab === value) anchor.setAttribute('aria-current', 'page');
+      tabs.append(anchor);
+    }
+    page.append(tabs);
+    if (tab !== 'all') {
+      page.append(releasePage(data, scope.id, log, actions, tab === 'versions'));
+      return page;
+    }
+  }
   const panel = el(
     'section',
     'experience-section',

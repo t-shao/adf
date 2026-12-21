@@ -4,6 +4,14 @@
 .learning .view-actions { max-width: 100%; }
 .learning .source-run { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .experience-section { margin-top: 34px; }
+.release-tabs { margin-top: 24px; }
+.release-tabs .mode[aria-current] { background:var(--tint); color:var(--active); }
+.release-tabs + .experience-section { margin-top: 24px; }
+.plan-state { color:var(--quiet); overflow-wrap:anywhere; }
+.change-body .diff {margin: 10px 0 18px;}
+.change-body .fold pre { margin: 8px 0 16px; }
+.change-body p {overflow-wrap:anywhere;}
+.change-body code {white-space:pre-wrap;}
 .experience-section h2 .muted { font-size: 1rem; font-weight: 400; }
 .experience-section > p { margin: 6px 0 14px; }
 .experience-section > .quiet-row { color: var(--quiet); padding: 26px; text-align: center; background: var(--rail); border-radius: var(--radius); }

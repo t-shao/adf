@@ -301,7 +301,10 @@ export class ProjectMemory {
 export const MemoryHost = {
   /** Read an existing project without initialization, provider calls or schema updates. */
   view(owner: MemoryPolicy): Pick<ProjectMemory, 'records' | 'inspect' | 'close'> & {
-    readonly rsi: Pick<ProjectRsi, 'history' | 'inspect' | 'assess'>;
+    readonly rsi: Pick<
+      ProjectRsi,
+      'history' | 'inspect' | 'assess' | 'preview' | 'registerRule' | 'variants'
+    >;
   } {
     return new ProjectMemory(owner, undefined, undefined, true);
   },

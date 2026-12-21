@@ -113,8 +113,8 @@ export function revise(
   const previous = assets.find(asset => asset.id === id) ?? base;
   const version = (base?.version ?? 0) + revision;
   const identity = hash(text);
-  if (!Number.isSafeInteger(version) || previous?.digest === identity)
-    throw new Error('Invalid version or unchanged RSI asset');
+  if (!Number.isSafeInteger(version)) throw new Error('Invalid RSI version');
+  if (previous?.digest === identity) return;
   const updated: RevisionAsset = { id, kind, version, digest: identity, text };
   return assets.some(asset => asset.id === id)
     ? assets.map(asset => (asset.id === id ? updated : asset))
