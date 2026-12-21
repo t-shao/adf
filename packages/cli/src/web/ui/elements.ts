@@ -1,5 +1,5 @@
-import type { RunSummary, Workflow } from '../contracts.js';
-import { phaseName, tone } from './language.js';
+import type { RunSummary } from '../contracts.js';
+import { phaseName, tone, workflowInfo } from './language.js';
 
 type Child = Node | string | number | undefined | false | null;
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, css = '', ...children: Child[]) {
@@ -105,12 +105,9 @@ export function link(href: string, css: string, ...children: Child[]) {
   return node;
 }
 
-export function symbol(workflow?: Workflow) {
-  return el(
-    'span',
-    workflow === 'compiler-opt' ? 'symbol opt' : 'symbol fix',
-    icon(workflow === 'compiler-opt' ? 'opt' : 'fix', 19),
-  );
+export function symbol(workflow?: string) {
+  const glyph = workflowInfo(workflow).icon;
+  return el('span', `symbol ${glyph}`, icon(glyph, 19));
 }
 
 export function badge(run: RunSummary) {

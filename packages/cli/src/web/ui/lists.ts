@@ -1,14 +1,6 @@
 import type { Dashboard, Preset, RunSummary } from '../contracts.js';
 import { badge, button, el, empty, heading, icon, link, symbol, writeButton } from './elements.js';
-import {
-  needsAttention,
-  outcome,
-  phaseName,
-  time,
-  title,
-  tone,
-  workflowNames,
-} from './language.js';
+import { needsAttention, outcome, phaseName, time, title, tone, workflowInfo } from './language.js';
 
 export interface Filter {
   query: string;
@@ -59,7 +51,12 @@ export function filterRuns(runs: RunSummary[], filter: Filter) {
     run =>
       (filter.status === 'all' ||
         (filter.status === 'wait' ? needsAttention(run) : tone(run) === filter.status)) &&
-      [title(run), run.workflow ? workflowNames[run.workflow] : '', phaseName(run), outcome(run)]
+      [
+        title(run),
+        run.workflow ? workflowInfo(run.workflow).name : '',
+        phaseName(run),
+        outcome(run),
+      ]
         .join(' ')
         .toLowerCase()
         .includes(query),
@@ -206,7 +203,7 @@ function presetRows(presets: Preset[], open: OpenPreset, enabled: boolean, dialo
             'small',
             'muted',
             preset.workflow
-              ? `${workflowNames[preset.workflow]} · 最多 ${preset.limit} 轮${preset.agent ? ' · 逐步授权助手' : ''}`
+              ? `${workflowInfo(preset.workflow).name} · 最多 ${preset.limit} 轮${preset.agent ? ' · 逐步授权助手' : ''}`
               : preset.issue === 'runner'
                 ? '助手未获本机授权，请检查运行配置。'
                 : '预设暂不可用，请检查本机模板和权限文件。',
@@ -226,7 +223,7 @@ export function presetList(presets: Preset[], open: OpenPreset, enabled: boolean
     const { input: search, label } = searchBox('搜索预设', '搜索预设名称或说明');
     const rows = Array.from(list.children, (row, index) => {
       const { title, description, workflow } = presets[index]!;
-      const text = [title, description, workflow && workflowNames[workflow]]
+      const text = [title, description, workflow && workflowInfo(workflow).name]
         .join(' ')
         .toLowerCase();
       return { row, text };

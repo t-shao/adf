@@ -34,9 +34,7 @@ import {
   type TaskRequest,
 } from './task-request.js';
 import { TemplateAssets } from './templates/assets.js';
-import { bugTriageExecutionNodes } from './templates/bug-triage.js';
-import { compilerOptExecution } from './templates/compiler-opt.js';
-import { parseWorkflowTemplate } from './templates/workflow.js';
+import { parseWorkflowTemplate, templateBindings } from './templates/registry.js';
 
 export type Fingerprints = Map<string, { version: string; digest: string }>;
 
@@ -66,9 +64,9 @@ export function readWorkflow(
   task?: TaskProfile,
   selection?: Selection,
 ) {
-  const { raw, kind, maxIterations } = parseWorkflowTemplate(sourceText);
-  if (task?.explore?.includes('state') && kind !== 'compiler-opt')
-    throw new Error('Only compiler-opt exports selection state');
+  const { raw, kind, maxIterations, template } = parseWorkflowTemplate(sourceText);
+  if (task?.explore?.includes('state') && !template.state)
+    throw new Error('This workflow cannot export a selection state');
   const requested = new Map<string, ReleaseSelector>();
   const assets = new TemplateAssets({
     registerRelease(role, selector) {
@@ -85,14 +83,7 @@ export function readWorkflow(
   const source = Object.values(ports).some(port => port.entry)
     ? assets.entry({ text: '' })
     : assets.entry(raw.input);
-  const steps =
-    kind === 'bug-triage'
-      ? ({ kind, nodes: bugTriageExecutionNodes(raw, assets) } as const)
-      : ({ kind, ...compilerOptExecution(raw, assets) } as const);
-  const roles =
-    steps.kind === 'bug-triage'
-      ? steps.nodes
-      : { generate: steps.generate, evaluate: steps.evaluate };
+  const { roles, bind } = templateBindings(template.build(raw, assets));
   const nodes = new Map<string, ExecStepNode>(Object.entries(roles));
   const declared = [
     ...Object.values(ports).flatMap(port => port.roles),
@@ -106,19 +97,7 @@ export function readWorkflow(
     const node = taskNode(nodes.get(role)!, role, ports);
     return task?.guidance?.includes(role) ? withGuidance(node) : node;
   }
-  const bind = () =>
-    steps.kind === 'bug-triage'
-      ? {
-          ...steps,
-          nodes: {
-            reproduce: extend('reproduce'),
-            diagnose: extend('diagnose'),
-            fix: extend('fix'),
-            verify: extend('verify'),
-          },
-        }
-      : { ...steps, generate: extend('generate'), evaluate: extend('evaluate') };
-  const original = { source, maxIterations, steps: bind() };
+  const original = { source, maxIterations, steps: bind(extend) };
   const releases: Record<string, string> = {};
   if (owner && requested.size && selection !== 'scope') {
     const requests = [...requested].map(([role, selector]) => {
@@ -142,8 +121,8 @@ export function readWorkflow(
       project.close();
     }
   }
-  const bound = Object.keys(releases).length ? bind() : original.steps;
-  for (const node of workerNodes(bound)) {
+  const bound = Object.keys(releases).length ? bind(extend) : original.steps;
+  for (const node of templateBindings(bound).workers) {
     const role = resolveRunnerRole(node.runner, runners);
     if (
       !role ||
@@ -164,12 +143,6 @@ export function readWorkflow(
   };
 }
 export type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
-export type Steps = Descriptor['steps'];
-export function workerNodes(steps: Steps) {
-  return steps.kind === 'bug-triage'
-    ? Object.values(steps.nodes)
-    : [steps.prepareBaseline, steps.generate, steps.evaluate, steps.consumeWinner];
-}
 
 function executableFingerprint(path: string, cache?: Fingerprints) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -225,12 +198,11 @@ export function taskDefinition(
     selection,
   );
   const bindings = bindRunners(runners, cache);
-  const nodes = workerNodes(descriptor.steps);
+  const { workers: nodes, tools: additionalTools } = templateBindings(descriptor.steps);
   const commands = nodes.flatMap(node =>
     typeof node.config.executable === 'string' ? [node.config.executable] : [],
   );
-  if (descriptor.steps.kind === 'compiler-opt')
-    commands.push(descriptor.steps.evalSpec.manifest.toolchain.verifierExecutable);
+  commands.push(...additionalTools);
   const tools = Object.fromEntries(
     [...new Set(commands)].map(path => {
       if (resolve(path) !== path) throw new Error('Task commands require absolute paths');
@@ -325,22 +297,15 @@ export function prepareTask(
   const { inputs, source, metadata } = data;
   const branch = data.origin ? data : undefined;
   const { steps } = descriptor;
+  const { workers, conditions: evaluation } = templateBindings(steps);
   const conditions = digest([
     'adf.analysis/v1',
     steps.kind,
     rounds,
     description.tools,
     profile.task.inputs,
-    workerNodes(steps).map(node => node.runner),
-    steps.kind === 'compiler-opt'
-      ? [
-          steps.evalSpec.digest,
-          steps.evaluate,
-          steps.prepareBaseline,
-          steps.consumeWinner,
-          steps.threshold ?? null,
-        ]
-      : [steps.nodes.reproduce, steps.nodes.verify],
+    workers.map(node => node.runner),
+    evaluation,
   ]);
   const task: TaskManifest = {
     version: 'adf.task/v1',

@@ -1,12 +1,12 @@
 import type { SavedView } from '../analysis/model.js';
-import type { RunSummary, Workflow } from '../analysis/run.js';
+import type { RunSummary } from '../analysis/run.js';
 /** JSON boundary. Browser modules import only these types, never host runtime objects. */
 import type { ForkMode, ForkRequest } from '../exploration.js';
 import type { History } from '../workflow-inspection.js';
 
 export type { History, Stage, StepEvidence } from '../workflow-inspection.js';
 export type RoundEvidence = NonNullable<History['rounds']>[number];
-export type { Phase, RunSummary, Workflow } from '../analysis/run.js';
+export type { Phase, RunSummary } from '../analysis/run.js';
 export type Action = 'run' | 'decide' | 'cancel' | 'resume';
 export type Grants = Readonly<
   Record<Action, boolean> & {
@@ -25,7 +25,7 @@ export interface Preset {
   name: string;
   title: string;
   description: string;
-  workflow?: Workflow;
+  workflow?: string;
   limit?: number;
   revision?: string;
   agent?: boolean;

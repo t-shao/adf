@@ -1,14 +1,7 @@
 import type { Dashboard, Preset, RunDetail } from '../contracts.js';
 import { button, el, fact, fold, iconButton } from './elements.js';
 import { fileContents } from './files.js';
-import {
-  goal,
-  inheritedWinner,
-  measure,
-  metricName,
-  phaseName,
-  workflowNames,
-} from './language.js';
+import { goal, inheritedWinner, measure, metricName, phaseName, workflowInfo } from './language.js';
 import { presetList } from './lists.js';
 
 type Guard = (data: Dashboard, run?: RunDetail) => boolean;
@@ -73,6 +66,7 @@ export function choosePreset(
     return;
   }
   if (!preset.workflow || !preset.revision) return;
+  const workflow = workflowInfo(preset.workflow);
   const back = button(returnToList ? '上一步' : '取消', returnToList ?? dismiss);
   const start = button(
     '开始运行',
@@ -88,7 +82,7 @@ export function choosePreset(
     'confirm-content',
     el('h3', '', preset.title),
     el('p', '', preset.description),
-    fact('任务类型', workflowNames[preset.workflow]),
+    fact('任务类型', workflow.name),
     fact('输入', preset.input === 'file' ? '本机登记的文件' : '预设中的固定内容'),
     fact('尝试上限', `${preset.limit} 轮`),
     preset.memory && fact('经验', '启动时选取，运行中保持不变'),
@@ -96,10 +90,10 @@ export function choosePreset(
     fact(
       '所需确认',
       preset.agent
-        ? preset.workflow === 'bug-triage'
+        ? workflow.diagnosis
           ? '确认助手操作和诊断'
           : '每次调用助手时确认'
-        : preset.workflow === 'bug-triage'
+        : workflow.diagnosis
           ? '修复前确认诊断'
           : '无需额外确认',
     ),

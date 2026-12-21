@@ -6,7 +6,14 @@ import { rounds, tickIndexes } from '../src/web/ui/chart.js';
 import { insights, pair } from '../src/web/ui/compare.js';
 import { stepState } from '../src/web/ui/detail.js';
 import { decode, downloadName, tableData } from '../src/web/ui/files.js';
-import { description, phaseName, roundLabel, tone } from '../src/web/ui/language.js';
+import {
+  description,
+  phaseName,
+  roundLabel,
+  title,
+  tone,
+  workflowInfo,
+} from '../src/web/ui/language.js';
 import { filterRuns, preferred } from '../src/web/ui/lists.js';
 import { activitySummary } from '../src/web/ui/records.js';
 import { changes } from '../src/web/ui/rounds.js';
@@ -339,4 +346,27 @@ it('preserves both texts in small line comparisons and bounds diff work', () => 
   }
   expect(changes('x'.repeat(131073), '')).toBeUndefined();
   expect(changes('a\n'.repeat(1000), 'b\n'.repeat(1000))).toBeUndefined();
+});
+
+it('keeps custom identifiers and metrics without guessing a repair workflow or a missing score', () => {
+  const summary = {
+    ...run('custom', 0).summary,
+    title: '',
+    workflow: 'asset-validation',
+    objective: { metric: 'footprint', direction: 'minimize' as const },
+    labels: { footprint: { label: '图集占用', unit: 'KiB', baseline: 'before' } },
+    metrics: { footprint: 0, before: 50 },
+  };
+  expect(title(summary)).toBe('asset-validation');
+  expect(workflowInfo(summary.workflow)).toEqual({
+    name: summary.workflow,
+    stages: [],
+    icon: 'file',
+  });
+  expect(
+    description({ id: 'generic', title: '', phase: 'verified', workflow: 'artifact-check' }),
+  ).toBe('结果已通过验证。');
+  expect(workflowInfo('toString').name).toBe('toString');
+  expect(description(summary)).toContain('图集占用减少 50 KiB（100%）');
+  expect(filterRuns([summary], { query: 'asset-validation', status: 'all' })).toEqual([summary]);
 });

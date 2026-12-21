@@ -1,13 +1,13 @@
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import {
   admittedAgent,
-  compilerSpec,
   type ReceiptStore,
   type RoundEvidence,
   type RoundReader,
 } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import type { ForkPoint } from './exploration.js';
+import { roundInspector, templateBindings } from './templates/registry.js';
 import type { Descriptor, Fingerprints } from './workflow-definition.js';
 import type { WorkflowManifest } from './workflow-directory.js';
 
@@ -146,41 +146,32 @@ async function inspectGraph(
   proof?: { reader: RoundReader; runId: string; includeSource: boolean; capture?: Capture },
 ) {
   const { steps, maxIterations } = workflow;
-  const verify = proof
-    ? async (checkpoint: StateSnapshot) => {
-        const { reader, runId, includeSource } = proof;
-        const round =
-          steps.kind === 'compiler-opt'
-            ? await reader.compiler(checkpoint.values, compilerSpec(workflow, runId), steps)
-            : await reader.repair(checkpoint.values, steps.nodes, workflow.source.digest);
-        if (!includeSource) delete round.baseline;
-        if (proof.capture?.round === round.round) {
-          const id = checkpoint.config.configurable?.checkpoint_id;
-          if (typeof id !== 'string' || !id) throw new Error('Unidentified historical selection');
-          const seed =
-            proof.capture.state && steps.kind === 'compiler-opt'
-              ? await reader.seed(checkpoint.values.baseline)
+  const inspector = proof && roundInspector(workflow, proof.reader, proof.runId);
+  const verify =
+    proof && inspector
+      ? async (checkpoint: StateSnapshot) => {
+          const { runId, includeSource } = proof;
+          const round = await inspector.verify(checkpoint.values);
+          if (!includeSource) delete round.baseline;
+          if (proof.capture?.round === round.round) {
+            const id = checkpoint.config.configurable?.checkpoint_id;
+            if (typeof id !== 'string' || !id) throw new Error('Unidentified historical selection');
+            const seed = proof.capture.state
+              ? await inspector.seed?.(checkpoint.values)
               : undefined;
-          proof.capture.record({
-            round,
-            checkpoint: digest([runId, id]),
-            ...(seed ? { seed } : {}),
-          });
-        }
-        return round;
-      }
-    : undefined;
-  const objective =
-    steps.kind === 'compiler-opt'
-      ? {
-          metric: steps.evalSpec.manifest.metric,
-          direction: steps.evalSpec.manifest.direction,
-          ...(steps.threshold === undefined ? {} : { target: steps.threshold }),
+            proof.capture.record({
+              round,
+              checkpoint: digest([runId, id]),
+              ...(seed ? { seed } : {}),
+            });
+          }
+          return round;
         }
       : undefined;
+  const { objective, evaluator } = templateBindings(steps);
   return {
     source: workflow.source.digest,
-    evaluator: steps.kind === 'compiler-opt' ? steps.evalSpec.digest : digest(steps.nodes.verify),
+    evaluator,
     definition: digest(workflow),
     limit: maxIterations,
     iteration: iteration(snapshot),

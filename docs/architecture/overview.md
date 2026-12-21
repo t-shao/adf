@@ -15,7 +15,7 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 
 ### 单次执行与跨任务观测
 
-Python 和 CLI 按配置名提交输入、元数据与预算。工作区只在登记、幂等认领和回写时短暂持锁，每个运行独占自己的写锁。并发进程数、资源分配和重启由调用方控制。工作台关闭不影响外部进程继续执行。
+Python 和 CLI 按配置名提交输入、元数据与预算。首次初始化时使用工作区文件锁，登记和幂等回执使用短事务，每个运行独占自己的写锁。并发进程数、资源分配和重启由调用方控制。工作台关闭不影响外部进程继续执行。
 
 [运行目录](../../packages/cli/src/workflow-directory.ts)负责固定策略、输入和经验快照。[运行查询](../../packages/cli/src/analysis/catalog.ts)从已启动的记录构造摘要，详情按需复核检查点和产物。Python 与浏览器共享[视图和分组规则](../../packages/cli/src/analysis/model.ts)。用户定义的业务字段只参与展示和分析。
 
@@ -33,7 +33,7 @@ Python 和 CLI 按配置名提交输入、元数据与预算。工作区只在�
 
 | 维度 | 目前可用 | 扩展边界与尚存限制 |
 |---|---|---|
-| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。内置模板仍需在宿主登记。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
+| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。[本机适配表](../../packages/cli/src/templates/registry.ts)登记输入、角色、评测与可导出的轮次证据。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
 | 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。工作流模板允许 Shell Exec、Shell Evaluator 和显式授权的 Codex | AGY 和内置 Router 有实现，但未获宿主准入。路由由图处理。Claude Code 仅为扩展示例 |
 | 03 Execution Backend | [WorkerPort](../../packages/runtime/src/worker/worker-port.ts) 提供执行、查询、恢复和整次运行取消。[本机后端](../../packages/runtime/src/worker/local-backend.ts) 监管进程与隔离 | 测试队列只验证契约。生产环境只接入本机，容器、远程节点和设备队列仍在规划中 |
 | 04 Evaluation | [Evaluator](../../packages/plugin-sdk/src/types.ts) 测量，宿主发布 EvaluationReport，[EvalGate](../../packages/experiment/src/gate.ts) 作出采纳决定 | 普通流程与[编译器 Prompt 对照](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)共用证据契约。当前生产适配器为 Shell 验证器，通用历史图分叉仍未开放 |

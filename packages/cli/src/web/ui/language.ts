@@ -1,5 +1,5 @@
 import { outcome as deliveryOutcome } from '../../analysis/model.js';
-import type { Phase, RunDetail, RunSummary, Stage, Workflow } from '../contracts.js';
+import type { Phase, RunDetail, RunSummary, Stage } from '../contracts.js';
 
 export const percent = new Intl.NumberFormat('zh-CN', {
   style: 'percent',
@@ -10,10 +10,29 @@ export function averageChange(gain: number) {
   return `平均${gain > 0 ? '改善' : '下降'} ${percent.format(Math.abs(gain))}`;
 }
 
-export const workflowNames = {
-  'bug-triage': '问题修复',
-  'compiler-opt': '程序优化',
-} satisfies Record<Workflow, string>;
+// Localized display hints only. Unknown workflows keep their owner-supplied identity.
+export function workflowInfo(id?: string): {
+  name: string;
+  icon: 'opt' | 'fix' | 'file';
+  stages: Stage[];
+  diagnosis?: boolean;
+} {
+  if (id === 'compiler-opt')
+    return {
+      name: '程序优化',
+      icon: 'opt',
+      stages: ['prepare', 'generate', 'evaluate', 'select', 'consume'],
+    };
+  if (id === 'bug-triage')
+    return {
+      name: '问题修复',
+      icon: 'fix',
+      stages: ['reproduce', 'diagnose', 'review', 'fix', 'verify'],
+      diagnosis: true,
+    };
+  return { name: id || '任务详情', icon: 'file', stages: [] };
+}
+
 export const steps = {
   reproduce: '复现问题',
   diagnose: '分析原因',
@@ -47,7 +66,7 @@ export const phases = {
 } satisfies Record<Phase, [string, string]>;
 
 export function title(run: RunSummary) {
-  return run.title || (run.workflow ? workflowNames[run.workflow] : '任务详情');
+  return run.title || workflowInfo(run.workflow).name;
 }
 
 export function phaseName(run: RunSummary) {
@@ -214,11 +233,13 @@ export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
     case 'publishing':
       return '已选出最佳方案，正在生成交付文件。';
     case 'verified':
-      return `第 ${run.iteration ?? 1} 轮修复已通过验证，可以下载修复文件。`;
+      return workflowInfo(run.workflow).diagnosis
+        ? `第 ${run.iteration ?? 1} 轮修复已通过验证，可以下载修复文件。`
+        : '结果已通过验证。';
     case 'target_met':
     case 'budget_exhausted':
       if (deliveryOutcome(run) !== 'delivered') return '已用完全部轮次，没有通过验证的交付成果。';
-      return completedOptimization(run);
+      return run.objective ? completedOptimization(run) : '已交付通过验证的成果。';
     case 'no_valid_candidate':
       return '所有方案均未通过验证或缺少有效成绩，没有可交付的结果。';
     case 'rejected':
@@ -249,7 +270,8 @@ export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
 export function outcome(run: RunSummary) {
   if (run.objective && deliveryOutcome(run) === 'delivered')
     return `${metricName(run)} ${measure(run)}`;
-  if (run.phase === 'verified') return `第 ${run.iteration} 轮修复通过`;
+  if (run.phase === 'verified')
+    return workflowInfo(run.workflow).diagnosis ? `第 ${run.iteration} 轮修复通过` : '已通过验证';
   if (run.phase === 'budget_exhausted')
     return deliveryOutcome(run) === 'delivered' ? '已交付' : '未通过验证';
   if (run.phase === 'rejected') return '未继续执行';

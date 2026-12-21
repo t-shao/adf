@@ -2,8 +2,8 @@ import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { commandRunner, generatorIds, reviewAgent } from '@adf/runtime/host';
 import { outcome } from '../analysis/model.js';
 import { templateInput } from '../templates/assets.js';
+import { parseWorkflowTemplate } from '../templates/registry.js';
 import { choice, object } from '../templates/validation.js';
-import { parseWorkflowTemplate } from '../templates/workflow.js';
 import {
   type WorkflowHostStatus,
   type WorkflowInspector,
@@ -91,10 +91,9 @@ export function describePreset(name: string, profile: Profile): Preset {
   const { title, description } = profile;
   try {
     const { source, revision } = profileFiles(profile);
-    const { raw, kind: workflow, maxIterations: limit } = parseWorkflowTemplate(source);
+    const { raw, kind: workflow, maxIterations: limit, template } = parseWorkflowTemplate(source);
     const input = templateInput(raw.input, 'input').path ? 'file' : 'embedded';
-    const names = workflow === 'compiler-opt' ? ['generator'] : ['diagnose', 'fix'];
-    const roles = names.map(name => object(raw[name], name));
+    const roles = template.generators.map(name => object(raw[name], name));
     const agents = roles.filter(
       role => choice(role.runner, 'runner', generatorIds) !== commandRunner.id,
     );

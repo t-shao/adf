@@ -8,12 +8,8 @@ import {
   prepareCompilerHoldout,
   validateRunnerCredentials,
 } from '@adf/runtime/host';
-import {
-  type Fingerprints,
-  readWorkflow,
-  taskDefinition,
-  workerNodes,
-} from '../workflow-definition.js';
+import { templateBindings } from '../templates/registry.js';
+import { type Fingerprints, readWorkflow, taskDefinition } from '../workflow-definition.js';
 import { ownerProfiles, profileFiles } from '../workspace.js';
 import { prepareLocalTrials } from './local.js';
 import type { ValidationPlan } from './validation.js';
@@ -123,8 +119,8 @@ export function compilerValidation(options: CompilerValidation) {
       const preview = view.rsi.preview(request, cases);
       if (!preview.eligible) throw new Error(`Validation is not eligible: ${preview.reason}`);
       const grants = tasks.flatMap(({ nodes }) =>
-        workerNodes(nodes)
-          .filter(node => node !== nodes.generate)
+        templateBindings(nodes)
+          .workers.filter(node => node !== nodes.generate)
           .map(node => ({ runner: node.runner, nodeDigest: digest(node) })),
       );
       for (const nodeDigest of Object.values(preview.variants))

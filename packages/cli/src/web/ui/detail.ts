@@ -16,7 +16,7 @@ import {
   steps,
   time,
   title,
-  workflowNames,
+  workflowInfo,
 } from './language.js';
 import type { OpenPreset } from './lists.js';
 import { experience, records } from './records.js';
@@ -58,10 +58,8 @@ export function stepState(run: RunDetail, stage: Stage) {
 }
 
 function progress(run: RunDetail) {
-  const order: Stage[] =
-    run.workflow === 'compiler-opt'
-      ? ['prepare', 'generate', 'evaluate', 'select', 'consume']
-      : ['reproduce', 'diagnose', 'review', 'fix', 'verify'];
+  const order = workflowInfo(run.workflow).stages;
+  if (!order.length) return;
   const track = el('ol', 'progress');
   track.setAttribute('aria-label', '执行进展');
   for (const stage of order) {
@@ -133,7 +131,13 @@ function delivery(run: RunDetail, operations: Operations) {
   );
   for (const output of run.outputs) {
     const report = output.kind === 'report';
-    const candidate = unverified ? '未通过验证的候选文件' : run.objective ? '最佳方案' : '修复文件';
+    const candidate = unverified
+      ? '未通过验证的候选文件'
+      : run.objective
+        ? '最佳方案'
+        : workflowInfo(run.workflow).diagnosis
+          ? '修复文件'
+          : '候选文件';
     const label = report ? '评测报告' : output.kind === 'result' ? '最终结果' : candidate;
     const preview = button('预览', () => operations.preview(output, label), 'plain', 'preview');
     const download = button(
@@ -224,7 +228,7 @@ export function runPage(
         'p',
         'metadata',
         [
-          run.workflow && workflowNames[run.workflow],
+          run.workflow && workflowInfo(run.workflow).name,
           roundLabel(run),
           run.updated && `${time(run.updated, 'full')} 更新`,
         ]
@@ -248,8 +252,10 @@ export function runPage(
     if (history) page.append(history);
     page.append(records(run));
   } else {
-    if (run.history && run.workflow && (run.history.events.length || inProgress(run)))
-      page.append(progress(run));
+    if (run.history && (run.history.events.length || inProgress(run))) {
+      const steps = progress(run);
+      if (steps) page.append(steps);
+    }
     if (run.history?.partial) page.append(el('p', 'warning', '进展仅显示有记录的步骤。'));
     const chart = trend(run);
     const summary = el('div', '', decision, files);

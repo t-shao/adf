@@ -33,6 +33,14 @@ const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
 - 每个检查点支持一个带身份的中断。请求是没有 `decision` 字段的 JSON 对象。`decide` 要求当前 `approval` 和 `approve` 或 `reject`。图得到原请求与决定。决定已提交而图尚未推进时，`decisionRecorded` 为真，使用 `resume` 核对原决定。冲突或未知写入停止推进。
 - 调用方负责授权、运行写锁、清单绑定、预算和受信执行端。外部操作必须使用按操作键核验回执的 Worker。裸图的状态和 `history()` 只供受信进程读取。CLI 的两个内置适配器通过 `executeBoundWorkflow` 使用同一机制，按任务交付前调用 `verifyWorkflowDelivery` 核对候选血缘。客户端不能上传可执行图。
 
+### 登记本机适配器
+
+嵌入方可直接使用自己的原生图。要让同一流程也能由 Python、CLI 和工作台调用，当前版本在构建宿主时登记适配器。本机内置 `compiler-opt` 和 `bug-triage`。
+
+- 在[运行时](../../packages/runtime/src/host/bound-run.ts)绑定原生图、受信操作、预算、审批和交付证明。执行逻辑只放在图和工作流代码中。
+- 在[本机适配表](../../packages/cli/src/templates/registry.ts)声明允许的模板字段、角色与可选分支能力。从绑定后的节点得到需要核验的命令、评测条件和轮次证据。模板和客户端均不能传入模块路径。已有任务的节点顺序、摘要和回执约定保持不变。
+- 用户定义的元数据、指标名、展示单位和视图不要求新增适配器。工作台按宿主返回的事实展示成果和建议。只给已知流程补充本地化名称和步骤提示，未知标识原样保留。
+
 ### 本机 stdio
 
 宿主在本机登记配置和策略，客户端按名称选择。握手使用 `adf.rpc/v1`、客户端信息和可选帧大小上限，无需声明 IR 版本。使用 [Python stdio](../../clients/README.md) 前确认握手能力 `capabilities.workflow = adf.workflow/v1`，方法使用 `workflow.*`，提交或审批响应丢失时用原幂等键核对已提交结果。

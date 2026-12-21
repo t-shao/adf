@@ -13,7 +13,7 @@ import type { Dashboard, RunSummary } from '../contracts.js';
 import { type Analyze, analysis } from './analysis.js';
 import { badge, button, el, empty, icon, link, svg } from './elements.js';
 import { originLabel } from './explore.js';
-import { measure, number, phaseName, time, title, workflowNames } from './language.js';
+import { measure, number, phaseName, time, title, workflowInfo } from './language.js';
 import { editor, label, select } from './view-editor.js';
 
 const perPage = 40;
@@ -61,7 +61,7 @@ function value(run: RunSummary, key: string) {
   if (key === 'phase') return phaseName(run);
   if (item === null) return el('span', 'muted', '—');
   if (key === 'score') return measure(run);
-  if (key === 'workflow' && run.workflow) return workflowNames[run.workflow];
+  if (key === 'workflow' && run.workflow) return workflowInfo(run.workflow).name;
   if (key === 'updated' || key === 'registered') return time(String(item));
   if (key === 'strategySource') return item === 'agent' ? '助手自述' : '流程记录';
   if (key === 'revision') return String(item).slice(0, 10);

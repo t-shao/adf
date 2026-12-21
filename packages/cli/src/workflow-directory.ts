@@ -28,13 +28,13 @@ import {
   validateRunnerCredentials,
 } from '@adf/runtime/host';
 import type { TaskManifest } from './task-request.js';
+import { templateBindings } from './templates/registry.js';
 import {
   bindRunners,
   type Descriptor,
   type Fingerprints,
   type prepareTask,
   readWorkflow,
-  workerNodes,
 } from './workflow-definition.js';
 
 const version = 'adf.workflow-manifest/v1';
@@ -44,10 +44,7 @@ function memoryRequest(
   task?: TaskManifest,
 ): MemoryRunRequest | undefined {
   const { steps, source } = descriptor;
-  const roles =
-    steps.kind === 'compiler-opt'
-      ? { generate: steps.generate }
-      : { diagnose: steps.nodes.diagnose, fix: steps.nodes.fix };
+  const { memory: roles } = templateBindings(steps);
   if (!Object.values(roles).some(node => node.config.memory !== undefined)) return;
   return { runId, workflow: steps.kind, roles, taskDigest: task?.inputDigest ?? source.digest };
 }
@@ -203,7 +200,7 @@ async function bindManifest(
     for (const value of initial.assets.blobs.values())
       await blobs.putBytes(value.bytes, value.digest);
     if (
-      workerNodes(initial.descriptor.steps).some(
+      templateBindings(initial.descriptor.steps).workers.some(
         node => policy.allowsExecutionNode?.(node, blobs) !== true,
       )
     ) {

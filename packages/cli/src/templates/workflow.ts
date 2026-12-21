@@ -1,36 +1,7 @@
 import type { ExecStepNode } from '@adf/kernel';
 import { commandRunner, generatorIds, generatorOptions, withMemory } from '@adf/runtime/host';
 import type { TemplateAssets } from './assets.js';
-import { choice, object, positiveInteger, string, strings, validateJson } from './validation.js';
-import { parseTemplateYaml } from './yaml.js';
-
-/** Validate the workflow boundary before opening any owner-managed assets or releases. */
-export function parseWorkflowTemplate(text: string) {
-  const config = parseTemplateYaml(text);
-  validateJson(config);
-  const raw = object(config, 'config');
-  const kind = choice(raw.template, 'template', ['bug-triage', 'compiler-opt'] as const);
-  object(config, 'config', [
-    'template',
-    'budget',
-    'input',
-    'parameters',
-    'runMode',
-    ...(kind === 'bug-triage'
-      ? ['reproduce', 'diagnose', 'fix', 'verify']
-      : ['generator', 'evalSpec', 'routerThreshold']),
-  ]);
-  if (raw.runMode !== undefined && raw.runMode !== 'debug')
-    throw new Error('Workflow host requires debug mode');
-  if (Object.keys(object(raw.parameters ?? {}, 'parameters')).length)
-    throw new Error('Workflow host does not support extra template parameters yet');
-  const maxIterations = positiveInteger(
-    object(raw.budget, 'budget', ['maxIterations']).maxIterations,
-    'maxIterations',
-  );
-  if (maxIterations > 64) throw new Error('Workflow budget cannot exceed 64 iterations');
-  return { raw, kind, maxIterations };
-}
+import { choice, object, positiveInteger, string, strings } from './validation.js';
 
 export const file = { kind: 'file' } as const;
 export const requiredFile = { ...file, required: true };

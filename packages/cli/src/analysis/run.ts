@@ -1,8 +1,6 @@
 import type { Stage } from '../workflow-inspection.js';
 import type { Facts } from './model.js';
 
-export type Workflow = 'bug-triage' | 'compiler-opt';
-
 export type Phase =
   | 'starting'
   | 'pending'
@@ -22,7 +20,6 @@ export type Phase =
   | 'unavailable';
 
 export interface RunSummary extends Facts {
-  workflow?: Workflow;
   phase: Phase;
   decisionRecorded?: boolean;
   stage?: Stage;
