@@ -1,0 +1,298 @@
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { computeCanonicalDigest as digest } from '@adf/kernel';
+import { RpcFault } from '@adf/protocol';
+import {
+  admittedRunner,
+  FileLock,
+  ReceiptStore,
+  type RunnerGrants,
+  TaskBindingConflict,
+} from '@adf/runtime/host';
+import { object, string } from './templates/validation.js';
+import { executeWorkflowHost, runnerBindings } from './workflow-host.js';
+
+export interface Profile {
+  config: string;
+  policyPath: string;
+  runners: RunnerGrants;
+  title: string;
+  description: string;
+}
+
+/** Read the same template and policy at preview and submission. Never resolve inputs on a listing. */
+export function profileFiles(profile: Profile) {
+  function read(file: string) {
+    if (!statSync(file).isFile()) throw new Error('Expected a regular profile file');
+    return readFileSync(file, 'utf8');
+  }
+  const source = read(profile.config);
+  const policy = read(profile.policyPath);
+  return { source, policy, revision: digest([source, policy]) };
+}
+
+function ownerProfiles(file: string) {
+  const root = dirname(resolve(file));
+  const body = object(JSON.parse(readFileSync(file, 'utf8')), 'registry');
+  const profiles = new Map<string, Profile>();
+  for (const [name, value] of Object.entries(body)) {
+    if (!/^[a-zA-Z0-9_-]{1,60}$/.test(name)) throw new Error('Invalid owner profile name');
+    const profile = object(value, name, ['config', 'policy', 'runners', 'title', 'description']);
+    const path = (value: unknown) => resolve(root, string(value, 'path'));
+    const runners = Object.fromEntries(
+      Object.entries(object(profile.runners === undefined ? {} : profile.runners, 'runners')).map(
+        ([id, raw]) => {
+          admittedRunner(id);
+          const spec = object(raw, id, ['executable']);
+          return [id, { executable: path(spec.executable) }];
+        },
+      ),
+    );
+    const title = profile.title === undefined ? name : string(profile.title, 'title');
+    const description =
+      profile.description === undefined ? '' : string(profile.description, 'description');
+    if (title.length > 80 || description.length > 320) throw new Error('Profile text too long');
+    profiles.set(name, {
+      config: path(profile.config),
+      policyPath: path(profile.policy),
+      runners,
+      title,
+      description,
+    });
+  }
+  return profiles;
+}
+
+function assertDirectory(path: string) {
+  const stat = lstatSync(path);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
+    throw new Error('Service directory must be private and owner-controlled');
+}
+
+export function submissionId(key: string) {
+  return digest(['stdio/run/v1', key]);
+}
+
+const runName = /^[0-9a-f]{64}$/;
+
+/** One registry and durable submission ledger, shared by local transports. */
+export class Workspace {
+  readonly root: string;
+  readonly profiles: ReadonlyMap<string, Profile>;
+  private readonly database: string;
+  private readonly lockPath: string;
+
+  /** Only the first opener builds the catalog. Never wait on an execution or an RPC session. */
+  static async open(directory: string, registry: string, initialize: boolean) {
+    for (let retry = 0; ; retry++) {
+      try {
+        return new Workspace(directory, registry, initialize);
+      } catch (error) {
+        if (
+          !(error instanceof RpcFault) ||
+          error.rpcError.data?.code !== 'driver_busy' ||
+          retry >= 50
+        )
+          throw error;
+        await delay(20);
+      }
+    }
+  }
+
+  constructor(directory: string, registry: string, initialize: boolean) {
+    this.profiles = ownerProfiles(registry);
+    const requested = resolve(directory);
+    if (initialize) mkdirSync(requested, { recursive: true, mode: 0o700 });
+    assertDirectory(requested);
+    this.root = realpathSync(requested);
+    this.database = join(this.root, 'stdio-receipts.sqlite');
+    this.lockPath = join(this.root, 'stdio-owner.lock');
+    if (!existsSync(this.database)) {
+      if (!initialize) throw new Error('Unknown service state. Use a new state directory.');
+      this.initialize();
+    }
+    ReceiptStore.assertFormat(this.database);
+    for (const entry of ['bindings', 'runs']) assertDirectory(join(this.root, entry));
+  }
+
+  private initialize() {
+    // A foreign directory must remain untouched, including the lock file.
+    if (readdirSync(this.root).length && !existsSync(this.lockPath))
+      throw new Error('Unknown service state. Use a new state directory.');
+    const lock = FileLock.tryAcquire(this.lockPath);
+    if (!lock) throw new RpcFault('driver_busy');
+    try {
+      if (existsSync(this.database)) return;
+      if (readdirSync(this.root).some(entry => entry !== 'stdio-owner.lock'))
+        throw new Error('Unknown service state. Use a new state directory.');
+      for (const entry of ['bindings', 'runs']) {
+        mkdirSync(join(this.root, entry), { mode: 0o700 });
+      }
+      // Publish only after the SQLite header, schema and directories are all ready.
+      const staging = `${this.database}.initializing`;
+      new ReceiptStore(staging).close();
+      renameSync(staging, this.database);
+    } finally {
+      lock.release();
+    }
+  }
+
+  profile(name: string) {
+    const profile = this.profiles.get(name);
+    if (!profile) throw new RpcFault('invalid_params', 'Unknown owner profile');
+    return profile;
+  }
+
+  runs() {
+    return readdirSync(join(this.root, 'bindings')).filter(id => runName.test(id));
+  }
+
+  binding(runId: string) {
+    if (!runName.test(runId)) throw new RpcFault('invalid_params', 'Invalid run ID');
+    const ref = join(this.root, 'bindings', runId);
+    if (!existsSync(ref)) throw new RpcFault('run_not_found');
+    const stat = lstatSync(ref);
+    if (
+      !stat.isFile() ||
+      stat.size > 60 ||
+      stat.nlink !== 1 ||
+      stat.uid !== process.getuid?.() ||
+      (stat.mode & 0o077) !== 0
+    )
+      throw new RpcFault('run_not_found');
+    const name = readFileSync(ref, 'utf8');
+    const { policyPath, runners } = this.profile(name);
+    const dataDir = join(this.root, 'runs', runId);
+    if (existsSync(dataDir)) assertDirectory(dataDir);
+    return {
+      name,
+      registeredAt: stat.mtime.toISOString(),
+      owner: { dataDir, policyPath, runners, runId },
+    };
+  }
+
+  /** An older stdio host can still reserve the entire workspace. */
+  busy() {
+    if (!existsSync(this.lockPath)) return false;
+    const lock = FileLock.tryAcquire(this.lockPath, false);
+    lock?.release();
+    return !lock;
+  }
+
+  async write<T>(work: (writer: WorkspaceWriter) => Promise<T>): Promise<T> {
+    if (this.busy()) throw new RpcFault('driver_busy');
+    // ReceiptStore serializes just the claim and finish transactions. No transaction
+    // spans a model call. The per-run host.lock guards graph mutations.
+    const receipts = new ReceiptStore(this.database);
+    try {
+      return await work(new WorkspaceWriter(this, receipts));
+    } finally {
+      receipts.close();
+    }
+  }
+}
+
+type Submission = {
+  engine: 'langgraph';
+  runId: string;
+  status: Awaited<ReturnType<typeof executeWorkflowHost>>;
+};
+
+export class WorkspaceWriter {
+  constructor(
+    private readonly workspace: Workspace,
+    private readonly receipts: ReceiptStore,
+  ) {}
+
+  private claim(binding: Parameters<ReceiptStore['claimTask']>[0], write = true) {
+    try {
+      return write ? this.receipts.claimTask(binding) : this.receipts.readTask(binding);
+    } catch (error) {
+      if (error instanceof TaskBindingConflict) throw new RpcFault('idempotency_conflict');
+      throw error;
+    }
+  }
+
+  /** Acknowledgement is safe only after the exclusive, durable binding is visible to readers. */
+  async submit(
+    name: string,
+    key: string,
+    options?: {
+      revision: string;
+      accepted(runId: string): void;
+    },
+  ): Promise<Submission> {
+    const profile = this.workspace.profile(name);
+    const { config, policyPath, runners } = profile;
+    const { source, policy, revision } = profileFiles(profile);
+    if (options && options.revision !== revision) throw new RpcFault('stale_conflict');
+    const runId = submissionId(key);
+    const bindings = runnerBindings(runners);
+    const binding = {
+      key: runId,
+      inputDigest: digest(name),
+      // The existing stdio ledger binds the original policy text.
+      manifestDigest: digest([source, policy, bindings]),
+    };
+    const claim = this.claim(binding);
+    if (claim?.state === 'completed') return claim.result as Submission;
+    if (claim?.state !== 'new')
+      throw new RpcFault(
+        'driver_busy',
+        'Submission needs explicit reconciliation; not resubmitted',
+      );
+    const dataDir = join(this.workspace.root, 'runs', runId);
+    writeFileSync(join(this.workspace.root, 'bindings', runId), name, {
+      flag: 'wx',
+      mode: 0o600,
+      flush: true,
+    });
+    options?.accepted(runId);
+    const status = await executeWorkflowHost({
+      action: 'run',
+      expectedProfile: digest([source, digest(policy), bindings]),
+      runId,
+      dataDir,
+      config,
+      policyPath,
+      runners,
+    });
+    const response = { engine: 'langgraph' as const, runId, status };
+    this.receipts.finishTask(binding, response);
+    return response;
+  }
+
+  async decide(runId: string, approval: string, decision: 'approve' | 'reject', key: string) {
+    const { owner } = this.workspace.binding(runId);
+    const binding = {
+      key: digest(['stdio/decision/v1', runId, key]),
+      inputDigest: digest([approval, decision]),
+      manifestDigest: digest(runId),
+    };
+    const previous = this.claim(binding, false);
+    if (previous?.state === 'completed') return previous.result;
+    if (previous) throw new RpcFault('driver_busy', 'Decision needs reconciliation; not reapplied');
+    const status = await executeWorkflowHost({
+      action: 'decide',
+      approval,
+      decision,
+      ...owner,
+      claimDecision: () => {
+        if (this.claim(binding)?.state !== 'new') throw new RpcFault('driver_busy');
+      },
+    });
+    this.receipts.finishTask(binding, status);
+    return status;
+  }
+}

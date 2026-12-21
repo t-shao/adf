@@ -21,7 +21,17 @@ For agent tasks the host adds `"runners":{"codex":{"executable":"/absolute/path/
 to the profile. Check `approval.value.kind == "agent_execution"` and inspect
 `approval.value.runner` (ID and version) together with the requested task before deciding.
 
-This is a single-owner local subprocess, not a remote or multi-user service.
+To view the same history, open `adf web --registry profiles.json --data-dir DIR --open`.
+Optional profile fields `title` (up to 80 characters) and `description` (up to 320) are public display text.
+Separate stdio clients may advance different runs concurrently. The workbench can
+read or act while those clients stay connected, subject to [web permissions](../docs/design/workflow-host.md#本机工作台).
+Use `workflow.locate` with the original `idempotencyKey` to find a registered
+`runId` and `profile` after losing a connection. Registration alone does not
+prove execution. Reconcile pending work with `workflow.status` before resuming.
+A second writer for an active run receives `driver_busy`.
+Both transports use the same bindings, receipts and private directory.
+
+This local subprocess has one owner.
 The conformance test drops a committed submit and approval reply, reconnects with the old
 keys, and verifies one run, four supervised attempts and the artifact digest.
 Event cursors and the legacy Inspector are not supported here.

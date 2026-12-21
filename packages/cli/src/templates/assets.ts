@@ -16,9 +16,20 @@ export interface LocalTemplateFile {
 }
 
 export interface TemplateOptions {
-  /** The caller owns path resolution and authorization. Web must use uploaded bytes. */
+  /** Only the host resolves owner-configured files. */
   readonly readFile?: (path: string) => Uint8Array;
   readonly resolveRelease?: (role: string, node: ExecStepNode, id: string) => Revision;
+}
+
+export function templateInput(value: unknown, path: string) {
+  const input = object(value, path, ['text', 'path']);
+  if (Object.keys(input).length !== 1)
+    throw new Error(`${path}: specify exactly one of text or path`);
+  if (Object.hasOwn(input, 'text')) {
+    if (typeof input.text !== 'string') throw new Error(`${path}.text: expected a string`);
+    return { text: input.text };
+  }
+  return { path: string(input.path, `${path}.path`) };
 }
 
 export class TemplateAssets {
@@ -56,15 +67,9 @@ export class TemplateAssets {
   }
 
   input(value: unknown, path: string): string {
-    const input = object(value, path, ['text', 'path']);
-    if (Object.keys(input).length !== 1) {
-      throw new Error(`${path}: specify exactly one of text or path`);
-    }
-    if (Object.hasOwn(input, 'text')) {
-      if (typeof input.text !== 'string') throw new Error(`${path}.text: expected a string`);
-      return this.text(input.text);
-    }
-    const localPath = string(input.path, `${path}.path`);
+    const input = templateInput(value, path);
+    if (input.text !== undefined) return this.text(input.text);
+    const localPath = input.path;
     if (!this.options.readFile) {
       throw new Error(`${path}: local file requires a file resolver (${localPath})`);
     }

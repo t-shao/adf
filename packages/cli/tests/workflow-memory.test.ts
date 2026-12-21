@@ -11,6 +11,8 @@ import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { generatorNode } from '../src/templates/workflow.js';
 import { inspectorSnapshot } from '../src/web/inspector.js';
+import { readCatalog } from '../src/web/ui/approval.js';
+import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
 
 const topics = ['parser'];
@@ -143,6 +145,59 @@ esac
       const visible = inspectorSnapshot(waiting);
       expect(visible.releases).toEqual(waiting.releases);
       expect(JSON.stringify(visible)).not.toContain('failing token');
+      const grants = { run: false, decide: false, cancel: false, resume: false };
+      const snapshot = await new Workbench(options, grants).read('current', true);
+      expect(snapshot).toMatchObject({
+        phase: 'waiting_approval',
+        releases: { diagnose: release.id },
+        memory: {
+          roles: expect.arrayContaining([
+            expect.objectContaining({ role: 'diagnose', entries: 1 }),
+          ]),
+        },
+      });
+      expect(snapshot).not.toHaveProperty('review');
+      for (const secret of [
+        root,
+        'failing token',
+        'parser feedback',
+        'details-only',
+        'synthetic-noncredential',
+      ])
+        expect(JSON.stringify(snapshot)).not.toContain(secret);
+      const inspector = new Workbench(options, { ...grants, decide: true });
+      const actionable = await inspector.read('current', true);
+      expect(actionable.review).toMatchObject({
+        agent: {
+          skills: [expect.stringContaining('Include the token offset.')],
+          memories: expect.arrayContaining([expect.stringContaining('details-only')]),
+        },
+      });
+      const approval = actionable.review;
+      if (!approval || !('agent' in approval)) throw new Error('Expected an agent approval');
+      const { agent } = approval;
+      const catalog = readCatalog(agent);
+      expect(catalog?.entries).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('details-only') }),
+      ]);
+      expect(catalog?.raw).toBe(agent.memories.at(-1));
+      expect(readCatalog({ ...agent, inputs: [] })).toBeUndefined();
+      expect(
+        readCatalog({ ...agent, memories: [...agent.memories, 'other format'] }),
+      ).toBeUndefined();
+      const program = readFileSync(executable, 'utf8');
+      writeFileSync(executable, program.replace('exit 22', 'exit 23'));
+      expect((await inspector.dashboard()).runs[0]?.phase).toBe('unavailable');
+      await expect(inspector.read('current', true)).rejects.toThrow(/policy changed/);
+      await expect(
+        inspector.act('current', 'decide', {
+          key: 'changed',
+          approval: waiting.approval!.id!,
+          decision: 'approve',
+        }),
+      ).rejects.toThrow(/policy changed/);
+      writeFileSync(executable, program);
+      expect((await inspector.read('current', true)).review).toEqual(actionable.review);
       rsi.rollback(release.id, decision);
       await expect(start('stale')).rejects.toThrow(/inactive/);
       expect(await executeWorkflowHost({ ...options, action: 'status' })).toEqual(waiting);

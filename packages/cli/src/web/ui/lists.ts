@@ -1,0 +1,279 @@
+import type { Dashboard, Preset, RunSummary } from '../contracts.js';
+import { badge, button, el, empty, heading, icon, link, symbol, writeButton } from './elements.js';
+import {
+  needsAttention,
+  outcome,
+  phaseName,
+  time,
+  title,
+  tone,
+  workflowNames,
+} from './language.js';
+
+export interface Filter {
+  query: string;
+  status: string;
+}
+
+export type OpenPreset = (preset?: Preset) => void;
+
+export function preferred(runs: RunSummary[], filter: Filter, selected?: string) {
+  const visible = filterRuns(runs, filter);
+  const previous = visible.find(run => run.id === selected);
+  return (
+    previous ??
+    visible.find(needsAttention) ??
+    visible.find(run => tone(run) === 'live') ??
+    visible[0]
+  );
+}
+
+function taskRow(run: RunSummary, selected?: string) {
+  const item = link(
+    `run/${run.id}`,
+    'queue-item',
+    el('strong', '', title(run)),
+    badge(run),
+    el('span', 'muted', outcome(run)),
+    el('time', 'muted', time(run.updated, 'full')),
+  );
+  item.id = `task-${run.id}`;
+  item.title = `${title(run)} · ${time(run.updated, 'full')}`;
+  if (run.id === selected) item.setAttribute('aria-current', 'page');
+  return el('li', '', item);
+}
+
+const filters: Record<string, string> = {
+  all: '全部状态',
+  wait: '待我处理',
+  live: '进行中',
+  good: '已完成',
+  short: '未达目标',
+  bad: '异常',
+  neutral: '已停止或拒绝',
+};
+
+export function filterRuns(runs: RunSummary[], filter: Filter) {
+  const query = filter.query.trim().toLowerCase();
+  return runs.filter(
+    run =>
+      (filter.status === 'all' ||
+        (filter.status === 'wait' ? needsAttention(run) : tone(run) === filter.status)) &&
+      [title(run), run.workflow ? workflowNames[run.workflow] : '', phaseName(run), outcome(run)]
+        .join(' ')
+        .toLowerCase()
+        .includes(query),
+  );
+}
+
+function searchBox(name: string, placeholder = name) {
+  const input = el('input');
+  input.type = 'search';
+  input.placeholder = placeholder;
+  input.setAttribute('aria-label', name);
+  return { input, label: el('label', 'search', icon('search', 17), input) };
+}
+
+function taskGroups(
+  content: HTMLElement,
+  results: RunSummary[],
+  waiting: string,
+  selected?: string,
+) {
+  const groups: [string, RunSummary[]][] = [
+    [waiting, results.filter(needsAttention)],
+    ['进行中', results.filter(run => tone(run) === 'live')],
+    ['运行历史', results.filter(run => !needsAttention(run) && tone(run) !== 'live')],
+  ];
+  for (const [name, entries] of groups) {
+    if (!entries.length) continue;
+    const list = el('ul');
+    for (const run of entries) list.append(taskRow(run, selected));
+    content.append(el('h3', 'queue-section', name, el('span', '', entries.length)), list);
+  }
+}
+
+/** Keep the actual input nodes mounted while polling or switching tasks. */
+export function taskQueue(filter: Filter) {
+  let runs: RunSummary[] = [];
+  let selected: string | undefined;
+  let waiting = '待处理';
+  let openPreset: OpenPreset;
+  const panel = el('aside', 'queue');
+  panel.id = 'tasks';
+  panel.setAttribute('aria-label', '任务列表');
+  const { input: search, label } = searchBox('搜索任务');
+  search.id = 'search';
+  search.value = filter.query;
+  const select = el('select');
+  select.id = 'select-status';
+  select.setAttribute('aria-label', '筛选状态');
+  for (const [value, label] of Object.entries(filters)) select.add(new Option(label, value));
+  select.value = filter.status;
+  const waitOption = Array.from(select.options).find(item => item.value === 'wait')!;
+  const content = el('div', 'queue-content');
+  const count = el('span', 'count');
+  count.setAttribute('aria-live', 'polite');
+  const start = writeButton('新建任务', () => openPreset(), 'button primary', 'plus', 'start');
+  const title = el('div', 'section-heading');
+  const controls = el('div', 'toolbar', label, select);
+  function clear() {
+    search.value = '';
+    select.value = 'all';
+    change();
+    search.focus();
+  }
+  function render() {
+    const results = filterRuns(runs, filter);
+    count.textContent =
+      results.length === runs.length ? String(runs.length) : `${results.length} / ${runs.length}`;
+    content.replaceChildren();
+    const current = runs.find(item => item.id === selected);
+    if (current && !results.includes(current)) {
+      content.append(
+        el('h3', 'queue-section', '当前任务 · 不在筛选结果中'),
+        el('ul', '', taskRow(current, selected)),
+      );
+    }
+    if (!results.length) {
+      content.append(
+        runs.length
+          ? empty('没有匹配的任务', '试试其他关键词或清除筛选条件。', button('清除筛选', clear))
+          : empty(
+              '还没有任务',
+              '从已配置的预设开始第一次运行。',
+              link('presets', 'button', '浏览预设'),
+            ),
+      );
+      return;
+    }
+    taskGroups(content, results, waiting, selected);
+  }
+  function change() {
+    filter.query = search.value;
+    filter.status = select.value;
+    render();
+    content.scrollTop = 0;
+  }
+  search.oninput = change;
+  select.onchange = change;
+  search.onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      const next = preferred(runs, filter);
+      if (next) location.hash = `/run/${next.id}`;
+    }
+  };
+  panel.append(title, controls, content);
+  return {
+    panel,
+    update(data: Dashboard, open: OpenPreset, id?: string) {
+      openPreset = open;
+      runs = data.runs;
+      selected = id;
+      const heading = el(id ? 'h2' : 'h1', '', '任务列表', count);
+      title.replaceChildren(heading);
+      if (data.grants.run && data.access === 'write' && data.presets.some(item => item.revision))
+        title.append(start);
+      waiting =
+        data.access === 'write' && (data.grants.decide || data.grants.resume)
+          ? '待我处理'
+          : '待处理';
+      waitOption.text = waiting;
+      const offset = content.scrollTop;
+      render();
+      content.scrollTop = offset;
+    },
+  };
+}
+
+function presetRows(presets: Preset[], open: OpenPreset, enabled: boolean, dialog: boolean) {
+  const list = el('ul', 'presets');
+  for (const preset of presets) {
+    const pick = writeButton('选择', () => open(preset), 'button small', undefined, 'start');
+    pick.setAttribute('aria-label', `选择${preset.title}`);
+    list.append(
+      el(
+        'li',
+        'preset-row',
+        symbol(preset.workflow),
+        el(
+          'div',
+          'grow',
+          el(dialog ? 'h3' : 'h2', '', preset.title),
+          preset.description && el('p', 'muted', preset.description),
+          el(
+            'small',
+            'muted',
+            preset.workflow
+              ? `${workflowNames[preset.workflow]} · 最多 ${preset.limit} 轮${preset.agent ? ' · 逐步授权助手' : ''}`
+              : preset.issue === 'runner'
+                ? '助手未获本机授权，请检查运行配置。'
+                : '预设暂不可用，请检查本机模板和权限文件。',
+          ),
+        ),
+        enabled && preset.revision && pick,
+      ),
+    );
+  }
+  return list;
+}
+
+export function presetList(presets: Preset[], open: OpenPreset, enabled: boolean, dialog = false) {
+  const list = presetRows(presets, open, enabled, dialog);
+  const panel = el('div', 'preset-browser');
+  if (presets.length > 5) {
+    const { input: search, label } = searchBox('搜索预设', '搜索预设名称或说明');
+    const rows = Array.from(list.children, (row, index) => {
+      const { title, description, workflow } = presets[index]!;
+      const text = [title, description, workflow && workflowNames[workflow]]
+        .join(' ')
+        .toLowerCase();
+      return { row, text };
+    });
+    const hint = el('p', 'muted', '没有匹配的预设，请换一个关键词。');
+    hint.setAttribute('role', 'status');
+    hint.hidden = true;
+    search.oninput = () => {
+      const query = search.value.trim().toLowerCase();
+      let found = 0;
+      for (const { row, text } of rows) {
+        const match = text.includes(query);
+        row.toggleAttribute('hidden', !match);
+        if (match) found++;
+      }
+      hint.hidden = found > 0;
+      list.scrollTop = 0;
+    };
+    search.onkeydown = event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      // Prevent Enter from activating the newly focused close button in the next dialog.
+      event.preventDefault();
+      const matches = list.querySelectorAll<HTMLButtonElement>('li:not([hidden]) button:enabled');
+      if (matches.length === 1) matches[0]!.click();
+    };
+    panel.append(label, hint);
+  }
+  panel.append(list);
+  return panel;
+}
+
+export function presetsPage(data: Dashboard, open: OpenPreset, firstRun = false) {
+  const enabled = data.grants.run && data.access === 'write';
+  const ready = enabled && data.presets.some(item => item.revision);
+  const headline = firstRun ? (ready ? '开始第一个任务' : '还没有任务') : '任务预设';
+  return el(
+    'div',
+    'preset-page',
+    heading(headline),
+    firstRun &&
+      ready &&
+      el('p', 'muted preset-hint', '选择一项预设，确认后开始运行。进展和结果会显示在这里。'),
+
+    !data.grants.run &&
+      el('p', 'muted preset-hint', '本次会话仅可浏览预设。启动任务需要本机授权。'),
+    data.presets.length
+      ? presetList(data.presets, open, enabled)
+      : empty('还没有可用预设', '请在本机登记任务配置和执行规则，再打开工作台。'),
+  );
+}

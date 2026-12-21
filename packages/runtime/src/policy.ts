@@ -276,10 +276,13 @@ export function deploymentOf(policy: HostPolicy): 'standard' | Deployment {
   return 'standard';
 }
 
-export function loadHostPolicy(path: string): HostPolicy {
+/** Bind the host policy to the exact file text used for validation, without reopening it. */
+export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDigest: string } {
+  let source: string;
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, 'utf8'));
+    source = readFileSync(path, 'utf8');
+    raw = JSON.parse(source);
   } catch {
     throw new Error('Unable to read host policy JSON');
   }
@@ -352,6 +355,7 @@ export function loadHostPolicy(path: string): HostPolicy {
     return trusted ? { permissionPolicy: { trustedExecution: true } } : {};
   };
   return {
+    sourceDigest: computeCanonicalDigest(source),
     policy,
     allowsExecutionNode,
     debugCredentials,

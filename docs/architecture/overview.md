@@ -8,7 +8,7 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 
 ## 一次运行如何推进
 
-1. **准入。** [Workflow Host](../../packages/cli/src/workflow-host.ts) 读取模板参数和宿主策略，核验节点、策略摘要和可执行文件。CLI 与 Python stdio 共用这个入口。Inspector 默认只读，审批、取消各自需要显式授权。配置、提案和客户端不能指定任意图代码或授予权限。
+1. **准入。** [Workflow Host](../../packages/cli/src/workflow-host.ts) 读取模板参数和宿主策略，核验节点、策略摘要和可执行文件。CLI、Python stdio 和[本机工作台](../design/workflow-host.md#本机工作台)共用这个入口。工作台默认只读，启动、审批、继续与停止独立授权。配置、提案和客户端不能指定任意图代码或授予权限。
 2. **调度。** [compiler-opt](../../packages/runtime/src/workflow/compiler-opt.ts) 依次准备基线、生成、评测、选优，按条件继续或消费胜者。[bug-triage](../../packages/runtime/src/workflow/bug-triage.ts) 在复现和诊断后等待审核，再进入有界修复循环。只有 LangGraph 决定下一条边。YAML 提供参数，图定义只写一次。
 3. **执行。** [工作流操作](../../packages/runtime/src/workflow/worker-operations.ts) 将角色、任务键、节点和输入引用交给 `WorkerPort`。TaskWorker 通过 [Compiler](../../packages/runtime/src/compiler.ts) 和 [PluginRegistry](../../packages/runtime/src/plugins/registry.ts) 校验配置、编译信封。Codex 在启动前逐步确认摘要。受信插件通过宿主能力访问受管进程、工作区和 CAS。
 4. **回传。** 后端提交回执，操作层核对输出、生产者和血缘，再把结果交还图。评测节点同样使用受监管执行。普通工作流可以直接结束，无需 A/B 配置。
@@ -36,7 +36,7 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 
 [组件总览](../../README.md#分层组件架构)按职责分层。扩展时先定位流程、能力适配、执行环境或评测标准中需要变化的部分。
 
-- L1 CLI、stdio、Inspector 将请求交给 L2 Workflow Host。JS/TS 嵌入方也可以通过 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 组合组件，此时由嵌入方承担宿主授权和审批责任。
+- L1 CLI、stdio、工作台将请求交给 L2 Workflow Host。工作台与 stdio 共用[本机工作区](../../packages/cli/src/workspace.ts)中的登记表和幂等回执。工作区锁只保护首次初始化，执行锁按运行隔离。浏览器仅使用[视图数据](../../packages/cli/src/web/contracts.ts)，时间线从当前检查点的父链读取。JS/TS 嵌入方也可以通过 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 组合组件，此时由嵌入方承担宿主授权和审批责任。
 - L3 工作流通过 `WorkflowWorker` 请求任务。启用反馈时，[`WorkflowMemory`](../../packages/runtime/src/workflow/feedback.ts) 负责绑定输入、核对产物和提交验证结果。L4 的 `TaskWorker` 负责核对任务身份、调用编译器、检查回执与产物。它依赖 `ExecutionBackend` 契约，进程监管和工作区管理留在本机后端。
 - L5 共享版本化引用和持久化证据。资产存储在按内容寻址的 CAS 中，运行清单和执行信封绑定输入。流程恢复读取图检查点，外部操作核对回执，受控实验复核产物与报告。
 - [项目宿主](../../packages/runtime/src/host/project.ts) 组合 [Memory](../design/workflow-memory.md) 和 [RSI](../design/workflow-rsi.md)。两者共享[开发证据](../../packages/runtime/src/host/feedback/evidence.ts)，保持同一事务内的复核和发布。Memory 按角色冻结目录与详情，Agent 适配器只获得目录授权和只读 Recall 工具。状态与 Inspector 区分选入目录、实际读取、拒绝和反馈写入。

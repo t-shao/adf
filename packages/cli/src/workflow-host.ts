@@ -1,9 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
@@ -51,15 +56,17 @@ import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { TemplateAssets } from './templates/assets.js';
 import { bugTriageExecutionNodes } from './templates/bug-triage.js';
 import { compilerOptExecution } from './templates/compiler-opt.js';
-import { choice, object, positiveInteger, validateJson } from './templates/validation.js';
-import { parseTemplateYaml } from './templates/yaml.js';
+import { choice } from './templates/validation.js';
+import { parseWorkflowTemplate } from './templates/workflow.js';
+import { inspectGraph } from './workflow-inspection.js';
 
 const version = 'adf.workflow-manifest/v1';
 const usage =
   'adf run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
   'adf status|resume|cancel --data-dir DIR --policy FILE\n' +
   'adf decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
-  'adf web --data-dir DIR --policy FILE [--open] [--allow-decisions] [--allow-cancel]\n' +
+  'adf web --data-dir DIR --policy FILE [--open] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
+  'adf web --registry FILE --data-dir DIR [--allow-run] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
   'adf serve-stdio --registry FILE --data-dir DIR\n' +
   'adf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\n' +
   `Agents require --runner-executable ID=ABSOLUTE_PATH.\n`;
@@ -77,42 +84,30 @@ export function parseRunnerFlags(flags: readonly string[] = []): RunnerGrants {
   return Object.fromEntries(runners);
 }
 
+type Fingerprints = Map<string, { version: string; digest: string }>;
+
 export function runnerBindings(runners: RunnerGrants) {
+  return bindRunners(runners);
+}
+
+function bindRunners(runners: RunnerGrants, cache?: Fingerprints) {
   return Object.fromEntries(
     Object.entries(runners).map(([id, { executable }]) => {
       const { version } = admittedRunner(id);
-      if (!executable || resolve(executable) !== executable || !lstatSync(executable).isFile())
+      if (!executable || resolve(executable) !== executable)
         throw new Error('Agent requires an absolute path to a regular executable');
-      return [id, { version, executable, digest: executableFingerprint(executable) }];
+      return [id, { version, executable, digest: executableFingerprint(executable, cache) }];
     }),
   );
 }
 
-function readWorkflow(path: string, runners: RunnerGrants, owner?: MemoryPolicy) {
-  const file = resolve(path);
-  const config = parseTemplateYaml(readFileSync(file, 'utf8'));
-  validateJson(config);
-  const raw = object(config, 'config');
-  const kind = choice(raw.template, 'template', ['bug-triage', 'compiler-opt'] as const);
-  object(config, 'config', [
-    'template',
-    'budget',
-    'input',
-    'parameters',
-    'runMode',
-    ...(kind === 'bug-triage'
-      ? ['reproduce', 'diagnose', 'fix', 'verify']
-      : ['generator', 'evalSpec', 'routerThreshold']),
-  ]);
-  if (raw.runMode !== undefined && raw.runMode !== 'debug')
-    throw new Error('Workflow host requires debug mode');
-  if (Object.keys(object(raw.parameters ?? {}, 'parameters')).length)
-    throw new Error('Workflow host does not support extra template parameters yet');
-  const maxIterations = positiveInteger(
-    object(raw.budget, 'budget', ['maxIterations']).maxIterations,
-    'maxIterations',
-  );
-  if (maxIterations > 64) throw new Error('Workflow budget cannot exceed 64 iterations');
+function readWorkflow(
+  file: string,
+  sourceText: string,
+  runners: RunnerGrants,
+  owner?: MemoryPolicy,
+) {
+  const { raw, kind, maxIterations } = parseWorkflowTemplate(sourceText);
   const assets = new TemplateAssets({
     resolveRelease(role, node, id) {
       if (!owner) throw new Error('RSI release requires an owner project');
@@ -147,7 +142,7 @@ function readWorkflow(path: string, runners: RunnerGrants, owner?: MemoryPolicy)
   const pins = Object.keys(assets.releases).length ? { releases: assets.releases } : {};
   return { descriptor: { source, maxIterations, steps, ...pins }, assets };
 }
-type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
+export type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
 type Steps = Descriptor['steps'];
 function workerNodes(steps: Steps) {
   return steps.kind === 'bug-triage'
@@ -302,11 +297,20 @@ function workflowWorker(
 }
 
 type Action = 'run' | 'status' | 'resume' | 'decide' | 'cancel';
-type ReviewArgs = { action: Action; approval?: string; decision?: 'approve' | 'reject' };
+type ReviewArgs = {
+  action: Action;
+  approval?: string;
+  decision?: 'approve' | 'reject';
+  claimDecision?: () => void;
+};
+
+function decisionBinding(runId: string, manifestDigest: string, value: unknown) {
+  return { key: runId, inputDigest: digest(value), manifestDigest };
+}
 
 async function advanceReview(
   snapshot: StateSnapshot,
-  { action, approval, decision }: ReviewArgs,
+  { action, approval, decision, claimDecision }: ReviewArgs,
   saver: SqliteSaver,
   config: { configurable: { thread_id: string } },
   receipts: ReceiptStore,
@@ -321,9 +325,14 @@ async function advanceReview(
     throw new RpcFault('stale_conflict', 'Stale approval');
   if (gate) {
     if (!gate.id) throw new Error('Approval has no interrupt identity');
-    const binding = { key: runId, inputDigest: digest(gate.value), manifestDigest };
+    const binding = decisionBinding(runId, manifestDigest, gate.value);
     const revision = gate.id;
-    if (decision) receipts.recordDecision(binding, revision, decision);
+    if (decision) {
+      if (claimDecision && receipts.readDecision(binding, revision))
+        throw new RpcFault('stale_conflict', 'Decision already recorded. Resume the run.');
+      claimDecision?.();
+      receipts.recordDecision(binding, revision, decision);
+    }
     const recorded = receipts.readDecision(binding, revision);
     if (recorded) {
       const response = { ...(gate.value as object), decision: recorded };
@@ -380,25 +389,29 @@ async function triage(
   }
   const gate = snapshot.tasks.flatMap(task => task.interrupts)[0];
   return {
-    runId,
-    workflow: descriptor.steps.kind,
-    status: gate ? 'waiting_approval' : (snapshot.values.outcome ?? 'pending'),
-    ...(!gate && snapshot.next.length === 1 ? { nextStage: snapshot.next[0] } : {}),
-    ...(gate
-      ? {
-          approval: {
-            id: gate.id,
-            value: gate.value,
-            ...(!reviewAgent(gate.value) && snapshot.values.diagnosis
-              ? { diagnosis: await port.resolveIdentity(snapshot.values.diagnosis) }
-              : {}),
-          },
-        }
-      : {}),
-    ...(snapshot.values.candidate &&
-    ['verified', 'budget_exhausted'].includes(snapshot.values.outcome)
-      ? { candidate: await port.resolveIdentity(snapshot.values.candidate) }
-      : {}),
+    snapshot,
+    history: () => graph.getStateHistory(config, { limit: config.recursionLimit + 2 }),
+    result: {
+      runId,
+      workflow: descriptor.steps.kind,
+      status: gate ? 'waiting_approval' : (snapshot.values.outcome ?? 'pending'),
+      ...(!gate && snapshot.next.length === 1 ? { nextStage: snapshot.next[0] } : {}),
+      ...(gate
+        ? {
+            approval: {
+              id: gate.id,
+              value: gate.value,
+              ...(!reviewAgent(gate.value) && snapshot.values.diagnosis
+                ? { diagnosis: await port.resolveIdentity(snapshot.values.diagnosis) }
+                : {}),
+            },
+          }
+        : {}),
+      ...(snapshot.values.candidate &&
+      ['verified', 'budget_exhausted'].includes(snapshot.values.outcome)
+        ? { candidate: await port.resolveIdentity(snapshot.values.candidate) }
+        : {}),
+    },
   };
 }
 
@@ -450,13 +463,17 @@ async function optimize(
   snapshot = await graph.getState(config);
   const gate = snapshot.tasks.flatMap(task => task.interrupts)[0];
   return {
-    runId,
-    workflow: steps.kind,
-    status: gate ? 'waiting_approval' : (snapshot.values.endReason ?? 'pending'),
-    ...(gate ? { approval: { id: gate.id, value: gate.value, diagnosis: undefined } } : {}),
-    ...(snapshot.next.length === 1 ? { nextStage: snapshot.next[0] } : {}),
-    ...(snapshot.values.incumbent ? { winner: snapshot.values.incumbent } : {}),
-    ...(snapshot.values.consumed ? { consumed: snapshot.values.consumed } : {}),
+    snapshot,
+    history: () => graph.getStateHistory(config, { limit: config.recursionLimit + 2 }),
+    result: {
+      runId,
+      workflow: steps.kind,
+      status: gate ? 'waiting_approval' : (snapshot.values.endReason ?? 'pending'),
+      ...(gate ? { approval: { id: gate.id, value: gate.value, diagnosis: undefined } } : {}),
+      ...(snapshot.next.length === 1 ? { nextStage: snapshot.next[0] } : {}),
+      ...(snapshot.values.incumbent ? { winner: snapshot.values.incumbent } : {}),
+      ...(snapshot.values.consumed ? { consumed: snapshot.values.consumed } : {}),
+    },
   };
 }
 
@@ -514,24 +531,61 @@ export interface WorkflowHostRequest extends ReviewArgs {
   readonly policyPath: string;
   readonly dataDir: string;
   readonly config?: string;
+  /** Checked against the files actually parsed and executable bindings used for this run. */
+  readonly expectedProfile?: string;
   readonly runId?: string;
   readonly runners?: RunnerGrants;
 }
 
 /** Shared by the trusted local CLI and owner-configured stdio transport. */
 export async function executeWorkflowHost(request: WorkflowHostRequest) {
-  const { action, policyPath, dataDir, config, approval, decision } = request;
+  return (await performWorkflow(request)).status;
+}
+
+export type WorkflowOwner = Pick<
+  WorkflowHostRequest,
+  'dataDir' | 'policyPath' | 'runners' | 'runId'
+>;
+
+/** Reuse executable digests only while inspecting one local workspace. Writes always hash afresh. */
+export class WorkflowInspector {
+  private readonly fingerprints: Fingerprints = new Map();
+
+  async read(owner: WorkflowOwner, history = false) {
+    const { status, inspection } = await performWorkflow(
+      { ...owner, action: 'status' },
+      { history, fingerprints: this.fingerprints },
+    );
+    if (!inspection) throw new Error('Workflow state unavailable');
+    return { status, inspection };
+  }
+}
+
+async function performWorkflow(
+  request: WorkflowHostRequest,
+  inspect?: { history: boolean; fingerprints: Fingerprints },
+) {
+  const { action, policyPath, dataDir, config } = request;
   if ((action === 'run') !== Boolean(config)) throw new Error('Run requires its admitted profile');
   const policy = loadHostPolicy(policyPath);
   const runners = request.runners ?? {};
   if (deploymentOf(policy) !== 'standard')
     throw new Error('Agent requires an explicit standard owner policy');
   validateRunnerCredentials(policy.debugCredentials, runners);
-  const bindings = runnerBindings(runners);
-  const policyDigest = digest(readFileSync(policyPath, 'utf8'));
+  const bindings = bindRunners(runners, action === 'status' ? inspect?.fingerprints : undefined);
+  const policyDigest = policy.sourceDigest;
   const requestedId = request.runId ?? 'workflow-run';
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(requestedId)) throw new Error('Invalid run identity');
-  const initial = config ? readWorkflow(config, runners, policy.memory) : undefined;
+  const initial = config ? loadTemplate(resolve(config)) : undefined;
+  function loadTemplate(file: string) {
+    const source = readFileSync(file, 'utf8');
+    if (
+      request.expectedProfile &&
+      digest([source, policyDigest, bindings]) !== request.expectedProfile
+    )
+      throw new RpcFault('stale_conflict', 'Profile changed before dispatch');
+    return readWorkflow(file, source, runners, policy.memory);
+  }
   if (initial && !policy.memory && memoryRequest(initial.descriptor, requestedId)) {
     throw new Error('Memory requires an owner policy');
   }
@@ -555,7 +609,8 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
   }
   const readOnly = action === 'status' || action === 'cancel';
   const lock = readOnly ? undefined : FileLock.tryAcquire(join(dir, 'host.lock'));
-  if (!readOnly && !lock) throw new Error('Workflow directory has an active owner');
+  if (!readOnly && !lock)
+    throw new RpcFault('driver_busy', 'Workflow directory has an active owner');
   try {
     const blobs = new BlobStore(dir, [], readOnly);
     if (initial) {
@@ -589,6 +644,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
     };
     if (
       manifest.version !== version ||
+      (request.runId !== undefined && manifest.runId !== request.runId) ||
       manifest.policyDigest !== policyDigest ||
       canonicalJson(manifest.runners) !== canonicalJson(bindings)
     )
@@ -636,17 +692,19 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
         evidence = await worker.queryRun(runId);
       }
       const cancelled = evidence.cancellation;
-      if (cancelled) {
-        if (action !== 'cancel' && action !== 'status')
-          throw new RpcFault('stale_conflict', 'Run is fenced by cancellation');
+      if (cancelled && action !== 'cancel' && action !== 'status')
+        throw new RpcFault('stale_conflict', 'Run is fenced by cancellation');
+      const cancellation = cancelled && {
+        runId,
+        workflow: workflow.steps.kind,
+        status: cancelled,
+        nextStage: undefined,
+        approval: undefined,
+      };
+      if (cancellation && !inspect) {
         return {
-          runId,
-          workflow: workflow.steps.kind,
-          status: cancelled,
-          nextStage: undefined,
-          approval: undefined,
-          executions: evidence.executions,
-          ...memoryStatus(),
+          status: { ...cancellation, executions: evidence.executions, ...memoryStatus() },
+          inspection: undefined,
         };
       }
       const saver = SqliteSaver.fromConnString(graphPath);
@@ -664,7 +722,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
           manifestDigest,
           memory,
         );
-        const result =
+        const { result, snapshot, history } =
           workflow.steps.kind === 'bug-triage'
             ? await triage(
                 { ...workflow, steps: workflow.steps },
@@ -673,11 +731,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
                 receipts,
                 runId,
                 manifestDigest,
-                {
-                  action,
-                  ...(approval === undefined ? {} : { approval }),
-                  ...(decision === undefined ? {} : { decision }),
-                },
+                request,
                 memory,
               )
             : await optimize(
@@ -688,17 +742,30 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
                 runId,
                 receipts,
                 manifestDigest,
-                {
-                  action,
-                  ...(approval === undefined ? {} : { approval }),
-                  ...(decision === undefined ? {} : { decision }),
-                },
+                request,
                 memory,
               );
+        // A decision can be durable even when the checkpoint has not advanced yet.
+        const gate = inspect && !cancellation ? result.approval : undefined;
+        const decided =
+          gate?.id &&
+          receipts.readDecision(decisionBinding(runId, manifestDigest, gate.value), gate.id);
         return {
-          ...result,
-          ...memoryStatus(),
-          executions: (await worker.queryRun(runId)).executions,
+          status: {
+            ...(cancellation ?? result),
+            ...memoryStatus(),
+            executions: (await worker.queryRun(runId)).executions,
+          },
+          inspection: inspect
+            ? {
+                ...(await inspectGraph(
+                  workflow,
+                  snapshot,
+                  inspect.history ? history() : undefined,
+                )),
+                ...(decided ? { decisionRecorded: true } : {}),
+              }
+            : undefined,
         };
       } finally {
         saver.db.close();
@@ -711,24 +778,48 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
   }
 }
 
-function executableFingerprint(path: string) {
-  return createHash('sha256').update(readFileSync(path)).digest('hex');
+function executableFingerprint(path: string, cache?: Fingerprints) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const revision = () => {
+      const file = fstatSync(fd, { bigint: true });
+      if (!file.isFile())
+        throw new Error('Agent requires an absolute path to a regular executable');
+      return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('.');
+    };
+    const version = revision();
+    const saved = cache?.get(path);
+    if (saved?.version === version) return saved.digest;
+    const hash = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    for (;;) {
+      const bytes = readSync(fd, chunk);
+      if (!bytes) break;
+      hash.update(chunk.subarray(0, bytes));
+    }
+    if (revision() !== version) throw new Error('Agent executable changed during inspection');
+    const digest = hash.digest('hex');
+    cache?.set(path, { version, digest });
+    return digest;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export type WorkflowHostStatus = Awaited<ReturnType<typeof executeWorkflowHost>>;
 
 /** Export only artifacts published by the status result, not arbitrary CAS objects. */
-export function workflowOutputs(
-  status: WorkflowHostStatus,
-): { label: string; ref: ArtifactPointer }[] {
+type PublishedOutput = { kind: 'candidate' | 'report' | 'result'; ref: ArtifactPointer };
+export function workflowOutputs(status: WorkflowHostStatus): PublishedOutput[] {
   if ('candidate' in status && status.candidate)
-    return [{ label: 'Candidate', ref: status.candidate }];
+    return [{ kind: 'candidate', ref: status.candidate }];
   if (!('winner' in status) || !status.winner) return [];
-  const outputs = [
-    { label: 'Candidate', ref: status.winner.candidate.ref },
-    { label: 'Evaluation report', ref: status.winner.evaluation.ref },
-    ...('consumed' in status && status.consumed ? [{ label: 'Result', ref: status.consumed }] : []),
+  const outputs: PublishedOutput[] = [
+    { kind: 'candidate', ref: status.winner.candidate.ref },
+    { kind: 'report', ref: status.winner.evaluation.ref },
   ];
+  if ('consumed' in status && status.consumed)
+    outputs.push({ kind: 'result', ref: status.consumed });
   return outputs.filter(
     (item, index) => outputs.findIndex(other => other.ref.digest === item.ref.digest) === index,
   );

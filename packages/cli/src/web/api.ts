@@ -1,0 +1,113 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { RpcFault } from '@adf/protocol';
+import { send } from './session.js';
+import type { Workbench } from './workbench.js';
+
+export const maxDownloadBytes = 1024 * 1024;
+export function attachment(response: ServerResponse, bytes: Buffer) {
+  if (bytes.byteLength > maxDownloadBytes) return send(response, 413, 'Use the CLI for this file');
+  response.setHeader('Content-Disposition', 'attachment; filename="adf-output"');
+  return send(response, 200, bytes, 'application/octet-stream');
+}
+
+export async function jsonBody(request: IncomingMessage) {
+  if (request.headers['content-type'] !== 'application/json') return;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 1024) return;
+    chunks.push(chunk);
+  }
+  const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  return value as Record<string, unknown>;
+}
+
+export function readChoice(value: Record<string, unknown>) {
+  const { approval, decision } = value;
+  if (
+    typeof approval !== 'string' ||
+    approval.length === 0 ||
+    approval.length > 200 ||
+    (decision !== 'approve' && decision !== 'reject')
+  )
+    return;
+  return { approval, decision: decision as 'approve' | 'reject' };
+}
+
+function json(response: ServerResponse, value: unknown, status = 200) {
+  return send(response, status, JSON.stringify(value), 'application/json');
+}
+
+async function dispatch(request: IncomingMessage, response: ServerResponse, app: Workbench) {
+  const path = request.url ?? '';
+  const match = /^\/api\/workspace\/runs\/(current|[0-9a-f]{24})(?:\/(.*))?$/.exec(path);
+  const id = match?.[1];
+  const operation = match?.[2];
+  if (request.method === 'GET') {
+    if (path === '/api/workspace') return json(response, await app.dashboard());
+    if (!id) return send(response, 404, 'Not found');
+    if (!operation || operation === 'history')
+      return json(response, await app.read(id, operation === 'history'));
+    const other = /^compare\/([0-9a-f]{24})$/.exec(operation)?.[1];
+    if (other) return json(response, await app.compare(id, other));
+    const sha = /^artifact\/([0-9a-f]{64})$/.exec(operation)?.[1];
+    if (sha) return attachment(response, await app.artifact(id, sha, maxDownloadBytes));
+    return send(response, 404, 'Not found');
+  }
+  const action = path === '/api/workspace/runs' ? 'run' : operation;
+  if (
+    request.method !== 'POST' ||
+    (action !== 'run' && action !== 'resume' && action !== 'cancel' && action !== 'decide') ||
+    !app.grants[action] ||
+    (action === 'run' && id)
+  )
+    return send(response, 405, 'Method not allowed');
+  const body = await jsonBody(request).catch(() => undefined);
+  if (!body) return send(response, 400, 'Invalid body');
+  const length = Object.keys(body).length;
+  if (action === 'resume' || action === 'cancel') {
+    if (!id || length !== 0) return send(response, 400, 'Unexpected input');
+    await app.act(id, action);
+    return json(response, { id });
+  }
+  if (length !== 3 || typeof body.key !== 'string' || !/^[0-9a-f-]{36}$/.test(body.key))
+    return send(response, 400, 'Invalid request');
+  const key = `web/v1/${body.key}`;
+  if (action === 'run' && typeof body.profile === 'string' && typeof body.revision === 'string') {
+    return app.start(body.profile, body.revision, key, run => json(response, { id: run }, 202));
+  }
+  const choice = readChoice(body);
+  if (action === 'decide' && id && choice) {
+    await app.act(id, 'decide', { ...choice, key });
+    return json(response, { id });
+  }
+  return send(response, 400, 'Invalid request');
+}
+
+export async function workspaceRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  app: Workbench,
+) {
+  try {
+    await dispatch(request, response, app);
+  } catch (error) {
+    // A run may already have been acknowledged. Its binding remains available for reconciliation.
+    if (response.headersSent || response.destroyed) return;
+    const code = error instanceof RpcFault ? error.rpcError.data?.code : undefined;
+    if (code === 'blob_not_found' || code === 'run_not_found')
+      return send(response, 404, 'Not found');
+    if (
+      code === 'validation_failed' &&
+      error instanceof Error &&
+      error.message === 'blob_size_exceeded'
+    )
+      return send(response, 413, 'Use the CLI for this file');
+    if (code === 'invalid_params') return send(response, 400, 'Invalid request');
+    if (code === 'driver_busy') return json(response, { error: 'busy' }, 409);
+    if (code === 'stale_conflict') return json(response, { error: 'stale' }, 409);
+    return json(response, { error: 'unconfirmed' }, 409);
+  }
+}

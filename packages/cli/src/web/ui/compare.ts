@@ -1,0 +1,213 @@
+import type { Comparison, Dashboard, RunSummary } from '../contracts.js';
+import { badge, el, empty, heading, icon, iconButton, link, svg } from './elements.js';
+import { changeInScore, goal, measure, metricName, phaseName, time, title } from './language.js';
+
+function readable(run: RunSummary) {
+  return run.phase !== 'unavailable' && run.phase !== 'starting';
+}
+
+/** Preserve explicit choices. Never use score or the size of the delta to choose a baseline. */
+export function pair(runs: RunSummary[], current?: string, reference?: string) {
+  const options = runs.filter(readable);
+  const groups = new Map<string, RunSummary[]>();
+  for (const run of options) {
+    if (!run.comparisonGroup) continue;
+    const group = groups.get(run.comparisonGroup) ?? [];
+    group.push(run);
+    groups.set(run.comparisonGroup, group);
+  }
+  const right = current
+    ? options.find(run => run.id === current)
+    : (Array.from(groups.values()).find(group => group.length > 1)?.[0] ?? options[0]);
+  if (!right) return;
+  const peers = right.comparisonGroup
+    ? groups.get(right.comparisonGroup)?.filter(run => run !== right)
+    : undefined;
+  const others = options.filter(run => run !== right);
+  const left = reference
+    ? others.find(run => run.id === reference)
+    : (peers?.find(run => run.profile !== right.profile || run.limit !== right.limit) ??
+      peers?.[0] ??
+      others.find(run => run.profile === right.profile) ??
+      others.find(run => run.workflow === right.workflow) ??
+      others[0]);
+  return left ? { left: left.id, right: right.id } : undefined;
+}
+
+export function insights({ left, right, delta, same }: Comparison) {
+  if (!same.source || !same.evaluator || left.workflow !== right.workflow)
+    return '输入或验证规则不同，以下结果仅并列展示。';
+  if (right.workflow === 'bug-triage')
+    return left.phase === right.phase
+      ? `两次运行均为「${phaseName(right)}」。`
+      : `基准运行${phaseName(left)}，对照运行${phaseName(right)}。`;
+  if (
+    left.objective?.metric !== right.objective?.metric ||
+    left.objective?.direction !== right.objective?.direction
+  )
+    return '目标指标或优化方向不同，无法计算可比的差值。';
+  if (delta === undefined) return '两次运行都交付有效成绩后，才能计算差值。';
+  if (delta === 0) return `两次运行的最佳${metricName(right)}相同。`;
+  return `对照运行的${changeInScore(right, delta, left.score)}。`;
+}
+
+function scoreBars({ left, right, delta }: Comparison) {
+  if (
+    delta === undefined ||
+    left.score === undefined ||
+    right.score === undefined ||
+    left.score < 0 ||
+    right.score < 0 ||
+    Math.max(left.score, right.score) === 0
+  )
+    return;
+  const maximum = Math.max(left.score, right.score);
+  const graphic = el('div', 'score-bars');
+  graphic.setAttribute('role', 'img');
+  graphic.setAttribute('aria-label', `基准运行 ${measure(left)}，对照运行 ${measure(right)}`);
+  for (const run of [left, right]) {
+    const chart = svg('svg', { width: '100%', height: 10 });
+    chart.append(
+      svg('rect', {
+        width: `${(run.score! / maximum) * 100}%`,
+        height: 10,
+        rx: 3,
+        fill: 'currentColor',
+      }),
+    );
+    graphic.append(
+      el('span', '', run === left ? '基准' : '对照'),
+      chart,
+      el('strong', '', measure(run)),
+    );
+  }
+  return graphic;
+}
+
+function selector(
+  data: Dashboard,
+  run: RunSummary,
+  peer: RunSummary,
+  side: 'left' | 'right',
+  change: (id: string) => void,
+) {
+  const select = el('select');
+  select.id = `select-${side}`;
+  const matched = el('optgroup');
+  matched.label = '相同输入和评测规则';
+  const others = el('optgroup');
+  others.label = '其他运行';
+  for (const item of data.runs.filter(readable)) {
+    if (item.id === peer.id) continue;
+    const caption = `${title(item)} · ${phaseName(item)} · ${time(item.updated, 'full')}`;
+    const group =
+      peer.comparisonGroup && item.comparisonGroup === peer.comparisonGroup ? matched : others;
+    group.append(new Option(caption, item.id));
+  }
+  if (matched.childElementCount) select.append(matched);
+  if (others.childElementCount) select.append(others);
+  select.value = run.id;
+  select.onchange = () => change(select.value);
+  const label = side === 'left' ? '基准运行' : '对照运行';
+  return el('label', '', el('span', 'muted', label), select);
+}
+
+function comparisonTable({ left, right }: Comparison) {
+  const table = el('table', 'diff');
+  const name = (run: RunSummary, label: string) =>
+    el('th', '', link(`run/${run.id}`, 'text-link', label, icon('next', 14)));
+  table.append(
+    el('tr', '', el('th', '', '运行记录'), name(left, '查看基准'), name(right, '查看对照')),
+  );
+  function row(label: string, describe: (run: RunSummary) => string | HTMLElement) {
+    const header = el('th', '', label);
+    header.scope = 'row';
+    table.append(el('tr', '', header, el('td', '', describe(left)), el('td', '', describe(right))));
+  }
+  row('状态', badge);
+  row('使用轮次', run => (run.iteration === undefined ? '—' : `${run.iteration} / ${run.limit}`));
+  if (right.objective || left.objective) {
+    row('目标', run => (run.objective ? `${metricName(run)}${goal(run)}` : '—'));
+    row('最佳成绩', run => (run.score === undefined ? '—' : measure(run)));
+  }
+  return table;
+}
+
+function conditions({ same }: Comparison) {
+  const differences = el('section', 'differences', el('h2', '', '对比条件'));
+  const checks = {
+    source: '输入内容',
+    evaluator: '验证规则',
+    definition: '工作流配置',
+    memory: '经验快照',
+    releases: '指令版本',
+  };
+  for (const name of Object.keys(checks) as (keyof typeof checks)[]) {
+    const match = same[name];
+    const label = match === null ? '均未启用' : match ? '一致' : '不同';
+    differences.append(
+      el(
+        'div',
+        'facts',
+        checks[name],
+        el(
+          'span',
+          match === false ? 'warning' : 'muted',
+          match === true && icon('check', 14),
+          label,
+        ),
+      ),
+    );
+  }
+  return differences;
+}
+
+export function comparePage(data: Dashboard, result?: Comparison) {
+  const page = el('div', 'compare-page', heading('运行对比'));
+  if (!result) {
+    if (data.runs.filter(readable).length >= 2) {
+      page.append(
+        empty(
+          '选择的运行已不可用',
+          '任务可能已移出工作区。请重新选择要对比的记录。',
+          link('compare', 'button', '重新选择'),
+        ),
+      );
+      return page;
+    }
+    page.append(
+      empty(
+        '还没有可对比的运行',
+        '至少需要两条可读取的记录。可以从预设开始新任务，或稍后刷新。',
+        link('presets', 'button', '浏览预设'),
+      ),
+    );
+    return page;
+  }
+  const { left, right } = result;
+  const go = (first: string, second: string) => {
+    location.hash = `/compare/${second}/${first}`;
+  };
+  const swap = iconButton('交换两次运行', 'compare', () => go(right.id, left.id));
+  swap.id = 'swap';
+  const selectors = el(
+    'div',
+    'compare-choices',
+    selector(data, left, right, 'left', id => go(id, right.id)),
+    swap,
+    selector(data, right, left, 'right', id => go(left.id, id)),
+  );
+  const finding = el(
+    'section',
+    'compare-result',
+    el('h2', 'summary-sentence', insights(result)),
+    scoreBars(result),
+    el('p', 'muted', '仅展示历史结果。轮次、经验或运行环境都可能影响结果，无法据此确定原因。'),
+  );
+  page.append(
+    selectors,
+    el('div', 'comparison', finding, conditions(result)),
+    comparisonTable(result),
+  );
+  return page;
+}

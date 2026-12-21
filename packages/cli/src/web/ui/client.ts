@@ -1,0 +1,107 @@
+import type { Comparison, Dashboard, Preset, RunDetail } from '../contracts.js';
+
+export class RequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly reason?: string,
+  ) {
+    super(reason);
+  }
+}
+
+/** Storage may be blocked. URL credentials still work for the lifetime of this page. */
+function setting(store: 'localStorage' | 'sessionStorage', name: string, value?: string | null) {
+  try {
+    const storage = window[store];
+    if (value === null) storage.removeItem(name);
+    else if (value !== undefined) storage.setItem(name, value);
+    else return storage.getItem(name);
+  } catch {
+    // Keep the in-memory session and view when storage is unavailable.
+  }
+}
+
+export function developerMode(enabled?: boolean) {
+  const mode = enabled === undefined ? undefined : enabled ? 'dev' : 'daily';
+  return setting('localStorage', 'adf-view', mode) === 'dev';
+}
+
+export function endSession() {
+  setting('sessionStorage', 'adfInspectorToken', null);
+}
+
+export function startSession() {
+  const token = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (token) {
+    history.replaceState(null, '', location.pathname);
+    setting('sessionStorage', 'adfInspectorToken', token);
+    return token;
+  }
+  return setting('sessionStorage', 'adfInspectorToken');
+}
+
+export function client(token: string) {
+  async function request(path: string, body?: object, signal?: AbortSignal) {
+    // Bound reads, never auto-retry a write whose outcome is unknown.
+    if (!body && AbortSignal.any) {
+      const timeout = AbortSignal.timeout(15000);
+      signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    }
+    const response = await fetch(`/api/workspace${path}`, {
+      headers: {
+        'x-adf-session-token': token,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new RequestError(response.status, error?.error);
+    }
+    return response;
+  }
+  const get = async <T>(path: string, signal: AbortSignal): Promise<T> =>
+    (await request(path, undefined, signal)).json();
+  return {
+    dashboard: (signal: AbortSignal) => get<Dashboard>('', signal),
+    read: (id: string, history: boolean, signal: AbortSignal) =>
+      get<RunDetail>(`/runs/${id}${history ? '/history' : ''}`, signal),
+    compare: (left: string, right: string, signal: AbortSignal) =>
+      get<Comparison>(`/runs/${left}/compare/${right}`, signal),
+    start: async (preset: Preset): Promise<{ id: string }> =>
+      (
+        await request('/runs', {
+          profile: preset.name,
+          revision: preset.revision,
+          key: crypto.randomUUID(),
+        })
+      ).json(),
+    action: (
+      id: string,
+      operation: 'cancel' | 'resume' | 'decide',
+      input?: { approval: string; decision: 'approve' | 'reject' },
+    ) => request(`/runs/${id}/${operation}`, input ? { ...input, key: crypto.randomUUID() } : {}),
+    artifact: async (id: string, sha: string, signal?: AbortSignal) =>
+      (await request(`/runs/${id}/artifact/${sha}`, undefined, signal)).blob(),
+  };
+}
+
+export function explain(error: unknown, operation: 'read' | 'write' | 'file') {
+  if (error instanceof RequestError) {
+    if (error.status === 403) return '会话已失效。请从本机终端重新打开工作台链接。';
+    if (error.status === 413) return '此文件超过 1 MB，请从本机运行目录获取。';
+    if (error.reason === 'busy') return '本机已有执行请求。请先刷新，核对最新记录。';
+    if (error.reason === 'stale') return '任务或审批内容已经变化，请重新核对。';
+    if (error.status === 404)
+      return operation === 'file'
+        ? '文件已不可用，请刷新任务后重试。'
+        : '找不到这次运行，请返回任务列表。';
+    if (error.status === 405) return '当前工作台没有这项操作的权限。';
+    if (error.status === 409 && operation === 'read')
+      return '暂时无法核对这次运行的记录，请刷新重试。';
+  }
+  if (operation === 'write') return '尚未确认操作结果。请先查看最新任务记录，避免重复执行。';
+  if (operation === 'file') return '文件暂时无法读取，请稍后重试。';
+  return '暂时无法连接本机服务，请确认服务仍在运行。';
+}
