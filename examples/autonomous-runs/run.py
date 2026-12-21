@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from fixtures import describe, register_repair, write
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -19,10 +20,6 @@ TASKS = [
     ("offset", "x 0 + 3 4 + + 1 *", 3),
     ("scale", "x 1 * 2 4 * *", 2),
 ]
-
-
-def write(path, data):
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def configure(root, compare=False):
@@ -65,8 +62,7 @@ def configure(root, compare=False):
     write(policy, {"trustedExecution": []})
     grants = []
     for name in profiles:
-        description = json.loads(subprocess.check_output(
-            CLI + ["describe", "--registry", str(registry), "--profile", name]))
+        description = describe(CLI, registry, name)
         for grant in description["trustedExecution"]:
             if grant not in grants:
                 grants.append(grant)
@@ -125,6 +121,19 @@ def explore(root, run_id):
     return children
 
 
+def repair(root):
+    with adf.Client.local(workspace=root / "state", executable=CLI) as client:
+        result = client.run(profile="repair", inputs={"pattern": r"[A-z]\w*"},
+                            metadata={"component": "lexer", "issue": "ID-42"},
+                            budget={"rounds": 2}, idempotency_key="lexer.ID-42")
+        approval = result["status"]["approval"]
+        diagnosis = client.artifact(result["runId"], approval["diagnosis"]["digest"])
+        view = client.save_view(adf.View(
+            title="解析器修复", group_by=["metadata.component", "metadata.issue"],
+            columns=["outcome", "usage.rounds", "strategy"], filters={"profile": "repair"}))
+        return {"runId": result["runId"], "diagnosis": diagnosis.decode(), "view": view["id"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, help="a new directory for the complete demo")
@@ -132,6 +141,8 @@ def main():
                         help="also compare artifact and state branches after the first round")
     parser.add_argument("--compare", action="store_true",
                         help="also run both tasks without constant folding at the same budgets")
+    parser.add_argument("--repair", action="store_true",
+                        help="start a tokenizer repair and stop for your diagnosis review")
     args = parser.parse_args()
     if args.directory:
         root = args.directory.resolve()
@@ -139,12 +150,14 @@ def main():
     else:
         root = Path(tempfile.mkdtemp(prefix="adf-example-")).resolve()
     registry = configure(root, args.compare)
+    if args.repair:
+        register_repair(CLI, registry)
     with ThreadPoolExecutor(max_workers=2) as pool:
         baseline = list(pool.map(lambda task: run(root, task, "v0"), TASKS)) if args.compare else []
         results = list(pool.map(lambda task: run(root, task), TASKS))
     children = explore(root, results[0]["runId"]) if args.explore else []
     view = adf.View(title="指令优化", group_by=["metadata.suite", "metadata.case_id"],
-                    compare_by="metadata.wave", columns=["outcome", "metrics.baseline",
+                    filters={"metadata.suite": "u8"}, compare_by="metadata.wave", columns=["outcome", "metrics.baseline",
                     "metrics.instructions", "metrics.reduction", "usage.rounds"],
                     sort={"field": "metrics.reduction", "direction": "desc"},
                     chart={"metric": "metrics.reduction", "type": "bar"})
@@ -158,7 +171,11 @@ def main():
             raise RuntimeError("Inconsistent view")
     web = CLI + ["web", "--registry", str(registry), "--data-dir", str(root / "state"),
                  "--allow-views", "--allow-explore"]
-    print(json.dumps({"directory": str(root), "results": results, "summary": report["summary"],
+    extra = {}
+    if args.repair:
+        extra["repair"] = repair(root)
+        web.extend(["--allow-decisions", "--allow-guidance", "--allow-memory"])
+    print(json.dumps({**extra, "directory": str(root), "results": results, "summary": report["summary"],
                       "explorations": children, "baseline": baseline, "analysis": analysis,
                       "web": shlex.join(web)}, ensure_ascii=False, indent=2))
 

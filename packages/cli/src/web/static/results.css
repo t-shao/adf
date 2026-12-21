@@ -4,6 +4,8 @@
 .cell-value, .sort-column { display: flex; align-items: center; gap: 10px; }
 .result-heading, .result-tools { justify-content: space-between; flex-wrap: wrap; }
 .result-heading .muted { margin-top: 7px; font-size: .95rem; }
+.view-pending { display:inline-flex; align-items:center; gap:5px; margin-inline-start:12px; color:var(--warning); font-weight:600; }
+.view-pending:hover { text-decoration:underline; }
 .result-heading select { min-width: 155px; max-width: min(38vw,300px); }
 .view-actions { justify-content: flex-end; flex-wrap: wrap; }
 .result-tools { margin: 34px 0 15px; }

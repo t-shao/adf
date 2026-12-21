@@ -197,6 +197,29 @@ it('[os-agent] does not upgrade an ordinary approval profile, and changed inputs
   expect(current.status).not.toBe('verified');
 }, 30000);
 
+it('[os-agent] repairs a tokenizer after review, keeps failures and counts guidance against autonomy', async () => {
+  const root = directory();
+  const repairCheck = fileURLToPath(
+    new URL('../../../clients/conformance/repair_runs.py', import.meta.url),
+  );
+  const [results, analysis] = JSON.parse(
+    execFileSync(hostPython(), ['-I', repairCheck, root], {
+      encoding: 'utf8',
+      timeout: 40000,
+    }),
+  );
+  const fixed = '[A-Za-z][A-Za-z0-9_]*';
+  expect(results).toStrictEqual([
+    ['verified', ['failed', 'passed'], fixed],
+    ['budget_exhausted', ['failed'], null],
+    ['verified', ['passed'], fixed],
+  ]);
+  expect(analysis).toMatchObject({
+    tasks: 3,
+    groups: [{ completed: 3, autonomous: 1, delivered: 2, guided: 1 }],
+  });
+}, 45000);
+
 it('[os-candidate] runs two inputs through the Python client and uses the CLI to replay or reject an invalid candidate', async () => {
   const root = directory();
   const dir = join(root, 'demo');

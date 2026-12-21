@@ -156,7 +156,13 @@ export function screenKeys(view: Screen, developer: boolean) {
       view.learning,
       diagnosis,
       settings,
-      page === 'compare' || page === 'results' || page === 'learning' ? runs : runs.length > 1,
+      page === 'compare' || page === 'results' || page === 'learning'
+        ? runs
+        : [
+            runs.length > 1,
+            run &&
+              runs.filter(item => item.origin?.parent === run.id || item.id === run.origin?.parent),
+          ],
     ]),
   };
 }

@@ -76,8 +76,8 @@ export function suggest(inbox: Guidance, send: SendSuggestion) {
 
 const names = {
   pending: '待送达',
-  reserved: '已绑定调用',
-  entered: '已进入调用',
+  reserved: '已排入',
+  entered: '已送达',
   undelivered: '未送达',
   uncertain: '待核实',
 };
@@ -91,7 +91,7 @@ export function suggestionHistory(inbox: Guidance) {
         'div',
         'inline',
         el('strong', '', recipient(item.role)),
-        item.call && `第 ${item.call} 次调用`,
+        item.call ? `第 ${item.call} 次调用 · ` : undefined,
         names[item.state],
         el('small', 'muted', time(item.created, 'full')),
       ),
@@ -101,7 +101,7 @@ export function suggestionHistory(inbox: Guidance) {
   const block = fold(
     `人工建议 · ${rows.length}`,
     'suggestions',
-    el('p', 'muted', '进入调用只表示助手收到了建议。实际改动请核对方案差异和验证记录。'),
+    el('p', 'muted', '“已送达”表示这次调用包含了建议。是否采用请核对方案差异和验证记录。'),
     el('ol', 'suggestion-history', ...rows),
   );
   block.classList.add('guidance');

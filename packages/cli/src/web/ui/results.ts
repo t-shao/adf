@@ -2,6 +2,7 @@ import {
   baseView,
   field,
   group,
+  inView,
   outcome,
   query,
   type SavedView,
@@ -30,15 +31,24 @@ function current(data: Dashboard) {
   return { id: definition ? id : 'all', view: custom ?? definition ?? baseView };
 }
 
-/** A display label is derived from the active user-defined identity, never a fixed metadata key. */
+/** Other workflows keep their own shared names when the active view excludes them. */
 export function displayName(data: Dashboard, run: RunSummary, withOrigin = true) {
-  const keys = current(data).view.groupBy;
-  const parts = group(run, keys);
-  if (!parts) return;
-  const compare = current(data).view.compareBy;
-  const variant = compare ? field(run, compare) : null;
-  const name = parts.map(String).join(' / ') + (variant === null ? '' : ` · ${variant}`);
-  return run.origin && withOrigin ? `${name} · ${originLabel(run.origin)}` : name;
+  function name(view: View) {
+    if (!inView(run, view)) return;
+    const parts = group(run, view.groupBy);
+    if (!parts) return;
+    const variant = view.compareBy ? field(run, view.compareBy) : null;
+    const label = parts.map(String).join(' / ') + (variant === null ? '' : ` · ${variant}`);
+    return run.origin && withOrigin ? `${label} · ${originLabel(run.origin)}` : label;
+  }
+  const active = current(data).view;
+  const primary = name(active);
+  if (primary) return primary;
+  for (const saved of data.views ?? []) {
+    if (saved.personal || saved.view === active) continue;
+    const fallback = name(saved.view);
+    if (fallback) return fallback;
+  }
 }
 
 function value(run: RunSummary, key: string) {
@@ -92,19 +102,24 @@ function plot(runs: RunSummary[], chart: View['chart']) {
   };
 }
 
-function table(data: RunSummary[], view: View, sort: (field: string) => void): HTMLDivElement {
+function table(
+  dashboard: Dashboard,
+  data: RunSummary[],
+  view: View,
+  sort: (field: string) => void,
+): HTMLDivElement {
   const page = query(data, view, offset, perPage);
   if (!page.rows.length && offset > 0) {
     offset = 0;
-    return table(data, view, sort);
+    return table(dashboard, data, view, sort);
   }
   const rows = new Map(data.map(run => [run.id, run]));
   const keys = [...new Set([...view.columns, ...(view.chart ? [view.chart.metric] : [])])];
   const scale = plot(data, view.chart);
+  const headers = new Map(keys.map(key => [key, label(key, data)]));
   const header = el('tr', '', el('th', '', '任务'));
-  for (const key of keys) {
+  for (const [key, name] of headers) {
     const active = view.sort?.field === key;
-    const name = label(key, data);
     const action = button(name, () => sort(key), 'sort-column');
     if (active) action.append(icon('down', 14));
     const cell = el('th', '', action);
@@ -127,7 +142,13 @@ function table(data: RunSummary[], view: View, sort: (field: string) => void): H
     const target = link(
       `run/${run.id}`,
       'result-name',
-      el('strong', '', identity === undefined ? title(run) : String(identity)),
+      el(
+        'strong',
+        '',
+        identity === undefined
+          ? (displayName(dashboard, run, false) ?? title(run))
+          : String(identity),
+      ),
       el('small', '', context),
       run.origin && el('small', 'origin-label', originLabel(run.origin)),
       run.strategy &&
@@ -144,11 +165,11 @@ function table(data: RunSummary[], view: View, sort: (field: string) => void): H
       '',
       el('th', '', target, run.reproducible === false && el('span', 'limited', '引用未固定')),
     );
-    for (const key of keys) {
+    for (const [key, name] of headers) {
       const cell = el(
         'td',
         '',
-        el('span', 'mobile-label', label(key, data)),
+        el('span', 'mobile-label', name),
         el(
           'div',
           'cell-value',
@@ -213,7 +234,19 @@ export function resultsPage(
   const root = el('section', 'results');
   const views = [...(data.views ?? [])];
   function render() {
-    const { id, view } = current({ ...data, views });
+    const dashboard = { ...data, views };
+    const { id, view } = current(dashboard);
+    const outside = data.runs.filter(
+      run => outcome(run) === 'attention' && inView(run, baseView) && !inView(run, view),
+    );
+    const pending =
+      outside[0] &&
+      link(
+        `run/${outside[0].id}`,
+        'view-pending',
+        icon('inbox', 15),
+        `其他视图有 ${outside.length} 项待处理`,
+      );
     const { summary } = query(data.runs, view, 0, 0);
     const picker = select(
       '选择视图',
@@ -282,13 +315,13 @@ export function resultsPage(
       ...(view.groupBy.length ? [`${summary.tasks} 项任务`] : []),
       `${summary.runs} 次运行`,
       `${summary.delivered} 次已交付`,
-      `${summary.attention} 次需处理`,
+      ...(summary.attention ? [`${summary.attention} 次需处理`] : []),
       ...(summary.latest ? [`更新于 ${time(summary.latest)}`] : []),
     ];
     const heading = el(
       'div',
       'result-heading',
-      el('div', '', el('h1', '', '任务成果'), el('p', 'muted', facts.join(' · '))),
+      el('div', '', el('h1', '', '任务成果'), el('p', 'muted', facts.join(' · '), pending)),
       el(
         'div',
         'view-actions',
@@ -310,24 +343,22 @@ export function resultsPage(
     const tabs = el('div', 'result-tabs');
     function redraw() {
       const filtered = data.runs.filter(run => {
+        if (!inView(run, view) || (status && status !== outcome(run))) return false;
+        if (!search.trim()) return true;
         const content = [
           run.title,
           run.profile,
-          displayName({ ...data, views }, run),
+          displayName(dashboard, run),
           ...Object.values(run.metadata ?? {}),
         ];
-        return (
-          (!status || status === outcome(run)) &&
-          (!search ||
-            content.some(item =>
-              String(item ?? '')
-                .toLowerCase()
-                .includes(search.trim().toLowerCase()),
-            ))
+        return content.some(item =>
+          String(item ?? '')
+            .toLowerCase()
+            .includes(search.trim().toLowerCase()),
         );
       });
       surface.replaceChildren(
-        table(filtered, view, key => {
+        table(dashboard, filtered, view, key => {
           if (!key) {
             redraw();
             return;

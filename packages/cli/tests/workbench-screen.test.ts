@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { Dashboard, RunDetail, RunSummary } from '../src/web/contracts.js';
 import { RequestError } from '../src/web/ui/client.js';
+import { displayName } from '../src/web/ui/results.js';
 import { readScreen, screenKeys } from '../src/web/ui/screen.js';
 
 const completed: RunSummary = { id: 'first', title: '已交付', phase: 'verified', iteration: 1 };
@@ -116,4 +117,35 @@ it('opens results without fetching history or an approval and keeps the queue av
   expect(api.read).not.toHaveBeenCalled();
   expect(api.artifact).not.toHaveBeenCalled();
   expect((await readScreen(api, signal, { ...target, hash: '#/overview' })).page).toBe('run');
+});
+
+it('chooses a matching shared identity across views and refreshes only a related branch', async () => {
+  const api = reader();
+  const base = { version: 'adf.view/v1' as const, title: 'main', columns: ['outcome'] };
+  api.data.views = [
+    {
+      id: 'a',
+      personal: false,
+      view: { ...base, groupBy: ['metadata.tenant'], filters: { profile: 'code' } },
+    },
+    { id: 'b', personal: true, view: { ...base, groupBy: ['metadata.tenant'] } },
+    { id: 'c', personal: false, view: { ...base, groupBy: ['metadata.issue'] } },
+  ];
+  expect(
+    displayName(api.data, {
+      ...waiting,
+      profile: 'repair',
+      metadata: { tenant: 'team', issue: 'ID-42' },
+    }),
+  ).toBe('ID-42');
+  const page = await readScreen(api, signal, { ...target, hash: '#/run/second' });
+  const before = screenKeys(page, false);
+  page.data.runs.push({ ...completed, id: 'unrelated' });
+  expect(screenKeys(page, false).content).toBe(before.content);
+  page.data.runs.push({
+    ...completed,
+    id: 'branch',
+    origin: { parent: waiting.id, mode: 'artifact', round: 1, offset: 0 },
+  });
+  expect(screenKeys(page, false).content).not.toBe(before.content);
 });

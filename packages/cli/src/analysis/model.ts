@@ -175,20 +175,23 @@ export function group(run: Facts, paths: readonly string[]) {
     : null;
 }
 
+export function inView(run: Facts, view: View) {
+  return (
+    !run.missingState &&
+    run.phase !== 'starting' &&
+    Object.entries(view.filters ?? {}).every(([key, value]) => field(run, key) === value)
+  );
+}
+
 export function query(runs: readonly Facts[], view: View, offset = 0, limit = 100) {
-  const filters = Object.entries(view.filters ?? {});
-  const selected = runs.filter(
-    run =>
-      !run.missingState &&
-      run.phase !== 'starting' &&
-      filters.every(([key, value]) => field(run, key) === value),
-  );
+  const selected = runs.filter(run => inView(run, view));
   const sort = view.sort ?? { field: 'updated', direction: 'desc' };
-  selected.sort(
-    (left, right) =>
-      order(field(left, sort.field), field(right, sort.field), sort.direction) ||
-      left.id.localeCompare(right.id),
-  );
+  if (limit > 0)
+    selected.sort(
+      (left, right) =>
+        order(field(left, sort.field), field(right, sort.field), sort.direction) ||
+        left.id.localeCompare(right.id),
+    );
   const groups = new Map<string, { run: Facts; group: Scalar[] | null }[]>();
   let ungrouped = 0;
   let delivered = 0;
