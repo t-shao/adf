@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { localGraphEnv } from './graph-env.js';
 
 /** Named, repository-owned entry. No dynamic import of user-supplied code. */
 async function runTicketImport(args: readonly string[]): Promise<number> {
@@ -38,7 +39,7 @@ async function runTicketImport(args: readonly string[]): Promise<number> {
   ];
   const child = spawn(process.execPath, scriptArgs, {
     stdio: 'inherit',
-    env: { ...process.env, LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' },
+    env: { ...process.env, ...localGraphEnv },
   });
   return new Promise((resolveExit, reject) => {
     child.once('error', reject);
@@ -47,8 +48,7 @@ async function runTicketImport(args: readonly string[]): Promise<number> {
 }
 
 export async function executeCli(args: readonly string[]): Promise<number> {
-  process.env.LANGSMITH_TRACING = 'false';
-  process.env.LANGCHAIN_TRACING_V2 = 'false';
+  Object.assign(process.env, localGraphEnv);
   if (args[0] === 'run' && args[1] === 'ticket-import') return runTicketImport(args.slice(2));
   if (
     args[0] === 'submit' ||

@@ -1,6 +1,7 @@
 import { fork } from 'node:child_process';
 import { RpcFault } from '@adf/protocol';
 import type { ForkRequest } from '../exploration.js';
+import { localGraphEnv } from '../graph-env.js';
 
 /** External submitters can queue the same immutable request for workflow.fork.
  * Return started only after the new binding is visible in this workspace. */
@@ -13,7 +14,7 @@ export function localSubmitter(directory: string, registry: string): Exploration
         detached: true,
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         execArgv: [],
-        env: { ...process.env, LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' },
+        env: { ...process.env, ...localGraphEnv },
       });
       child.once('error', reject);
       child.once('exit', () => reject(new Error('Exploration not confirmed')));

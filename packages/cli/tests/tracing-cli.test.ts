@@ -33,7 +33,14 @@ it('correlates CLI restarts without exporting inputs or changing receipts', asyn
   const workspace = mkdtempSync(join(tmpdir(), 'adf-otel-cli-'));
   const spans: Span[] = [];
   let exportedBody = '';
+  const unexpected: string[] = [];
   const receiver = createServer(async (request, response) => {
+    if (request.url !== '/v1/traces') {
+      unexpected.push(request.url ?? 'unknown');
+      request.resume();
+      response.end('{}');
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString('utf8');
@@ -97,6 +104,15 @@ it('correlates CLI restarts without exporting inputs or changing receipts', asyn
       execute(process.execPath, [cli, action, '--data-dir', dir, '--policy', policy, ...args], {
         env: {
           ...process.env,
+          LANGSMITH_ENDPOINT: `http://127.0.0.1:${address.port}/ambient`,
+          LANGCHAIN_ENDPOINT: `http://127.0.0.1:${address.port}/ambient`,
+          LANGSMITH_TRACING: 'true',
+          LANGSMITH_TRACING_V2: 'true',
+          LANGCHAIN_TRACING: 'true',
+          LANGCHAIN_TRACING_V2: 'true',
+          LANGCHAIN_VERBOSE: 'true',
+          LANGSMITH_API_KEY: 'synthetic-noncredential',
+          LANGCHAIN_API_KEY: 'synthetic-noncredential',
           ADF_OTEL_ENDPOINT: on ? endpoint : '',
           OTEL_TRACES_SAMPLER: 'always_on',
         },
@@ -160,6 +176,7 @@ it('correlates CLI restarts without exporting inputs or changing receipts', asyn
     const failure = spans.find(span => attribute(span, 'adf.failure.kind') === 'execution_failed');
     expect(failure?.name).toBe('adf.executor');
     expect(failure?.status?.code).toBe(2);
+    expect(unexpected).toStrictEqual([]);
     expect(exportedBody).not.toContain(privateInput);
     expect(exportedBody).not.toContain(sourceName);
     expect(exportedBody).not.toContain(copy);

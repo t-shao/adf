@@ -1,13 +1,19 @@
 import {
+  captureEvaluation,
   type EvaluationCandidate,
   type EvaluationEvidence,
   verifyEvaluation,
 } from '@adf/experiment';
-import { type ArtifactRef, canonicalJson, type ExecStepNode } from '@adf/kernel';
+import {
+  type ArtifactRef,
+  canonicalJson,
+  computeCanonicalDigest as digest,
+  type ExecStepNode,
+} from '@adf/kernel';
 import type { BlobStore } from '../storage/blob-store.js';
 import type { ReceiptStore } from '../storage/receipt-store.js';
 import { taskIdentity } from '../worker/task-worker.js';
-import type { SuccessfulResult } from '../worker/worker-port.js';
+import type { SuccessfulResult, WorkerPort } from '../worker/worker-port.js';
 import { repairKey } from '../workflow/bug-triage.js';
 import {
   type CompilerOptSpec,
@@ -16,7 +22,8 @@ import {
   type Winner,
 } from '../workflow/compiler-opt.js';
 import type { WorkflowWorker } from '../workflow/worker-operations.js';
-import { admittedAgent } from './runner-identities.js';
+import type { MemoryRun } from './memory/run.js';
+import { admittedAgent, commandRunner } from './runner-identities.js';
 
 /** All inherited content is copied to the new run's CAS. No receipt is copied. */
 export interface CompilerSeed {
@@ -281,7 +288,87 @@ export class RoundReader {
     const passed = result === 'pass';
     const aborted = exitCode !== undefined && exitCode !== (passed ? 0 : 1);
     check((outcome === 'verified') === (!aborted && passed) && (outcome === 'aborted') === aborted);
-    return { iteration, generated, generator, aborted, passed };
+    return { iteration, generated, generator, verifier, aborted, passed };
+  }
+
+  /** Only for an isolated one-round fix comparison. Recheck both task bindings
+   * against the worker before projecting the verifier's actual 0/1 exit code. */
+  async repairEvaluation(
+    values: unknown,
+    nodes: { fix: ExecStepNode; verify: ExecStepNode },
+    controls: { runner: Pick<WorkerPort, 'queryStep'>; manifestDigest: string; memory: MemoryRun },
+  ) {
+    const { generator, generated, verifier, passed, iteration } = await this.verification(
+      values,
+      nodes,
+    );
+    const { maxIterations, outcome, diagnosis, reproduction } = values as {
+      maxIterations: number;
+      outcome: string;
+      diagnosis: string;
+      reproduction: string;
+    };
+    const { runner, manifestDigest, memory } = controls;
+    const memoryDigest = memory.manifest.snapshots.fix;
+    check(iteration === 1 && maxIterations === 1 && memory.readOnly && memoryDigest);
+    check(outcome === (passed ? 'verified' : 'budget_exhausted'));
+    same(nodes.verify.runner, commandRunner);
+    check(verifier.result.exitCode === (passed ? 0 : 1));
+    const analysis = await this.port.resolveIdentity(diagnosis);
+    memory.assertOutput('diagnose', analysis);
+    memory.assertOutput('fix', generated);
+    const runId = this.runId;
+    for (const role of ['fix', 'verify'] as const) {
+      const inputs =
+        role === 'fix'
+          ? { diagnosis: analysis, reproduction: await this.port.resolveIdentity(reproduction) }
+          : { candidate: generated };
+      const status = await runner.queryStep({
+        runId,
+        manifestDigest,
+        ...memory.bind({ role, key: repairKey({ runId }, role, 1), node: nodes[role], inputs }),
+      });
+      const expected = role === 'fix' ? generator : verifier;
+      check(
+        status.state === 'completed' &&
+          status.attemptId === expected.attemptId &&
+          status.envelopeDigest === expected.envelopeDigest,
+      );
+    }
+    const { id, version, digest: content } = generated;
+    const candidate = {
+      ref: { id, version, digest: content },
+      attemptId: generator.attemptId,
+      envelopeDigest: generator.envelopeDigest,
+      memoryDigest,
+    };
+    const evalSpecDigest = digest(nodes.verify);
+    const evaluator = { ...nodes.verify.runner, envelopeDigest: verifier.envelopeDigest };
+    const payload = {
+      candidatePointer: candidate.ref,
+      generatorEnvelopeDigest: candidate.envelopeDigest,
+      evaluator,
+      evalSpecDigest,
+      hardGatePassed: passed,
+      metrics: {},
+      ...(!passed ? { failureCategory: 'correctness_failed' as const } : {}),
+    };
+    const report: ArtifactRef = {
+      id: 'repair-verification',
+      version: 1,
+      kind: 'eval-report',
+      digest: digest(payload),
+      parents: [candidate.ref],
+      producerAttemptId: verifier.attemptId,
+      evalReport: payload,
+    };
+    const evaluation = captureEvaluation(
+      candidate,
+      evalSpecDigest,
+      { attemptId: verifier.attemptId, evaluator },
+      report,
+    );
+    return { candidate, evaluation, report, variantDigest: digest(nodes.fix) };
   }
 
   async confirmRepair(values: unknown, nodes: { fix: ExecStepNode; verify: ExecStepNode }) {

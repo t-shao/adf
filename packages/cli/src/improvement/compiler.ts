@@ -1,21 +1,13 @@
-import { join } from 'node:path';
 import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import {
-  BlobStore,
-  createHostCompiler,
-  createLocalWorker,
   declaredTopics,
   deploymentOf,
   type Holdout,
   loadHostPolicy,
   MemoryHost,
-  MemoryRun,
   prepareCompilerHoldout,
-  ReceiptStore,
   validateRunnerCredentials,
-  workflowWorker,
 } from '@adf/runtime/host';
-import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import {
   type Fingerprints,
   readWorkflow,
@@ -23,6 +15,7 @@ import {
   workerNodes,
 } from '../workflow-definition.js';
 import { ownerProfiles, profileFiles } from '../workspace.js';
+import { prepareLocalTrials } from './local.js';
 import type { ValidationPlan } from './validation.js';
 
 export interface CompilerValidation
@@ -156,53 +149,27 @@ export function compilerValidation(options: CompilerValidation) {
     revision,
     cases,
     async prepare({ planId, check, target: expected }) {
-      if (!/^[a-f0-9]{64}$/.test(planId)) throw new Error('Expected a frozen plan ID');
       function verify() {
         check();
         if (digest(expected) !== digest(target) || bind(input, cache).revision !== revision)
           throw new Error('Compiler validation inputs or tools changed');
       }
-      verify();
-      const dir = join(owner.directory, 'validation', planId);
-      const blobs = new BlobStore(dir);
-      for (const { assets } of tasks) {
-        for (const asset of assets.blobs.values()) await blobs.putBytes(asset.bytes, asset.digest);
-      }
-      const manifestDigest = digest([revision, planId]);
-      const scope = { runId: planId, workflow: target.workflow, roles: { generate: target.node } };
-      const project = MemoryHost.open(owner);
-      let memory: MemoryRun;
-      try {
-        const frozen = await project.freeze(scope, blobs);
-        memory = new MemoryRun(owner, scope, frozen.manifest, blobs);
-      } finally {
-        project.close();
-      }
-      const receipts = new ReceiptStore(join(dir, 'receipts.sqlite'));
-      let checkpointer: SqliteSaver | undefined;
-      function close() {
-        try {
-          checkpointer?.db.close();
-        } finally {
-          receipts.close();
+      const controls = {
+        planId,
+        revision,
+        policy,
+        runners,
+        workflow: target.workflow,
+        roles: { generate: target.node },
+        autonomous: ['generate'],
+        check: verify,
+      };
+      return prepareLocalTrials(controls, async session => {
+        const { worker, blobs, memory, checkpointer, manifestDigest } = session();
+        for (const { assets } of tasks) {
+          for (const asset of assets.blobs.values())
+            await blobs.putBytes(asset.bytes, asset.digest);
         }
-      }
-      try {
-        checkpointer = SqliteSaver.fromConnString(join(dir, 'graph.sqlite'));
-        checkpointer.db.pragma('journal_mode=WAL');
-        checkpointer.db.pragma('synchronous=FULL');
-        const runtime = createLocalWorker(
-          createHostCompiler(blobs, runners, memory),
-          policy,
-          blobs,
-          receipts,
-          runners,
-        );
-        const worker = workflowWorker(runtime, receipts, blobs, planId, manifestDigest, memory, {
-          inputs: [],
-          autonomous: ['generate'],
-          check: verify,
-        });
         const trials = [];
         for (const { source, nodes, gate } of tasks) {
           await worker.recordIdentity(source);
@@ -219,11 +186,8 @@ export function compilerValidation(options: CompilerValidation) {
             }),
           );
         }
-        return { trials, close };
-      } catch (error) {
-        close();
-        throw error;
-      }
+        return trials;
+      });
     },
   };
   return { plan, describe };

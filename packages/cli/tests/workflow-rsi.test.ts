@@ -431,8 +431,46 @@ it('[os-agent] [os-candidate] runs the registered compiler plan under separate o
     await expect(app.validate(request)).rejects.toThrow(/changed/);
     expect((await page()).proposals).toEqual([]);
     writeFileSync(validation, JSON.stringify(held));
+    // Simulate losing the host after both arms have finished but before recording the review.
+    const interrupted = new Workbench(workspace, app.grants, undefined, [
+      {
+        ...plan,
+        async prepare(input) {
+          const prepared = await plan.prepare(input);
+          const trial = prepared.trials[0]!;
+          return {
+            ...prepared,
+            trials: [
+              {
+                holdout: trial.holdout,
+                async run(reader, id) {
+                  await trial.run(reader, id);
+                  throw new Error('Lost before review');
+                },
+              },
+            ],
+          };
+        },
+      },
+    ]);
+    await expect(interrupted.validate(request)).rejects.toThrow(/Lost before review/);
+    expect((await page()).candidates).toMatchObject([{ resume: true }]);
+    function launches() {
+      const receipts = new ReceiptStore(
+        join(owner.directory, 'validation', request.id, 'receipts.sqlite'),
+        true,
+      );
+      try {
+        return receipts.launches(request.id);
+      } finally {
+        receipts.close();
+      }
+    }
+    const executed = launches();
+    expect(executed).toContainEqual(expect.objectContaining({ id: 'codex', count: 2 }));
     await app.validate(request);
     await app.validate(request);
+    expect(launches()).toEqual(executed);
     const result = await page();
     expect(result.versions).toEqual([]);
     expect(result.proposals).toHaveLength(1);

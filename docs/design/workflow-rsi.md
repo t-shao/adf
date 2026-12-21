@@ -23,6 +23,15 @@
 
 `rsi.preview(requestWithoutHoldouts, cases?)` 在现有项目上读取候选与精确开发证据，不执行评测或创建提案。工作台传入 `cases` 中的 `taskDigest` 和 `gate.evalSpecDigest`，准备样本前先排除有开发记录的输入和评测规格。命中返回 `eligible: false` 与 `reason: 'overlap'`。提案、复核和发布时仍会独立检查。工作台将其令牌与当前登记、规则、样本和版本绑定。准备完成后，按顺序核对各例输入和门禁，再用 `rsi.propose(request, {preview, planId})` 固定提案。原有单参数接口不变。同一目标的验证互斥，重复提交已完成的计划直接读取原结论。未完成的验证可用原条件继续。候选、基线或开发证据发生变化时须重新核对，不允许用原计划替换评测样本。浏览器仅能选择服务端计划，不能传入脚本、成绩、通过结论或文件路径。
 
+### 为工作流登记本机对照
+
+`@adf/cli` 的 `prepareLocalTrials(controls, prepare)` 可直接作为计划准备函数的返回值。它集中处理标准隔离、受信执行器、项目私有目录、持久化图和回执、共同的只读 Memory 快照及资源关闭。验证计划仍由所有者安装。浏览器没有设置这些参数的接口。
+
+- `controls` 使用工作台传入的 `planId`、计划修订 `revision`、受信的 `policy` 和 `runners`、工作流名 `workflow`、角色节点 `roles` 及允许自主执行的角色 `autonomous`。回调 `check()` 须检查原登记和已冻结工具，准备前和每次派发前调用。没有在策略中授权的实际节点不能执行。
+- `prepare(session)` 返回已登记顺序的试验。用 `session()` 准备共同起点，`session(key)` 在同一目录按稳定操作键取得独立的图线程和受信执行端口。工作流负责选择哪些状态可用于两侧，恢复时必须先读取已有状态。试验完成或出错后工作台调用返回对象的 `close()`。
+- [Bug 修复接入测试](../../packages/cli/tests/repair-rsi.test.ts)从同一个诊断检查点建立两条单轮试验，各自停在原生图的诊断确认步骤。测试代码核对固定诊断后作出决定。实际部署由所有者负责该审核，不会因启动验证而自动同意诊断。
+- 对标准单轮 `bug-triage.fix`，`new RoundReader(run.runId, run.worker, run.receipts, run.blobs).repairEvaluation(snapshot.values, nodes, run)` 核对只读快照、补丁产物、复现输入、诊断、运行清单和生成与验证节点的已完成回执。此接口用于没有额外输入端口的固定对照。门禁的 `evalSpecDigest` 使用 `computeCanonicalDigest(nodes.verify)`，`variantDigest` 取实际修复节点。验证退出码 0 为通过，1 为正确性失败，其余或缺失不生成可比较证据。报告从原始回执重建，`metrics` 为空。此接口不能代替诊断审核，不能从普通开发记录提取留出证据。
+
 ### 使用本机编译验证器
 
 `@adf/cli` 的 `compilerValidation(options)` 返回 `{plan, describe}`，见[可运行示例](../../examples/autonomous-runs/validation.mjs)。所有者传入 `registry`、`profile`、独立的 `policyPath`，以及代码版本摘要、开发证据规则、变更说明、变更内容和 `holdouts`。每条留出项用 `config` 指向一份固定输入的编译模板，声明 `gateId`、`minImprovement` 和可选的指标限制 `limits`。方向与指标由该模板评测器给出。各模板必须使用同一生成节点、不同输入、单轮预算，不得指定发布版本或提前结束阈值。注册项目及 Memory 配置必须一致。

@@ -12,7 +12,7 @@ import {
   verifyWorkflowDelivery,
   workflowWorker,
 } from '@adf/runtime/host';
-import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
+import { openCheckpoints } from './checkpoints.js';
 import type { ForkPoint, ForkRequest } from './exploration.js';
 import { taskSummary } from './task-request.js';
 import type { Fingerprints } from './workflow-definition.js';
@@ -152,13 +152,8 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
         inspection: undefined,
       };
     }
-    const saver = SqliteSaver.fromConnString(graphPath);
+    const saver = openCheckpoints(graphPath, readOnly);
     try {
-      if (readOnly) saver.db.pragma('query_only=ON');
-      else {
-        saver.db.pragma('journal_mode=WAL');
-        saver.db.pragma('synchronous=FULL');
-      }
       const port = workflowWorker(
         readOnly ? undefined : worker,
         receipts,
