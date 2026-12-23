@@ -49,7 +49,7 @@
   <!-- Row 3 -->
   <rect x="690" y="382" width="286" height="84" rx="12" fill="#eaf1ff" stroke="none"/>
   <text x="833" y="418" fill="#2156aa" font-size="19" font-weight="700" text-anchor="middle">本机只读 MCP</text>
-  <text x="833" y="445" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">按编号调取详情</text>
+  <text x="833" y="445" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">按编号调取详情 / 归档原件</text>
 
   <!-- Bottom note -->
   <rect x="24" y="394" width="621" height="60" rx="12" fill="#f2f6f9" stroke="#dce6ef"/>

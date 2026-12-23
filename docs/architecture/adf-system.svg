@@ -49,22 +49,22 @@
   <text x="304" y="140" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">命令行 · stdio RPC</text>
 
   <rect x="446" y="86" width="220" height="68" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="556" y="116" fill="#2156aa" font-size="18.5" font-weight="700" text-anchor="middle">Web Inspector</text>
-  <text x="556" y="140" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">查看 · 审批 · 取消</text>
+  <text x="556" y="116" fill="#2156aa" font-size="18.5" font-weight="700" text-anchor="middle">Web 工作台 / Inspector</text>
+  <text x="556" y="140" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">观测 · 探索 · 审批发布</text>
 
   <rect x="680" y="86" width="302" height="68" rx="12" fill="#e4f6f1" stroke="none"/>
   <text x="831" y="116" fill="#007769" font-size="18.5" font-weight="700" text-anchor="middle">JS / TS 嵌入程序</text>
-  <text x="831" y="140" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">进程内 API（含 RSI）</text>
+  <text x="831" y="140" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">进程内 API（自定义图与 RSI）</text>
 
   <!-- Layer 02 -->
   <rect x="176" y="174" width="806" height="132" rx="14" fill="#f2f6f9" stroke="#b9cde0"/>
   <rect x="188" y="184" width="478" height="48" rx="10" fill="#eaf1ff" stroke="none"/>
   <text x="427" y="206" fill="#2156aa" font-size="17" font-weight="700" text-anchor="middle">内置宿主 · Workflow Host (@adf/cli)</text>
-  <text x="427" y="225" fill="#17354d" font-size="14" font-weight="400" text-anchor="middle">YAML 模板 · profile · 审批与取消</text>
+  <text x="427" y="225" fill="#17354d" font-size="14" font-weight="400" text-anchor="middle">模板 · 工作区与分支 · 审批与取消</text>
 
   <rect x="188" y="248" width="782" height="48" rx="10" fill="#ffffff" stroke="#7da0c4" stroke-width="1.5"/>
   <text x="579" y="270" fill="#132d46" font-size="17" font-weight="700" text-anchor="middle">宿主基础库 · @adf/runtime/host</text>
-  <text x="579" y="289" fill="#466077" font-size="14" font-weight="400" text-anchor="middle">策略授权 · 工作流组装 · Memory / RSI 接口</text>
+  <text x="579" y="289" fill="#466077" font-size="14" font-weight="400" text-anchor="middle">策略授权 · 图会话 · Run Archive · Memory / RSI 接口</text>
 
   <!-- Connectors 01 -> 02 -->
   <path d="M304 154V181" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
@@ -88,11 +88,11 @@
   <!-- Layer 03 -->
   <rect x="188" y="362" width="444" height="82" rx="12" fill="#ffffff" stroke="#b9d0ef"/>
   <text x="410" y="396" fill="#2156aa" font-size="19" font-weight="700" text-anchor="middle">LangGraph  /  StateGraph</text>
-  <text x="410" y="424" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">流程调度 · 条件分支 · 审批暂停</text>
+  <text x="410" y="424" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">流程调度 · 分支探索 · 审批暂停</text>
 
   <rect x="680" y="362" width="290" height="82" rx="12" fill="#ffffff" stroke="#a6dccb"/>
   <text x="825" y="396" fill="#007769" font-size="19" font-weight="700" text-anchor="middle">Memory  /  ProjectRsi</text>
-  <text x="825" y="424" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">经验快照 · 资产版本管理</text>
+  <text x="825" y="424" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">经验快照 · 版本指向与撤销</text>
 
   <path d="M633 394H677" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="4 4"/>
   <path d="M679 418H635" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="4 4"/>
@@ -111,7 +111,7 @@
 
   <rect x="680" y="466" width="290" height="114" rx="12" fill="#ffffff" stroke="#a6dccb"/>
   <text x="825" y="508" fill="#007769" font-size="19" font-weight="700" text-anchor="middle">A/B 对照 · EvalGate</text>
-  <text x="825" y="538" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">独立测试集验收 → 发布</text>
+  <text x="825" y="538" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">数值门禁 / 规则验收 → 发布</text>
 
   <path d="M679 523H635" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="4 4"/>
 
@@ -120,7 +120,7 @@
 
   <!-- Layer 05 -->
   <rect x="188" y="602" width="444" height="76" rx="12" fill="#ffffff" stroke="#b9d0ef"/>
-  <text x="410" y="633" fill="#2156aa" font-size="18.5" font-weight="700" text-anchor="middle">运行目录（每次独立）</text>
+  <text x="410" y="633" fill="#2156aa" font-size="18.5" font-weight="700" text-anchor="middle">运行目录 · Run Archive</text>
   <text x="410" y="659" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">清单 · 断点 · 回执 · 产物 CAS</text>
 
   <rect x="680" y="602" width="290" height="76" rx="12" fill="#ffffff" stroke="#a6dccb"/>

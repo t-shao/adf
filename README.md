@@ -12,11 +12,11 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 
 | 层次 | 包含模块 | 职责与核心规则 |
 |---|---|---|
-| **01 接入** | CLI · Python stdio · Web Inspector / 工作台 · JS/TS 嵌入 | 命令行、外部系统接入（stdio RPC）、本机浏览器观测与跨任务工作台，以及自有程序进程内调用 |
+| **01 接入** | CLI · Python stdio · Web 工作台 / Inspector · JS/TS 嵌入 | 命令行、外部系统接入（stdio RPC）、本机浏览器工作台（观测 / 探索 / 审批发布），以及自有程序进程内调用 |
 | **02 宿主管控** | 内置宿主 `Workflow Host (@adf/cli)` · 宿主基础库 `@adf/runtime/host` | `Workflow Host` 是基于 `@adf/runtime/host` 搭好的开箱即用宿主；自有程序可跳过 CLI 直接调 `@adf/runtime/host`。原则不变：**调用方选任务，宿主定权限** |
-| **03 编排与资产** | LangGraph `StateGraph` · `Memory` / `ProjectRsi` | 左侧以原生图作为**唯一流程调度器**；右侧按角色冻结经验快照，或基于开发实测提名资产版本 |
-| **04 执行与验收** | `TaskWorker` · 本机后端 · 插件 · `EvalGate` | 启动前复核批准的待跑内容摘要；**Agent 与待测代码分别运行在 OS 沙箱内**；Codex 通过本机只读 MCP 按需调取经验；RSI 复用同套执行器跑独立测试集 A/B 对照 |
-| **05 持久化与旁路** | 运行目录（清单 / 断点 / 回执 / CAS）· `memory.sqlite` · OTel | 断点与回执分开保存，保证崩溃恢复不重跑；[Run Archive](docs/design/run-archive.md) 与项目库支撑跨任务追溯和版本日志；可选 OTel 只查耗时，不参与恢复或验收 |
+| **03 编排与资产** | LangGraph `StateGraph` · `Memory` / `ProjectRsi` | 左侧以原生图作为**唯一流程调度器**（含历史轮次探索分支）；右侧按角色冻结经验快照，管理资产的 `stable` 稳定指向、历史版本与撤销 |
+| **04 执行与验收** | `TaskWorker` · 本机后端 · 插件 · `EvalGate` | 启动前复核批准摘要（或预授权范围）；**Agent 与待测代码分别运行在 OS 沙箱内**；Codex 经本机只读 MCP 调取详情与归档原件；RSI 支持数值门禁与工作流验收规则 |
+| **05 持久化与旁路** | 运行目录 · [Run Archive](docs/design/run-archive.md) · `memory.sqlite` · OTel | 断点与回执分开保存保证崩溃恢复不重跑；Run Archive 串联逐轮证据支撑工作台与原件回查；项目库存开发事实和版本日志；可选 OTel 只查耗时 |
 | **基础契约包** | `kernel` · `protocol` · `plugin-sdk` · `experiment` | 纯库，不独立运行：`kernel` 全层共用（零外部依赖哈希与数据结构），`protocol` 用于 01↔02 层通信，`plugin-sdk` 用于 04 执行层，`experiment` 用于 04 验收层 |
 
 [放大分层图](docs/architecture/adf-system.svg) · [框架边界与设计思路](docs/architecture/overview.md#设计思路与框架边界) · [六个包的依赖关系](docs/architecture/implementation.md#模块依赖) · [源码导航](docs/architecture/implementation.md#代码导航)
@@ -25,10 +25,11 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 
 | 使用场景 | 主要参与模块 | 从文档中了解 |
 |---|---|---|
-| [正常运行（算子 Kernel 优化）](docs/architecture/scenarios.md#正常运行) | `CLI/stdio` → `Workflow Host` → `StateGraph` → `TaskWorker` + OS 沙箱 | 一次提交如何经人工审批、沙箱生成与评测，选出并输出最优代码 |
-| [工作流调试与恢复](docs/architecture/scenarios.md#工作流调试) | `CLI/Inspector` → `Workflow Host` → `graph.sqlite` + `receipts.sqlite` (+ OTel) | 如何处理审批暂停、崩溃后复用回执、安全取消以及排查慢步骤 |
-| [跨运行经验积累（Memory）](docs/architecture/scenarios.md#经验积累) | `操作层` → `FeedbackLedger (memory.sqlite)` → `MemoryRun` → 本机只读 MCP | 验证过的开发事实如何冻结成快照，供下次运行按编号按需调取 |
-| [RSI 资产验收与发布](docs/architecture/scenarios.md#rsi-验收与发布) | `ProjectRsi`（或外部 GEPA）→ `compiler-prompt-pair` → `EvalGate` → `publish` | 如何在独立测试集上跑旧版 vs 新版对照，决定发布或回滚 Prompt / Skill |
+| [正常运行（算子 Kernel 优化）](docs/architecture/scenarios.md#正常运行) | `CLI/stdio` → `Workflow Host` → `StateGraph` → `TaskWorker` + OS 沙箱 | 一次提交如何经授权审批、沙箱生成与评测，选出并输出最优代码 |
+| [多任务探索与工作台](docs/architecture/scenarios.md#多任务探索与工作台) | `submit / suggest / fork` → 工作区 + `Run Archive` → Web 工作台 | 如何并行跑多任务、运行中注入建议、按产物/状态分叉探索并对比成果 |
+| [工作流调试与恢复](docs/architecture/scenarios.md#工作流调试) | `CLI/工作台` → `Workflow Host` → `graph.sqlite` + `receipts.sqlite` (+ OTel) | 如何处理审批暂停、崩溃后复用回执、安全取消以及排查慢步骤 |
+| [跨运行经验积累（Memory）](docs/architecture/scenarios.md#经验积累) | `操作层` → `FeedbackLedger` + `Run Archive` → `MemoryRun` → 只读 MCP | 验证过的开发事实与归档原件如何冻结成快照，供下次运行按编号调取 |
+| [RSI 资产验收与发布](docs/architecture/scenarios.md#rsi-验收与发布) | `ProjectRsi`（或 GEPA）→ 独立对照 → `EvalGate`/规则 → SDK/工作台发布 | 如何在独立测试集对照验收，管理 `stable` 稳定指向、回滚与撤销 |
 | [外部系统接入与嵌入](docs/architecture/scenarios.md#外部接入与嵌入) | `Python stdio (adf.rpc/v1)` / `@adf/runtime/host` | 如何通过 `profile` + 幂等键对接外部调度，或跳过 CLI 嵌入自有宿主 |
 
 ## 选择入口
