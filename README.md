@@ -1,34 +1,44 @@
 # ADF · Agent Driver Framework
 
-ADF 是基于 LangGraph JS 的本机 Agent 执行与评测框架。它让你把工具调用组织成可审批、可恢复的流程，并用可复核的测量结果选择候选。
+ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架，直接采用 LangGraph JS 作为唯一流程调度器。它把开放式解题留给节点内的 Agent，把生产落地必须确定的**流程编排、权限审批、OS 沙箱隔离、崩溃恢复与可复核评测**下沉到框架里。
 
-让 Agent 优化代码时，团队要做两个判断。**这次交付哪份代码？** 工作流按正确性和实测性能选优。**下次还要沿用这种方法吗？** 项目可以把验证结果留给后续运行参考，再用独立对照决定是否发布新的 Prompt 或 Skill。
+以**算子 Kernel 优化**为例，工程团队常要做两个判断：**这次交付哪份候选代码？** 流程图按正确性校验和实测加速比选优。**下次还要沿用这套优化方法吗？** 项目把验证过的开发记录存成可按需调取的 Memory，再用独立测试集对照（RSI）决定要不要发布新的 Prompt 或 Skill。
 
-[阅读架构设计与完整案例](docs/architecture/overview.md) · [场景速查](docs/architecture/scenarios.md) · [快速上手](#快速上手) · [本机审批示例](docs/design/quickstart.md) · [Python 客户端](clients/README.md) · [开发验证](#开发验证)
+[设计思路与分层架构](docs/architecture/overview.md) · [常见场景与模块协作](docs/architecture/scenarios.md) · [源码与扩展参考](docs/architecture/implementation.md) · [快速上手](#快速上手) · [本机审批示例](docs/design/quickstart.md) · [Python 客户端](clients/README.md) · [开发验证](#开发验证)
 
-## 分层组件架构
+## 分层架构与模块分工
 
-![ADF 系统分层图。左侧是一次工作流的控制与执行路径，右侧是跨运行的经验积累和资产验收，底部是共享数据、协议、插件与实验契约。](docs/architecture/adf-system.svg)
+![ADF 分层系统架构图。纵向分为接入、宿主管控、编排与资产、执行与验收、持久化五层；02 层说明内置宿主 Workflow Host 建在宿主基础库 @adf/runtime/host 之上；03–05 层分为左侧单次运行主链路与右侧可选项目服务；底部标明旁路 OpenTelemetry 追踪及四个基础契约包分别被哪一层引用。](docs/architecture/adf-system.svg)
 
-左侧是单次运行。宿主决定哪些操作获准执行，LangGraph 决定下一步，后端监管进程并保存回执。右侧是可选的项目服务。Memory 让后续运行按需读取经验，RSI 通过独立对照验收新资产。
+| 层次 | 包含模块 | 职责与核心规则 |
+|---|---|---|
+| **01 接入** | CLI · Python stdio · Web Inspector · JS/TS 嵌入 | 命令行、外部系统接入（stdio RPC）、本机浏览器观测审批，以及自有程序进程内调用 |
+| **02 宿主管控** | 内置宿主 `Workflow Host (@adf/cli)` · 宿主基础库 `@adf/runtime/host` | `Workflow Host` 是基于 `@adf/runtime/host` 搭好的开箱即用宿主；自有程序可跳过 CLI 直接调 `@adf/runtime/host`。原则不变：**调用方选任务，宿主定权限** |
+| **03 编排与资产** | LangGraph `StateGraph` · `Memory` / `ProjectRsi` | 左侧以原生图作为**唯一流程调度器**；右侧按角色冻结经验快照，或基于开发实测提名资产版本 |
+| **04 执行与验收** | `TaskWorker` · 本机后端 · 插件 · `EvalGate` | 启动前复核批准的待跑内容摘要；**Agent 与待测代码分别运行在 OS 沙箱内**；Codex 通过本机只读 MCP 按需调取经验；RSI 复用同套执行器跑独立测试集 A/B 对照 |
+| **05 持久化与旁路** | 运行目录（清单 / 断点 / 回执 / CAS）· `memory.sqlite` · OTel | 断点与回执分开保存，保证崩溃恢复不重跑；项目库独立存开发事实和版本日志；可选 OTel 只查耗时，不参与恢复或验收 |
+| **基础契约包** | `kernel` · `protocol` · `plugin-sdk` · `experiment` | 纯库，不独立运行：`kernel` 全层共用（零外部依赖哈希与数据结构），`protocol` 用于 01↔02 层通信，`plugin-sdk` 用于 04 执行层，`experiment` 用于 04 验收层 |
 
-[放大分层图](docs/architecture/adf-system.svg) · [六个包的依赖关系](docs/architecture/implementation.md#模块依赖) · [源码入口](docs/architecture/implementation.md#代码导航)
+[放大分层图](docs/architecture/adf-system.svg) · [框架边界与设计思路](docs/architecture/overview.md#设计思路与框架边界) · [六个包的依赖关系](docs/architecture/implementation.md#模块依赖) · [源码导航](docs/architecture/implementation.md#代码导航)
 
-| 场景图 | 从图中了解 |
-|---|---|
-| [正常运行](docs/architecture/scenarios.md#正常运行) | 一次提交如何生成候选、评测并返回结果 |
-| [工作流调试](docs/architecture/scenarios.md#工作流调试) | 如何区分等待审批、执行中断和取消待确认 |
-| [经验积累](docs/architecture/scenarios.md#经验积累) | 一次运行的验证结果如何进入下一次运行的 Recall 目录 |
-| [RSI 验收与发布](docs/architecture/scenarios.md#rsi-验收与发布) | 如何对照两个版本，决定是否发布 Prompt 或 Skill |
+## 常见场景与模块协作
+
+| 使用场景 | 主要参与模块 | 从文档中了解 |
+|---|---|---|
+| [正常运行（算子 Kernel 优化）](docs/architecture/scenarios.md#正常运行) | `CLI/stdio` → `Workflow Host` → `StateGraph` → `TaskWorker` + OS 沙箱 | 一次提交如何经人工审批、沙箱生成与评测，选出并输出最优代码 |
+| [工作流调试与恢复](docs/architecture/scenarios.md#工作流调试) | `CLI/Inspector` → `Workflow Host` → `graph.sqlite` + `receipts.sqlite` (+ OTel) | 如何处理审批暂停、崩溃后复用回执、安全取消以及排查慢步骤 |
+| [跨运行经验积累（Memory）](docs/architecture/scenarios.md#经验积累) | `操作层` → `FeedbackLedger (memory.sqlite)` → `MemoryRun` → 本机只读 MCP | 验证过的开发事实如何冻结成快照，供下次运行按编号按需调取 |
+| [RSI 资产验收与发布](docs/architecture/scenarios.md#rsi-验收与发布) | `ProjectRsi`（或外部 GEPA）→ `compiler-prompt-pair` → `EvalGate` → `publish` | 如何在独立测试集上跑旧版 vs 新版对照，决定发布或回滚 Prompt / Skill |
+| [外部系统接入与嵌入](docs/architecture/scenarios.md#外部接入与嵌入) | `Python stdio (adf.rpc/v1)` / `@adf/runtime/host` | 如何通过 `profile` + 幂等键对接外部调度，或跳过 CLI 嵌入自有宿主 |
 
 ## 选择入口
 
 | 我想做什么 | 从这里开始 | 运行方式 |
 |---|---|---|
 | 不用模型账号，跑通一次导入和验证 | [工单导入](#快速上手) | 仓库自带的独立示例，输出 `report.json` |
-| 审核诊断后再修复，或迭代优化代码 | [本机 Workflow Host](docs/design/workflow-host.md) | `bug-triage` 或 `compiler-opt` 模板，支持 CLI、stdio 和本机 Inspector |
-| 编写新流程，或在自己的宿主内执行 | [StateGraph 示例](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) · [宿主 API](packages/runtime/src/host/index.ts) | JS/TS 定义图，宿主负责授权、审批和持久化 |
-| 用历史结果改进后续运行 | [Memory 与 Recall](docs/design/workflow-memory.md) · [RSI 资产发布](docs/design/workflow-rsi.md) | 按角色冻结经验，或由受信宿主验收、发布 Prompt 和 Skill |
+| 审核诊断后再修复，或迭代优化算子代码 | [本机 Workflow Host](docs/design/workflow-host.md) | `bug-triage` 或 `compiler-opt` 模板，支持 CLI、stdio 和本机 Inspector |
+| 编写新流程，或在自己的宿主内执行 | [StateGraph 示例](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) · [宿主基础库 API](packages/runtime/src/host/index.ts) | JS/TS 定义图，宿主负责授权、审批和持久化 |
+| 用历史结果改进后续运行与稳定资产 | [Memory 与 Recall](docs/design/workflow-memory.md) · [RSI 资产发布](docs/design/workflow-rsi.md) | 按角色冻结经验，或由受信宿主做独立测试集对照并发布 Prompt / Skill |
 
 ## 快速上手
 
@@ -75,5 +85,5 @@ pnpm test            # 强制两项能力通过后运行完整测试
 
 ### 继续阅读
 
-- [代码与扩展点](docs/architecture/implementation.md#代码导航) · [编码规范](docs/engineering/coding-standards.md) · [目标驱动规划（尚未开放）](docs/architecture/implementation.md#goal-与-hyperagent)
-- [OTel 时间线](docs/engineering/tracing.md) · [编译器 GEPA 基准](benchmarks/gepa-compiler-prompt/README.md) · [Memory 与 Hindsight 实验](benchmarks/memory-hindsight/README.md)
+- [代码与扩展点](docs/architecture/implementation.md#代码导航) · [编码规范](docs/engineering/coding-standards.md) · [目标驱动与受控编排（尚未开放）](docs/architecture/implementation.md#goal-与-hyperagent)
+- [OTel 时间线](docs/engineering/tracing.md) · [编译器 GEPA 基准](benchmarks/gepa-compiler-prompt/README.md) · [Memory 与 RSI 实验记录](benchmarks/memory-hindsight/README.md)

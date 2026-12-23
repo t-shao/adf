@@ -1,102 +1,160 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="779" viewBox="0 0 1000 779" role="img" aria-labelledby="title desc" font-family="Arial, Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
-  <title id="title">ADF 项目分层架构</title>
-  <desc id="desc">五层从接入、宿主、流程与项目服务、执行与验收到持久化。左侧为单次工作流，右侧为跨运行复用。共享契约在底部列出。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="848" viewBox="0 0 1000 848" role="img" aria-labelledby="title desc" font-family="Arial, Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <title id="title">ADF 分层系统架构</title>
+  <desc id="desc">五层从接入、宿主管控到单次运行主链路与可选跨运行服务，含旁路 OTel 与四个基础契约包。</desc>
   <defs>
   <marker id="jade" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#007769"/></marker>
   <marker id="blue" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#2156aa"/></marker>
-  <marker id="slate" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#466077"/></marker>
-  <marker id="ochre" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#975214"/></marker>
   </defs>
-  <rect x="1" y="1" width="998" height="777" rx="20" fill="#fafcfe" stroke="#cedce6"/>
-  <rect x="18" y="16" width="964" height="58" rx="12" fill="#132d46" stroke="none"/>
-  <text x="38" y="54" fill="white" font-size="24" font-weight="700" text-anchor="start">ADF  /  系统架构</text>
-  <text x="358" y="53" fill="#c4dafa" font-size="19" font-weight="700" text-anchor="start">单次工作流</text>
-  <text x="727" y="53" fill="#a3efda" font-size="18" font-weight="700" text-anchor="start">跨运行复用与验收  ·  可选</text>
+  <rect x="1" y="1" width="998" height="846" rx="20" fill="#fafcfe" stroke="#cedce6"/>
+
+  <!-- Header -->
+  <rect x="18" y="16" width="964" height="54" rx="12" fill="#132d46" stroke="none"/>
+  <text x="38" y="51" fill="white" font-size="22" font-weight="700" text-anchor="start">ADF  /  分层系统架构</text>
+
+  <!-- Left Layer Labels -->
   <g aria-label="接入">
-  <rect x="18" y="93" width="139" height="81" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
-  <text x="34" y="127.5" fill="#466077" font-size="16" font-weight="700" text-anchor="start">01</text>
-  <text x="65" y="127.5" fill="#17354d" font-size="17" font-weight="700" text-anchor="start">接入</text>
-  <text x="34" y="154.5" fill="#466077" font-size="16" font-weight="400" text-anchor="start">Interfaces</text>
+  <rect x="18" y="86" width="138" height="68" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
+  <text x="34" y="116" fill="#466077" font-size="15.5" font-weight="700" text-anchor="start">01</text>
+  <text x="64" y="116" fill="#17354d" font-size="16.5" font-weight="700" text-anchor="start">接入</text>
+  <text x="34" y="140" fill="#466077" font-size="14.5" font-weight="400" text-anchor="start">Interfaces</text>
   </g>
   <g aria-label="宿主管控">
-  <rect x="18" y="200" width="139" height="86" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
-  <text x="34" y="237.0" fill="#466077" font-size="16" font-weight="700" text-anchor="start">02</text>
-  <text x="65" y="237.0" fill="#17354d" font-size="17" font-weight="700" text-anchor="start">宿主管控</text>
-  <text x="34" y="264.0" fill="#466077" font-size="16" font-weight="400" text-anchor="start">Host</text>
+  <rect x="18" y="174" width="138" height="132" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
+  <text x="34" y="234" fill="#466077" font-size="15.5" font-weight="700" text-anchor="start">02</text>
+  <text x="64" y="234" fill="#17354d" font-size="16.5" font-weight="700" text-anchor="start">宿主管控</text>
+  <text x="34" y="258" fill="#466077" font-size="14.5" font-weight="400" text-anchor="start">Host</text>
   </g>
-  <g aria-label="流程与服务">
-  <rect x="18" y="312" width="139" height="107" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
-  <text x="34" y="359.5" fill="#466077" font-size="16" font-weight="700" text-anchor="start">03</text>
-  <text x="65" y="359.5" fill="#17354d" font-size="17" font-weight="700" text-anchor="start">流程与服务</text>
-  <text x="34" y="386.5" fill="#466077" font-size="16" font-weight="400" text-anchor="start">Workflow</text>
+  <g aria-label="编排与资产">
+  <rect x="18" y="362" width="138" height="82" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
+  <text x="34" y="398" fill="#466077" font-size="15.5" font-weight="700" text-anchor="start">03</text>
+  <text x="64" y="398" fill="#17354d" font-size="16.5" font-weight="700" text-anchor="start">编排与资产</text>
+  <text x="34" y="422" fill="#466077" font-size="14.5" font-weight="400" text-anchor="start">Workflow</text>
   </g>
   <g aria-label="执行与验收">
-  <rect x="18" y="445" width="139" height="109" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
-  <text x="34" y="493.5" fill="#466077" font-size="16" font-weight="700" text-anchor="start">04</text>
-  <text x="65" y="493.5" fill="#17354d" font-size="17" font-weight="700" text-anchor="start">执行与验收</text>
-  <text x="34" y="520.5" fill="#466077" font-size="16" font-weight="400" text-anchor="start">Execution</text>
+  <rect x="18" y="466" width="138" height="114" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
+  <text x="34" y="517" fill="#466077" font-size="15.5" font-weight="700" text-anchor="start">04</text>
+  <text x="64" y="517" fill="#17354d" font-size="16.5" font-weight="700" text-anchor="start">执行与验收</text>
+  <text x="34" y="541" fill="#466077" font-size="14.5" font-weight="400" text-anchor="start">Execution</text>
   </g>
   <g aria-label="持久化">
-  <rect x="18" y="580" width="139" height="86" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
-  <text x="34" y="617.0" fill="#466077" font-size="16" font-weight="700" text-anchor="start">05</text>
-  <text x="65" y="617.0" fill="#17354d" font-size="17" font-weight="700" text-anchor="start">持久化</text>
-  <text x="34" y="644.0" fill="#466077" font-size="16" font-weight="400" text-anchor="start">Storage</text>
+  <rect x="18" y="602" width="138" height="78" rx="12" fill="#f2f6f9" stroke="#cedce6"/>
+  <text x="34" y="636" fill="#466077" font-size="15.5" font-weight="700" text-anchor="start">05</text>
+  <text x="64" y="636" fill="#17354d" font-size="16.5" font-weight="700" text-anchor="start">持久化</text>
+  <text x="34" y="660" fill="#466077" font-size="14.5" font-weight="400" text-anchor="start">Storage</text>
   </g>
-  <rect x="179" y="93" width="232" height="81" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="295.0" y="128.5" fill="#2156aa" font-size="20" font-weight="700" text-anchor="middle">CLI  /  Python</text>
-  <text x="295.0" y="155.5" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">命令行或 stdio RPC</text>
-  <rect x="424" y="93" width="222" height="81" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="535.0" y="128.5" fill="#2156aa" font-size="20" font-weight="700" text-anchor="middle">Web Inspector</text>
-  <text x="535.0" y="155.5" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">查看、审批与取消</text>
-  <rect x="682" y="93" width="300" height="81" rx="12" fill="#e4f6f1" stroke="none"/>
-  <text x="832.0" y="128.5" fill="#007769" font-size="20" font-weight="700" text-anchor="middle">JS / TS 嵌入程序</text>
-  <text x="832.0" y="155.5" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">受信宿主调用进程内 API</text>
-  <path d="M295 175V197" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
-  <path d="M535 175V197" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
-  <path d="M832 175V197" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)"/>
-  <rect x="179" y="200" width="467" height="86" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="412.5" y="238.0" fill="#2156aa" font-size="20" font-weight="700" text-anchor="middle">Workflow Host  ·  @adf/cli</text>
-  <text x="412.5" y="265.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">解析模板、核对策略、绑定运行、审批与取消</text>
-  <rect x="682" y="200" width="300" height="86" rx="12" fill="#e4f6f1" stroke="none"/>
-  <text x="832.0" y="238.0" fill="#007769" font-size="20" font-weight="700" text-anchor="middle">@adf/runtime/host</text>
-  <text x="832.0" y="265.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">组合图、执行器和项目服务</text>
-  <path d="M412 287V309" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
-  <path d="M832 287V309" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)"/>
-  <path d="M647 245H679" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 6"/>
-  <path d="M727 287V299H593V309" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)" stroke-dasharray="5 6"/>
-  <rect x="179" y="312" width="467" height="107" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="412.5" y="360.5" fill="#2156aa" font-size="20" font-weight="700" text-anchor="middle">LangGraph  /  StateGraph</text>
-  <text x="412.5" y="387.5" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">图决定下一步，操作层绑定节点、输入与任务键</text>
-  <rect x="682" y="312" width="300" height="107" rx="12" fill="#e4f6f1" stroke="none"/>
-  <text x="832.0" y="360.5" fill="#007769" font-size="20" font-weight="700" text-anchor="middle">Memory  /  ProjectRsi</text>
-  <text x="832.0" y="387.5" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">冻结角色快照、提名资产</text>
-  <path d="M647 352H679" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 6"/>
-  <path d="M681 379H648" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 6"/>
-  <path d="M412 420V442" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
-  <path d="M832 420V442" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 6"/>
-  <rect x="179" y="445" width="467" height="109" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="412" y="478" fill="#2156aa" font-size="20" font-weight="700" text-anchor="middle">TaskWorker  →  本机后端  →  插件</text>
-  <text x="412" y="507" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">Compiler 编译信封，后端监管进程</text>
-  <text x="412" y="533" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">Shell   /   Codex   /   Evaluator</text>
-  <rect x="682" y="445" width="300" height="109" rx="12" fill="#e4f6f1" stroke="none"/>
-  <text x="832.0" y="494.5" fill="#007769" font-size="20" font-weight="700" text-anchor="middle">受控对照  /  EvalGate</text>
-  <text x="832.0" y="521.5" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">核验两侧报告，所有者决定发布</text>
-  <path d="M681 499H648" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 6"/>
-  <path d="M412 555V577" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
-  <path d="M832 555V577" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)"/>
-  <rect x="179" y="580" width="467" height="86" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="412.5" y="618.0" fill="#2156aa" font-size="20" font-weight="700" text-anchor="middle">运行目录  /  每次运行独立</text>
-  <text x="412.5" y="645.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">清单、图检查点、回执库、产物与报告 CAS</text>
-  <rect x="682" y="580" width="300" height="86" rx="12" fill="#e4f6f1" stroke="none"/>
-  <text x="832.0" y="618.0" fill="#007769" font-size="20" font-weight="700" text-anchor="middle">项目库  /  memory.sqlite</text>
-  <text x="832.0" y="645.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">开发事实、冻结记录、RSI 日志</text>
-  <rect x="18" y="688" width="964" height="72" rx="12" fill="#132d46" stroke="none"/>
-  <text x="115" y="717" fill="white" font-size="19" font-weight="700" text-anchor="middle">kernel</text>
-  <text x="115" y="743" fill="#cde0f4" font-size="16" font-weight="400" text-anchor="middle">数据与摘要</text>
-  <text x="338" y="717" fill="white" font-size="19" font-weight="700" text-anchor="middle">protocol</text>
-  <text x="338" y="743" fill="#cde0f4" font-size="16" font-weight="400" text-anchor="middle">通信与校验</text>
-  <text x="565" y="717" fill="white" font-size="19" font-weight="700" text-anchor="middle">plugin-sdk</text>
-  <text x="565" y="743" fill="#cde0f4" font-size="16" font-weight="400" text-anchor="middle">插件与宿主能力</text>
-  <text x="825" y="717" fill="white" font-size="19" font-weight="700" text-anchor="middle">experiment</text>
-  <text x="825" y="743" fill="#cde0f4" font-size="16" font-weight="400" text-anchor="middle">证据与验收规则</text>
+
+  <!-- Layer 01 -->
+  <rect x="176" y="86" width="256" height="68" rx="12" fill="#eaf1ff" stroke="none"/>
+  <text x="304" y="116" fill="#2156aa" font-size="18.5" font-weight="700" text-anchor="middle">CLI  /  Python stdio</text>
+  <text x="304" y="140" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">命令行 · stdio RPC</text>
+
+  <rect x="446" y="86" width="220" height="68" rx="12" fill="#eaf1ff" stroke="none"/>
+  <text x="556" y="116" fill="#2156aa" font-size="18.5" font-weight="700" text-anchor="middle">Web Inspector</text>
+  <text x="556" y="140" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">查看 · 审批 · 取消</text>
+
+  <rect x="680" y="86" width="302" height="68" rx="12" fill="#e4f6f1" stroke="none"/>
+  <text x="831" y="116" fill="#007769" font-size="18.5" font-weight="700" text-anchor="middle">JS / TS 嵌入程序</text>
+  <text x="831" y="140" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">进程内 API（含 RSI）</text>
+
+  <!-- Layer 02 -->
+  <rect x="176" y="174" width="806" height="132" rx="14" fill="#f2f6f9" stroke="#b9cde0"/>
+  <rect x="188" y="184" width="478" height="48" rx="10" fill="#eaf1ff" stroke="none"/>
+  <text x="427" y="206" fill="#2156aa" font-size="17" font-weight="700" text-anchor="middle">内置宿主 · Workflow Host (@adf/cli)</text>
+  <text x="427" y="225" fill="#17354d" font-size="14" font-weight="400" text-anchor="middle">YAML 模板 · profile · 审批与取消</text>
+
+  <rect x="188" y="248" width="782" height="48" rx="10" fill="#ffffff" stroke="#7da0c4" stroke-width="1.5"/>
+  <text x="579" y="270" fill="#132d46" font-size="17" font-weight="700" text-anchor="middle">宿主基础库 · @adf/runtime/host</text>
+  <text x="579" y="289" fill="#466077" font-size="14" font-weight="400" text-anchor="middle">策略授权 · 工作流组装 · Memory / RSI 接口</text>
+
+  <!-- Connectors 01 -> 02 -->
+  <path d="M304 154V181" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
+  <path d="M556 154V181" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
+  <path d="M427 232V245" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
+  <path d="M831 154V245" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)"/>
+  <rect x="789" y="195" width="84" height="22" rx="6" fill="#e4f6f1" stroke="none"/>
+  <text x="831" y="211" fill="#007769" font-size="13.5" font-weight="700" text-anchor="middle">直接调用</text>
+
+  <!-- Column Backdrops 03-05 -->
+  <rect x="176" y="326" width="468" height="364" rx="14" fill="#f4f8ff" stroke="#cfe0f5"/>
+  <text x="410" y="350" fill="#2156aa" font-size="15.5" font-weight="700" text-anchor="middle">单次运行</text>
+
+  <rect x="668" y="326" width="314" height="364" rx="14" fill="#f1faf7" stroke="#c0e5d9" stroke-dasharray="6 5"/>
+  <text x="825" y="350" fill="#007769" font-size="15.5" font-weight="700" text-anchor="middle">跨运行服务（可选）</text>
+
+  <!-- Connectors 02 -> Columns -->
+  <path d="M410 306V323" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
+  <path d="M825 306V323" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 5"/>
+
+  <!-- Layer 03 -->
+  <rect x="188" y="362" width="444" height="82" rx="12" fill="#ffffff" stroke="#b9d0ef"/>
+  <text x="410" y="396" fill="#2156aa" font-size="19" font-weight="700" text-anchor="middle">LangGraph  /  StateGraph</text>
+  <text x="410" y="424" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">流程调度 · 条件分支 · 审批暂停</text>
+
+  <rect x="680" y="362" width="290" height="82" rx="12" fill="#ffffff" stroke="#a6dccb"/>
+  <text x="825" y="396" fill="#007769" font-size="19" font-weight="700" text-anchor="middle">Memory  /  ProjectRsi</text>
+  <text x="825" y="424" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">经验快照 · 资产版本管理</text>
+
+  <path d="M633 394H677" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="4 4"/>
+  <path d="M679 418H635" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="4 4"/>
+
+  <path d="M410 444V463" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
+  <path d="M825 444V463" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 5"/>
+
+  <!-- Layer 04 -->
+  <rect x="188" y="466" width="444" height="114" rx="12" fill="#ffffff" stroke="#b9d0ef"/>
+  <text x="410" y="497" fill="#2156aa" font-size="19" font-weight="700" text-anchor="middle">TaskWorker → 本机后端 → 插件</text>
+  <text x="410" y="522" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">Shell  ·  Codex  ·  Evaluator</text>
+  <rect x="206" y="536" width="234" height="32" rx="8" fill="#fff1d9" stroke="none"/>
+  <text x="323" y="557" fill="#975214" font-size="14" font-weight="700" text-anchor="middle">OS 沙箱（Agent / Candidate）</text>
+  <rect x="452" y="536" width="162" height="32" rx="8" fill="#eaf1ff" stroke="none"/>
+  <text x="533" y="557" fill="#2156aa" font-size="14" font-weight="700" text-anchor="middle">本机只读 MCP</text>
+
+  <rect x="680" y="466" width="290" height="114" rx="12" fill="#ffffff" stroke="#a6dccb"/>
+  <text x="825" y="508" fill="#007769" font-size="19" font-weight="700" text-anchor="middle">A/B 对照 · EvalGate</text>
+  <text x="825" y="538" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">独立测试集验收 → 发布</text>
+
+  <path d="M679 523H635" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="4 4"/>
+
+  <path d="M410 580V599" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
+  <path d="M825 580V599" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)"/>
+
+  <!-- Layer 05 -->
+  <rect x="188" y="602" width="444" height="76" rx="12" fill="#ffffff" stroke="#b9d0ef"/>
+  <text x="410" y="633" fill="#2156aa" font-size="18.5" font-weight="700" text-anchor="middle">运行目录（每次独立）</text>
+  <text x="410" y="659" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">清单 · 断点 · 回执 · 产物 CAS</text>
+
+  <rect x="680" y="602" width="290" height="76" rx="12" fill="#ffffff" stroke="#a6dccb"/>
+  <text x="825" y="633" fill="#007769" font-size="18.5" font-weight="700" text-anchor="middle">项目库（memory.sqlite）</text>
+  <text x="825" y="659" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">开发事实 · 版本日志 · Hindsight</text>
+
+  <!-- Side-channel OTel -->
+  <rect x="18" y="704" width="964" height="38" rx="10" fill="#f2f6f9" stroke="#cedce6" stroke-dasharray="6 5"/>
+  <rect x="30" y="710" width="112" height="26" rx="7" fill="#fff1d9" stroke="none"/>
+  <text x="86" y="728" fill="#975214" font-size="13.5" font-weight="700" text-anchor="middle">旁路 · 可选</text>
+  <text x="160" y="728" fill="#17354d" font-size="14.5" font-weight="400" text-anchor="start">OpenTelemetry 链路追踪（仅诊断耗时，不参与恢复或验收）</text>
+
+  <!-- Shared Contract Packages -->
+  <g aria-label="基础契约包">
+  <rect x="18" y="756" width="138" height="76" rx="12" fill="#132d46" stroke="none"/>
+  <text x="34" y="790" fill="white" font-size="15.5" font-weight="700" text-anchor="start">基础契约包</text>
+  <text x="34" y="814" fill="#cde0f4" font-size="13" font-weight="400" text-anchor="start">上方各层引用</text>
+  </g>
+
+  <rect x="176" y="756" width="806" height="76" rx="12" fill="#132d46" stroke="none"/>
+
+  <rect x="188" y="766" width="188" height="56" rx="8" fill="#1c3f60" stroke="none"/>
+  <text x="282" y="789" fill="white" font-size="15.5" font-weight="700" text-anchor="middle">@adf/kernel</text>
+  <text x="282" y="811" fill="#cde0f4" font-size="12.5" font-weight="400" text-anchor="middle">全层 · 数据与哈希</text>
+
+  <rect x="386" y="766" width="188" height="56" rx="8" fill="#1c3f60" stroke="none"/>
+  <text x="480" y="789" fill="white" font-size="15.5" font-weight="700" text-anchor="middle">@adf/protocol</text>
+  <text x="480" y="811" fill="#cde0f4" font-size="12.5" font-weight="400" text-anchor="middle">01↔02 · stdio RPC</text>
+
+  <rect x="584" y="766" width="188" height="56" rx="8" fill="#1c3f60" stroke="none"/>
+  <text x="678" y="789" fill="white" font-size="15.5" font-weight="700" text-anchor="middle">@adf/plugin-sdk</text>
+  <text x="678" y="811" fill="#cde0f4" font-size="12.5" font-weight="400" text-anchor="middle">04 执行 · 插件接口</text>
+
+  <rect x="782" y="766" width="188" height="56" rx="8" fill="#1c3f60" stroke="none"/>
+  <text x="876" y="789" fill="white" font-size="15.5" font-weight="700" text-anchor="middle">@adf/experiment</text>
+  <text x="876" y="811" fill="#cde0f4" font-size="12.5" font-weight="400" text-anchor="middle">04 验收 · EvalGate</text>
 </svg>

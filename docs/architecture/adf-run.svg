@@ -1,56 +1,77 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="573" viewBox="0 0 1000 573" role="img" aria-labelledby="title desc" font-family="Arial, Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
-  <title id="title">一次编译优化的调用时序</title>
-  <desc id="desc">一次提交经过宿主、图和任务执行器，按回执取回结果。生成、评测、选优可重复。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="574" viewBox="0 0 1000 574" role="img" aria-labelledby="title desc" font-family="Arial, Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <title id="title">一次算子 Kernel 优化的调用时序</title>
+  <desc id="desc">提交经过宿主、流程图和执行器，在沙箱内循环生成与评测，选优后输出最终代码。</desc>
   <defs>
   <marker id="jade" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#007769"/></marker>
   <marker id="blue" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#2156aa"/></marker>
-  <marker id="slate" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#466077"/></marker>
-  <marker id="ochre" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#975214"/></marker>
   </defs>
-  <rect x="1" y="1" width="998" height="571" rx="20" fill="#fafcfe" stroke="#cedce6"/>
-  <rect x="20" y="20" width="960" height="62" rx="12" fill="#132d46" stroke="none"/>
-  <text x="40" y="60" fill="#89e2d3" font-size="23" font-weight="700" text-anchor="start">01</text>
-  <text x="100" y="60" fill="white" font-size="23" font-weight="700" text-anchor="start">正常运行  /  编译优化</text>
-  <text x="953" y="59" fill="#dce9f4" font-size="17" font-weight="400" text-anchor="end">从上往下读   ·   实线请求，虚线返回</text>
-  <rect x="20" y="107" width="184" height="74" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="112.0" y="140.0" fill="#2156aa" font-size="21" font-weight="700" text-anchor="middle">调用方</text>
-  <text x="112.0" y="166.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">CLI 或 stdio</text>
-  <path d="M112 182V542" fill="none" stroke="#b2c5d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6"/>
-  <rect x="262" y="107" width="184" height="74" rx="12" fill="#eaf1ff" stroke="none"/>
-  <text x="354.0" y="140.0" fill="#2156aa" font-size="21" font-weight="700" text-anchor="middle">Workflow Host</text>
-  <text x="354.0" y="166.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">授权与运行清单</text>
-  <path d="M354 182V542" fill="none" stroke="#b2c5d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6"/>
-  <rect x="519" y="107" width="184" height="74" rx="12" fill="#e4f6f1" stroke="none"/>
-  <text x="611.0" y="140.0" fill="#007769" font-size="21" font-weight="700" text-anchor="middle">StateGraph</text>
-  <text x="611.0" y="166.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">图与操作层</text>
-  <path d="M611 182V542" fill="none" stroke="#b2c5d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6"/>
-  <rect x="785" y="107" width="184" height="74" rx="12" fill="#e4f6f1" stroke="none"/>
-  <text x="877.0" y="140.0" fill="#007769" font-size="21" font-weight="700" text-anchor="middle">TaskWorker</text>
-  <text x="877.0" y="166.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">本机后端与插件</text>
-  <path d="M877 182V542" fill="none" stroke="#b2c5d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6"/>
-  <path d="M112 222H354" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
-  <text x="233.0" y="212" fill="#2156aa" font-size="17" font-weight="700" text-anchor="middle">提交模板或 profile</text>
-  <path d="M354 262H611" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)"/>
-  <text x="482.5" y="252" fill="#2156aa" font-size="17" font-weight="700" text-anchor="middle">创建线程，准备基线</text>
-  <rect x="490" y="282" width="478" height="180" rx="12" fill="none" stroke="#76b8a7"/>
-  <rect x="503" y="270" width="100" height="26" rx="6" fill="#e4f6f1" stroke="none"/>
-  <text x="553" y="289" fill="#007769" font-size="16" font-weight="700" text-anchor="middle">每轮迭代</text>
-  <path d="M611 321H877" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)"/>
-  <text x="744.0" y="311" fill="#007769" font-size="17" font-weight="700" text-anchor="middle">基线与当前最优 → 生成</text>
-  <path d="M877 359H611" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 6"/>
-  <text x="744.0" y="349" fill="#007769" font-size="17" font-weight="700" text-anchor="middle">候选引用与生成回执</text>
-  <path d="M611 397H877" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)"/>
-  <text x="744.0" y="387" fill="#007769" font-size="17" font-weight="700" text-anchor="middle">候选与固定规格 → 评测</text>
-  <path d="M877 435H611" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#jade)" stroke-dasharray="5 6"/>
-  <text x="744.0" y="425" fill="#007769" font-size="17" font-weight="700" text-anchor="middle">评测报告与任务回执</text>
-  <rect x="33" y="294" width="412" height="74" rx="12" fill="#fff1d9" stroke="none"/>
-  <text x="239.0" y="327.0" fill="#975214" font-size="21" font-weight="700" text-anchor="middle">若使用 Codex</text>
-  <text x="239.0" y="353.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">每次生成前由宿主中断图并请求审批</text>
-  <rect x="33" y="383" width="412" height="74" rx="12" fill="#f2f6f9" stroke="none"/>
-  <text x="239.0" y="416.0" fill="#466077" font-size="21" font-weight="700" text-anchor="middle">若操作键已存在</text>
-  <text x="239.0" y="442.0" fill="#17354d" font-size="17" font-weight="400" text-anchor="middle">先核对原任务，已完成时复用回执</text>
-  <path d="M611 494H354" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)" stroke-dasharray="5 6"/>
-  <text x="482.5" y="484" fill="#2156aa" font-size="17" font-weight="700" text-anchor="middle">选优后返回终态与引用</text>
-  <path d="M354 535H112" fill="none" stroke="#2156aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#blue)" stroke-dasharray="5 6"/>
-  <text x="233.0" y="525" fill="#2156aa" font-size="17" font-weight="700" text-anchor="middle">状态与可用输出</text>
+  <rect x="1" y="1" width="998" height="572" rx="20" fill="#fafcfe" stroke="#cedce6"/>
+  <rect x="20" y="20" width="960" height="58" rx="12" fill="#132d46" stroke="none"/>
+  <text x="40" y="57" fill="#89e2d3" font-size="22" font-weight="700" text-anchor="start">01</text>
+  <text x="96" y="57" fill="white" font-size="22" font-weight="700" text-anchor="start">正常运行  /  算子 Kernel 优化</text>
+  <text x="954" y="56" fill="#dce9f4" font-size="15" font-weight="400" text-anchor="end">实线请求 · 虚线返回</text>
+
+  <!-- Lifelines -->
+  <rect x="20" y="100" width="184" height="68" rx="12" fill="#eaf1ff" stroke="none"/>
+  <text x="112" y="131" fill="#2156aa" font-size="19.5" font-weight="700" text-anchor="middle">调用方</text>
+  <text x="112" y="155" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">CLI · stdio</text>
+  <path d="M112 169V548" fill="none" stroke="#b2c5d6" stroke-width="2" stroke-dasharray="5 6"/>
+
+  <rect x="262" y="100" width="184" height="68" rx="12" fill="#eaf1ff" stroke="none"/>
+  <text x="354" y="131" fill="#2156aa" font-size="19.5" font-weight="700" text-anchor="middle">Workflow Host</text>
+  <text x="354" y="155" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">内置宿主</text>
+  <path d="M354 169V548" fill="none" stroke="#b2c5d6" stroke-width="2" stroke-dasharray="5 6"/>
+
+  <rect x="519" y="100" width="184" height="68" rx="12" fill="#e4f6f1" stroke="none"/>
+  <text x="611" y="131" fill="#007769" font-size="19.5" font-weight="700" text-anchor="middle">StateGraph</text>
+  <text x="611" y="155" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">流程图</text>
+  <path d="M611 169V548" fill="none" stroke="#b2c5d6" stroke-width="2" stroke-dasharray="5 6"/>
+
+  <rect x="785" y="100" width="184" height="68" rx="12" fill="#e4f6f1" stroke="none"/>
+  <text x="877" y="131" fill="#007769" font-size="19.5" font-weight="700" text-anchor="middle">TaskWorker</text>
+  <text x="877" y="155" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">执行与沙箱</text>
+  <path d="M877 169V548" fill="none" stroke="#b2c5d6" stroke-width="2" stroke-dasharray="5 6"/>
+
+  <!-- Initial submission -->
+  <path d="M112 206H351" fill="none" stroke="#2156aa" stroke-width="2" marker-end="url(#blue)"/>
+  <text x="233" y="196" fill="#2156aa" font-size="15.5" font-weight="700" text-anchor="middle">提交模板 / profile</text>
+
+  <path d="M354 242H608" fill="none" stroke="#2156aa" stroke-width="2" marker-end="url(#blue)"/>
+  <text x="482" y="232" fill="#2156aa" font-size="15.5" font-weight="700" text-anchor="middle">启动流程 · 冻结原码</text>
+
+  <!-- Loop -->
+  <rect x="492" y="262" width="474" height="208" rx="12" fill="none" stroke="#76b8a7" stroke-width="1.5"/>
+  <rect x="506" y="250" width="96" height="24" rx="6" fill="#e4f6f1" stroke="none"/>
+  <text x="554" y="267" fill="#007769" font-size="14.5" font-weight="700" text-anchor="middle">每轮迭代</text>
+
+  <path d="M611 300H874" fill="none" stroke="#007769" stroke-width="2" marker-end="url(#jade)"/>
+  <text x="744" y="291" fill="#007769" font-size="14.5" font-weight="700" text-anchor="middle">生成代码（Agent 沙箱）</text>
+
+  <path d="M877 336H614" fill="none" stroke="#007769" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#jade)"/>
+  <text x="744" y="327" fill="#007769" font-size="14.5" font-weight="700" text-anchor="middle">候选引用 + 回执</text>
+
+  <path d="M611 372H874" fill="none" stroke="#007769" stroke-width="2" marker-end="url(#jade)"/>
+  <text x="744" y="363" fill="#007769" font-size="14.5" font-weight="700" text-anchor="middle">评测（Candidate 沙箱）</text>
+
+  <path d="M877 408H614" fill="none" stroke="#007769" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#jade)"/>
+  <text x="744" y="399" fill="#007769" font-size="14.5" font-weight="700" text-anchor="middle">评测报告 + 回执</text>
+
+  <rect x="524" y="424" width="414" height="34" rx="8" fill="#ffffff" stroke="#a6dccb"/>
+  <text x="731" y="446" fill="#17354d" font-size="15" font-weight="700" text-anchor="middle">选优：正确性检查 + speedup 留最优</text>
+
+  <!-- Left callouts -->
+  <rect x="34" y="284" width="414" height="72" rx="12" fill="#fff1d9" stroke="none"/>
+  <text x="241" y="315" fill="#975214" font-size="18" font-weight="700" text-anchor="middle">Codex 审批</text>
+  <text x="241" y="341" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">每次生成前暂停审批并核对摘要</text>
+
+  <rect x="34" y="376" width="414" height="72" rx="12" fill="#f2f6f9" stroke="none"/>
+  <text x="241" y="407" fill="#466077" font-size="18" font-weight="700" text-anchor="middle">崩溃恢复</text>
+  <text x="241" y="433" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">已有回执的步骤直接复用结果</text>
+
+  <!-- Return -->
+  <path d="M611 504H357" fill="none" stroke="#2156aa" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#blue)"/>
+  <text x="482" y="494" fill="#2156aa" font-size="15.5" font-weight="700" text-anchor="middle">输出最优代码</text>
+
+  <path d="M354 540H115" fill="none" stroke="#2156aa" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#blue)"/>
+  <text x="233" y="530" fill="#2156aa" font-size="15.5" font-weight="700" text-anchor="middle">返回状态与代码</text>
 </svg>
