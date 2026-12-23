@@ -1,8 +1,10 @@
-# 目标 B：Linux 真实隔离方案与宿主验收
+# Linux 真实隔离方案与宿主验收
 
 ## 1. 状态和选型
 
-已实现两个生产 Linux 后端，并于 2026-12-09 在官方维护的 Ubuntu 22.04 GitHub-hosted
+当前 Workflow Host 只接受 `standard`。Agent 使用 Bubblewrap，Candidate 使用 Bubblewrap 与 Landlock。
+
+**历史验收记录。** 项目于 2026-12-09 在官方维护的 Ubuntu 22.04 GitHub-hosted
 Runner（6.8.0-1073-azure、Bubblewrap 0.13.1、匹配 ABI 的 Linux 6.8 UAPI）完成真实
 验收：Agent 与 Candidate 预检均通过，完整 System 474/474、原 12 项 OS 用例无跳过，
 三语言 C1–C4 通过。真实验收仅覆盖实测宿主，不免除其他宿主的逐次能力预检。
@@ -67,9 +69,8 @@ build 内物化。内层受信退出协议和 Bubblewrap 私有 status FD 使 se
 
 - 推荐普通 Linux VM，x86_64 或 arm64，kernel ≥ 6.2，且运行时 Landlock ABI ≥ 3、
   kernel 已启用 Landlock LSM；**版本号不等于能力**。
-- 宿主不满足上述条件时，owner 可签署 `consent.json` 选择
-  [Unisolated 部署](unisolated-deployment.md)。该部署没有任何 OS 隔离边界，只由同意文件
-  约束能力范围；其运行结论不构成这里的验收等级，也不能代替 14 项系统用例。
+- 缺少所需隔离能力时，Workflow Host 拒绝相应执行。历史 [unisolated 部署](unisolated-deployment.md)
+  的同意文件不能启用当前模板，也不能替代系统验收。
 - 具备真正 rootless user namespace、mount、PID、IPC、UTS、network namespace；
   系统提供 root-owned、非 setuid/setgid、非组/其他可写的 /usr/bin/bwrap；
   推荐 Bubblewrap ≥ 0.8，并且支持 disable-userns、die-with-parent、sync-fd、
