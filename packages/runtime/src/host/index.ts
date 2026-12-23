@@ -1,6 +1,7 @@
 /** Narrow in-process API for the local owner; not registered in remote RPC. */
 
 export { Compiler } from '../compiler.js';
+export type { AgentSession, SessionEvent } from '../execution/session.js';
 export { withWorkflowOtel } from '../observability/otel.js';
 export { linkWorkflowRun } from '../observability/trace-run.js';
 export { traceApproval, traceDevelopment, traceOperation } from '../observability/tracing.js';
@@ -11,6 +12,7 @@ export { BlobStore } from '../storage/blob-store.js';
 export type { GuidanceState, GuidanceStore, Suggestion } from '../storage/guidance.js';
 export { FileLock } from '../storage/owner-lock.js';
 export { ReceiptStore, TaskBindingConflict } from '../storage/receipt-store.js';
+export type { ArchivedContext } from '../worker/identity.js';
 export { createLocalWorker } from '../worker/local-backend.js';
 export { TaskWorker } from '../worker/task-worker.js';
 export type {
@@ -36,7 +38,8 @@ export {
   evaluationOperation,
   type WorkflowWorker,
 } from '../workflow/worker-operations.js';
-export { declaredTopics, withMemory } from './agent-inputs.js';
+export { approvedMemory, declaredTopics, withMemory } from './agent-inputs.js';
+export { type ArchivedAttempt, type ArchiveRef, RunArchive } from './archive.js';
 export {
   type BoundRun,
   type BoundWorkflow,
@@ -45,6 +48,7 @@ export {
   verifyWorkflowDelivery,
 } from './bound-run.js';
 export type {
+  AttemptContext,
   DevelopmentEvidence,
   DevelopmentExport,
   FeedbackDocument,
@@ -54,6 +58,8 @@ export type {
   StrategyEvidence,
 } from './feedback/evidence.js';
 export type { TransferResolution } from './feedback/ledger.js';
+export type { ArchiveSelection } from './feedback/materials.js';
+export type { FeedbackContextPolicy } from './feedback/scope.js';
 export { advanceGraph, type GraphAction, type GraphSession } from './graph-session.js';
 export {
   type MemoryActivity,
@@ -73,7 +79,7 @@ export type {
 export { type MemoryManifest, MemoryRun, type MemoryRunRequest } from './memory/run.js';
 export { MemoryHost, type ProjectMemory } from './project.js';
 export { ExecutionDeclined } from './review.js';
-export { type CompilerSeed, type RoundEvidence, RoundReader } from './rounds.js';
+export { type CompilerSeed, type RoundEvidence, RoundReader, type RoundSource } from './rounds.js';
 export type { AssetChange, Revision, RevisionAsset, RsiTarget } from './rsi/assets.js';
 export type { FrozenHoldout, Holdout, HoldoutPair, HoldoutSource } from './rsi/gate.js';
 export type {

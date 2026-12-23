@@ -7,12 +7,14 @@ import {
   type MemorySelection,
 } from './feedback/evidence.js';
 import { FeedbackLedger, type TransferResolution } from './feedback/ledger.js';
+import { type ArchiveSelection, projectMaterials } from './feedback/materials.js';
 import { fields } from './feedback/scope.js';
 import {
   type MemorySnapshot,
   type SnapshotScope,
   selectionCounts,
   selectSnapshot,
+  withMaterials,
 } from './memory/catalog.js';
 import { describe, type MemoryObserver, notify, traceSelection } from './memory/events.js';
 import { hindsightProvider } from './memory/hindsight.js';
@@ -55,8 +57,8 @@ export class ProjectMemory {
     this.ledger.close();
   }
 
-  async observe(input: MemoryObservation) {
-    return this.record(input);
+  async observe(input: MemoryObservation, selection?: ArchiveSelection) {
+    return this.record(input, undefined, selection);
   }
 
   async correct(
@@ -120,10 +122,16 @@ export class ProjectMemory {
     return this.ledger.retentionCounts();
   }
 
-  private record(input: MemoryObservation, supersedes?: string) {
+  private record(input: MemoryObservation, supersedes?: string, selection?: ArchiveSelection) {
     return traceOperation('memory', supersedes ? 'correct' : 'observe', async span => {
       const { runId, role } = input;
-      const { id, state: recorded } = this.ledger.append(input, this.provider?.id, supersedes);
+      const materials = selection && projectMaterials(this.policy, input, selection);
+      const { id, state: recorded } = this.ledger.append(
+        input,
+        this.provider?.id,
+        supersedes,
+        materials,
+      );
       const state = recorded === 'queued' && this.provider ? await this.retain(id) : recorded;
       span.setAttribute('adf.outcome', state);
       notify(this.observer, {
@@ -144,7 +152,11 @@ export class ProjectMemory {
     const { document } = this.ledger.document(id);
     let operation: string | undefined;
     try {
-      operation = await traceOperation('memory', 'retain', () => retain(provider, id, document));
+      const spec =
+        document.context && !document.implementation ? this.ledger.evaluationSpec(id) : undefined;
+      operation = await traceOperation('memory', 'retain', () =>
+        retain(provider, id, document, spec, this.policy.hindsight?.compareInputs),
+      );
     } catch {
       this.ledger.finish(id, 'unknown');
       return 'unknown' as const;
@@ -155,7 +167,12 @@ export class ProjectMemory {
   }
 
   /** Exact topic scope, newest first. Never export inferred advice as evidence. */
-  records(selection: MemorySelection, offset = 0, limit = 40, runId?: string) {
+  records(
+    selection: MemorySelection & { sources?: readonly string[] },
+    offset = 0,
+    limit = 40,
+    runId?: string,
+  ) {
     if (
       !Number.isSafeInteger(offset) ||
       offset < 0 ||
@@ -193,7 +210,10 @@ export class ProjectMemory {
           const counts = selectionCounts();
           const batch = batches?.[index] ?? { retrieval: 'local' as const };
           const snapshot = traceSelection(counts, () =>
-            selectSnapshot(scope, rows, counts, batch, lookup),
+            withMaterials(
+              selectSnapshot(scope, rows, counts, batch, lookup),
+              id => this.ledger.materials(id) ?? [],
+            ),
           );
           return { role: scope.role, counts, snapshot };
         }),
@@ -266,7 +286,9 @@ export class ProjectMemory {
       binding: digest(targets),
       snapshots: references,
     };
-    return new MemoryRun(this.policy, request, manifest, blobs, feedback => this.observe(feedback));
+    return new MemoryRun(this.policy, request, manifest, blobs, (feedback, selection) =>
+      this.observe(feedback, selection),
+    );
   }
 
   /** Check the local run and export destination before attaching a writer after restart. */
@@ -289,8 +311,8 @@ export class ProjectMemory {
   }
 
   resume(request: MemoryRunRequest, manifest: MemoryManifest, blobs: BlobStore) {
-    const run = new MemoryRun(this.policy, request, manifest, blobs, feedback =>
-      this.observe(feedback),
+    const run = new MemoryRun(this.policy, request, manifest, blobs, (feedback, selection) =>
+      this.observe(feedback, selection),
     );
     this.assertFrozen(request, manifest);
     return run;

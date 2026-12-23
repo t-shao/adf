@@ -6,6 +6,7 @@ import { type RunnerGrants, resolveRunnerRole } from '../host/runner-policy.js';
 import { traceOperation } from '../observability/tracing.js';
 import type { HostPolicy } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
+import { taskIdentity } from './identity.js';
 import type {
   BackendTask,
   ExecutionBackend,
@@ -16,9 +17,13 @@ import type {
   WorkerPort,
 } from './worker-port.js';
 
-export function taskIdentity(runId: string, operation: string) {
-  const key = computeCanonicalDigest(['adf.task/v1', runId, operation]);
-  return { key, attemptId: `attempt-${key}` };
+export { taskIdentity };
+
+export class ReconciliationRequired extends Error {
+  constructor(timedOutRunner?: string) {
+    const reason = timedOutRunner ? ` (${timedOutRunner}_process_timeout)` : '';
+    super(`Task needs reconciliation; the command will not be resubmitted${reason}`);
+  }
 }
 
 function identity(request: TaskRequest) {
@@ -143,12 +148,24 @@ export class TaskWorker implements WorkerPort {
       };
       span.setAttribute('adf.receipt', existing?.state ?? 'new');
       const attributions = role === 'evaluator' ? await this.candidateAttributions(request) : {};
-      const task = { runId, attemptId, binding, envelope, bindings, attributions };
+      const task = {
+        runId,
+        attemptId,
+        binding,
+        envelope,
+        bindings,
+        attributions,
+        role: request.role,
+        nodeDigest: computeCanonicalDigest(request.node),
+      };
       try {
         if (!existing) await this.backend.submit(task, validate);
         else if (existing.state !== 'completed') await this.backend.reconcile(task, validate);
       } catch (error) {
-        span.setAttribute('adf.failure.kind', 'execution_failed');
+        span.setAttribute(
+          'adf.failure.kind',
+          error instanceof ReconciliationRequired ? 'reconciliation_required' : 'execution_failed',
+        );
         throw error;
       }
       const committed = existing?.state === 'completed' ? existing : await this.evidence(request);
@@ -157,7 +174,7 @@ export class TaskWorker implements WorkerPort {
         committed.envelopeDigest !== envelope.envelopeDigest
       ) {
         span.setAttribute('adf.failure.kind', 'reconciliation_required');
-        throw new Error('Task needs reconciliation; the command will not be resubmitted');
+        throw new ReconciliationRequired();
       }
       validate(committed.result);
       return {

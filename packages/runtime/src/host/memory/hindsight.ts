@@ -10,7 +10,14 @@ function tags(scope: MemoryScope) {
 const bank = (scope: MemoryScope) => `adf-${digest(scope.project)}`;
 
 interface RecallResponse {
-  results: { type: string; text: string; document_id: string; source_fact_ids?: string[] }[];
+  results: {
+    type: string;
+    text: string;
+    document_id: string;
+    source_fact_ids?: string[];
+    proof_count?: number | null;
+    tags?: string[];
+  }[];
   source_facts?: Record<string, { document_id: string }>;
 }
 
@@ -49,18 +56,20 @@ export function hindsightProvider(options: HindsightOptions): AsyncMemoryProvide
       evidence: DevelopmentEvidence,
       documentId: string,
       workload?: string,
+      comparison?: string,
     ): Promise<string> {
-      // Consolidate only comparable implementations. Recall can still cross workloads.
-      const labels = tags(evidence);
-      if (workload) labels.push(`workload-${workload}`);
+      const base = tags(evidence);
+      const labels = workload ? [...base, `workload-${workload}`] : base;
+      // One fact, two independent views. Keep the exact workload even when generalizing.
+      const group = options.compareInputs && comparison && `comparison-${comparison}`;
       const result = await request(evidence, 'memories', {
         items: [
           {
             content: evidence.fact,
             document_id: documentId,
             metadata: { run: evidence.runId, report: evidence.reportDigest },
-            tags: labels,
-            observation_scopes: 'combined',
+            tags: group ? [...labels, group] : labels,
+            observation_scopes: group ? [labels, [...base, group]] : 'combined',
           },
         ],
         async: true,
@@ -86,21 +95,32 @@ export function hindsightProvider(options: HindsightOptions): AsyncMemoryProvide
     },
     async recall(query: MemoryQuery) {
       const response: RecallResponse = await request(query, 'memories/recall', {
-        query: query.query,
+        query: [query.query, options.recallHint].filter(Boolean).join(' '),
         tags: tags(query),
         tags_match: 'all_strict',
         include: { source_facts: { max_tokens: 4096 } },
         budget: 'low',
       });
-      return response.results.map(item => ({
-        rankOnly: item.type !== 'observation',
-        text: item.text,
-        sources:
-          item.type === 'observation'
-            ? (item.source_fact_ids ?? []).map(id => response.source_facts?.[id]?.document_id ?? '')
-            : [item.document_id],
-        uncertainty: 'unknown' as const,
-      }));
+      return response.results.flatMap(item => {
+        const observation = item.type === 'observation';
+        const comparison = observation && item.tags?.find(tag => tag.startsWith('comparison-'));
+        if (comparison && !options.compareInputs) return [];
+        const ids = item.source_fact_ids ?? [];
+        // A truncated set of citations could hide an unconfirmed or withdrawn input.
+        if (observation && item.proof_count != null && item.proof_count !== new Set(ids).size)
+          return [];
+        return [
+          {
+            rankOnly: !observation,
+            text: item.text,
+            ...(comparison && { comparison: comparison.slice('comparison-'.length) }),
+            sources: observation
+              ? ids.map(id => response.source_facts?.[id]?.document_id ?? '')
+              : [item.document_id],
+            uncertainty: 'unknown' as const,
+          },
+        ];
+      });
     },
   };
 }

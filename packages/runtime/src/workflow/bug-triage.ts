@@ -8,6 +8,9 @@ import {
 } from '@langchain/langgraph';
 import { ExecutionDeclined } from '../host/review.js';
 import { traceNode } from '../observability/tracing.js';
+import { repairKey } from './keys.js';
+
+export { repairKey };
 
 type Ref = string;
 export type BugTriageOutcome = 'verified' | 'budget_exhausted' | 'rejected' | 'aborted';
@@ -45,9 +48,6 @@ const State = Annotation.Root({
 });
 type State = typeof State.State;
 
-export function repairKey(state: { runId: string }, stage: string, iteration = 0): string {
-  return JSON.stringify(['adf-bug-triage/v1', state.runId, stage, iteration]);
-}
 function ref(value: Ref): Ref {
   if (typeof value !== 'string' || !value.length)
     throw new Error('Missing immutable artifact reference');

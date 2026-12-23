@@ -7,6 +7,9 @@ import {
 import { Annotation, type BaseCheckpointSaver, END, START, StateGraph } from '@langchain/langgraph';
 import { ExecutionDeclined } from '../host/review.js';
 import { traceNode } from '../observability/tracing.js';
+import { compilerKey } from './keys.js';
+
+export { compilerKey };
 
 export interface CompilerArtifact {
   readonly id: string;
@@ -63,10 +66,6 @@ const State = Annotation.Root({
     'target_met' | 'budget_exhausted' | 'no_valid_candidate' | 'rejected' | null
   >(),
 });
-
-export function compilerKey(runId: string, role: string, iteration: number) {
-  return JSON.stringify([runId, 'compiler-opt/v1', role, iteration]);
-}
 
 function operation(spec: CompilerOptSpec, role: string, iteration: number): Operation {
   return { spec, operationKey: compilerKey(spec.runId, role, iteration) };

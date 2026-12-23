@@ -256,6 +256,8 @@ function destination(name: string, evaluator: boolean) {
 export function taskNode(node: ExecStepNode, role: string, ports: TaskPorts): ExecStepNode {
   const entries = Object.entries(ports).filter(([, port]) => port.roles.includes(role));
   if (!entries.length) return node;
+  if (node.config.inline === true)
+    throw new Error('Inline Agent cannot mount additional task files');
   const added = Object.fromEntries(
     entries.map(([name]) => [`task_${name}`, { kind: 'file' as const, required: true }]),
   );

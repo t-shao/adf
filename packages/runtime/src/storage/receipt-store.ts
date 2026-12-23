@@ -30,6 +30,10 @@ function digest(b: TaskBinding) {
   });
 }
 
+function contextKey(runId: string, attemptId: string, binding: string) {
+  return computeCanonicalDigest(['adf.attempt-context/v1', runId, attemptId, binding]);
+}
+
 export class TaskBindingConflict extends Error {
   constructor() {
     super('Task binding conflict');
@@ -109,14 +113,16 @@ export class ReceiptStore implements ExternalExecutionStore {
   }
 
   recordArtifact(pointer: string, descriptor: string): void {
-    this.#atomic(() => {
-      this.#db
-        .prepare('INSERT OR IGNORE INTO artifact_index(pointer,descriptor) VALUES (?,?)')
-        .run(pointer, descriptor);
-      if (this.artifactDescriptor(pointer) !== descriptor) {
-        throw new Error('Artifact identity conflict');
-      }
-    });
+    this.#atomic(() => this.#indexArtifact(pointer, descriptor));
+  }
+
+  #indexArtifact(pointer: string, descriptor: string) {
+    this.#db
+      .prepare('INSERT OR IGNORE INTO artifact_index(pointer,descriptor) VALUES (?,?)')
+      .run(pointer, descriptor);
+    if (this.artifactDescriptor(pointer) !== descriptor) {
+      throw new Error('Artifact identity conflict');
+    }
   }
 
   artifactDescriptor(pointer: string): string | undefined {
@@ -124,6 +130,10 @@ export class ReceiptStore implements ExternalExecutionStore {
       .prepare('SELECT descriptor FROM artifact_index WHERE pointer=?')
       .get(pointer);
     return typeof row?.descriptor === 'string' ? row.descriptor : undefined;
+  }
+
+  contextDescriptor(runId: string, attemptId: string, binding: string) {
+    return this.artifactDescriptor(contextKey(runId, attemptId, binding));
   }
 
   close(): void {
@@ -209,6 +219,7 @@ export class ReceiptStore implements ExternalExecutionStore {
       runId: string;
       attemptId: string;
       intentId: string;
+      contextDigest?: string;
       envelopeDigest: string;
       runner: { id: string; version: number };
     },
@@ -248,6 +259,11 @@ export class ReceiptStore implements ExternalExecutionStore {
           process.runner.id,
           process.runner.version,
           randomUUID(),
+        );
+      if (process.contextDigest)
+        this.#indexArtifact(
+          contextKey(process.runId, process.attemptId, digest(binding)),
+          process.contextDigest,
         );
       return { state: 'new', id: binding.key };
     });
@@ -313,6 +329,32 @@ export class ReceiptStore implements ExternalExecutionStore {
         .prepare("UPDATE cancellations SET phase=? WHERE run_id=? AND phase<>'cancelled'")
         .run(stopped ? 'cancelled' : 'cancel_needs_recovery', runId);
     });
+  }
+
+  /** A bounded index read. Never expose workspaces, launch tokens or staged output. */
+  attempts(runId: string, after: number, limit: number) {
+    const rows = this.#db
+      .prepare(`SELECT p.execution_seq, p.attempt_id, p.envelope_digest, p.runner_id,
+        p.runner_version, p.phase, p.external_unknown, t.state AS task_state
+        FROM process_receipts p LEFT JOIN task_receipts t ON t.id=p.start_intent_id
+        WHERE p.run_id=? AND p.execution_seq>? ORDER BY p.execution_seq LIMIT ?`)
+      .all(runId, after, limit) as unknown as (Pick<
+      ProcessRecord,
+      | 'execution_seq'
+      | 'attempt_id'
+      | 'envelope_digest'
+      | 'runner_id'
+      | 'runner_version'
+      | 'phase'
+      | 'external_unknown'
+    > & { task_state: TaskRow['state'] | null })[];
+    return rows.map(row => ({
+      sequence: row.execution_seq,
+      attemptId: row.attempt_id,
+      envelopeDigest: row.envelope_digest,
+      runner: { id: row.runner_id, version: row.runner_version },
+      state: processState(row.phase, row.external_unknown, row.task_state),
+    }));
   }
 
   /** Read durable process evidence only; a completed process is not an evaluation verdict. */
@@ -392,6 +434,7 @@ export class ReceiptStore implements ExternalExecutionStore {
     binding: TaskBinding,
     row: Pick<ProcessRecord, 'run_id' | 'attempt_id' | 'launch_token'>,
     result: { readonly status: 'succeeded' | 'failed' },
+    artifacts: readonly { pointer: string; descriptor: string }[] = [],
   ): void {
     const data = canonicalJson(result);
     this.#atomic(() => {
@@ -402,6 +445,7 @@ export class ReceiptStore implements ExternalExecutionStore {
           AND start_intent_id=? AND stop_fence=0 AND external_unknown=0`)
         .run(result.status, data, row.run_id, row.attempt_id, row.launch_token, binding.key);
       if (affected.changes !== 1) throw new Error('Supervisor cannot commit this result');
+      for (const { pointer, descriptor } of artifacts) this.#indexArtifact(pointer, descriptor);
       this.finishTaskRow(binding, data);
     });
   }

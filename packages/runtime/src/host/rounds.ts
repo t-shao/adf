@@ -10,18 +10,16 @@ import {
   computeCanonicalDigest as digest,
   type ExecStepNode,
 } from '@adf/kernel';
+import type { AgentSession } from '../execution/session.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import type { ReceiptStore } from '../storage/receipt-store.js';
-import { taskIdentity } from '../worker/task-worker.js';
-import type { SuccessfulResult, WorkerPort } from '../worker/worker-port.js';
-import { repairKey } from '../workflow/bug-triage.js';
-import {
-  type CompilerOptSpec,
-  compilerKey,
-  selectCandidate,
-  type Winner,
-} from '../workflow/compiler-opt.js';
+import { samePointer, taskIdentity } from '../worker/identity.js';
+import type { WorkerPort } from '../worker/worker-port.js';
+import { type CompilerOptSpec, selectCandidate, type Winner } from '../workflow/compiler-opt.js';
+import { compilerGeneration, compilerProposal, verificationDigest } from '../workflow/feedback.js';
+import { compilerKey, repairKey } from '../workflow/keys.js';
 import type { WorkflowWorker } from '../workflow/worker-operations.js';
+import { type ArchivedAttempt, RunArchive } from './archive.js';
 import type { MemoryRun } from './memory/run.js';
 import { admittedAgent, commandRunner } from './runner-identities.js';
 
@@ -32,7 +30,16 @@ export interface CompilerSeed {
   readonly report?: ArtifactRef;
 }
 
+export interface RoundSource {
+  readonly producerAttemptId: string;
+  readonly attemptId: string;
+  readonly reportDigest?: string;
+}
+
 export interface RoundEvidence {
+  /** Private provenance. Project it out before returning a public history. */
+  readonly source?: RoundSource;
+  readonly session?: AgentSession | null;
   round: number;
   candidate: string;
   baseline?: string;
@@ -71,16 +78,19 @@ function same(left: unknown, right: unknown) {
 /** Reconstruct a round from this run's committed operations. A checkpoint alone
  * must never grant access to arbitrary blobs or turn an unverified claim into a pass. */
 export class RoundReader {
+  private readonly archive: RunArchive;
   private iteration = 0;
   private best: Winner | null = null;
   constructor(
     private readonly runId: string,
     private readonly port: WorkflowWorker,
-    private readonly receipts: ReceiptStore,
-    private readonly blobs: BlobStore,
+    receipts: ReceiptStore,
+    blobs: BlobStore,
     private readonly sourceContent?: string,
     private readonly start?: CompilerSeed,
   ) {
+    this.archive = port.archive ?? new RunArchive(runId, receipts, blobs);
+    check(this.archive.runId === runId && this.archive.belongsTo(blobs, receipts));
     this.best = start?.incumbent ?? null;
   }
 
@@ -106,63 +116,42 @@ export class RoundReader {
   }
 
   private committed(operation: string, node: ExecStepNode) {
-    const { key, attemptId } = taskIdentity(this.runId, operation);
-    const row = this.receipts.processEvidence(this.runId, attemptId);
-    check(
-      row &&
-        row.start_intent_id === key &&
-        row.phase === 'succeeded' &&
-        !row.external_unknown &&
-        row.task_state === 'completed' &&
-        row.binding &&
-        row.task_result &&
-        row.task_result === row.staged_result_json &&
-        row.runner_id === node.runner.id &&
-        row.runner_version === node.runner.version,
-    );
-    const result = JSON.parse(row.task_result) as SuccessfulResult;
-    check(result.status === 'succeeded');
-    const output = async (name: string) => {
-      const ref = result.outputs[name];
-      check(ref?.producerAttemptId === attemptId);
-      same(await this.port.resolveArtifact(ref), ref);
-      return ref;
-    };
-    return { attemptId, envelopeDigest: row.envelope_digest, result, output };
+    return this.archive.committed(operation, node.runner);
   }
 
-  private async summary(
-    node: ExecStepNode,
-    producer: ReturnType<RoundReader['committed']>,
-  ): Promise<Pick<RoundEvidence, 'strategy'>> {
-    if (!node.outputs.strategy) return {};
+  private session(node: ExecStepNode, producer: ArchivedAttempt) {
+    if (!admittedAgent(node.runner) || node.config.archiveSession !== true) return {};
     try {
-      const ref = await producer.output('strategy');
-      const text = this.blobs.read(ref.digest, 8192).toString('utf8').trim();
-      if (text)
-        return { strategy: { source: admittedAgent(node.runner) ? 'agent' : 'workflow', text } };
+      return { session: this.archive.session(producer.attemptId) ?? null };
     } catch {
-      // An unavailable or oversized description cannot affect the measured result.
+      return { session: null };
     }
-    return {};
   }
 
-  private async evaluation(
+  private summary(node: ExecStepNode, producer: ArchivedAttempt): Pick<RoundEvidence, 'strategy'> {
+    if (!node.outputs.strategy) return {};
+    const text = producer.text('strategy', 8192)?.trim();
+    return text
+      ? { strategy: { source: admittedAgent(node.runner) ? 'agent' : 'workflow', text } }
+      : {};
+  }
+
+  async proposal(iteration: number, candidate: EvaluationCandidate, node: ExecStepNode) {
+    return compilerProposal(this.archive, iteration, candidate, node);
+  }
+
+  private evaluation(
     iteration: number,
     candidate: EvaluationCandidate,
     evaluation: EvaluationEvidence,
     spec: CompilerOptSpec,
     nodes: CompilerNodes,
   ) {
-    const generator = this.committed(
-      compilerKey(this.runId, 'generate', iteration),
+    const { generator, generated } = compilerGeneration(
+      this.archive,
+      iteration,
+      candidate,
       nodes.generate,
-    );
-    const generated = await generator.output('candidate');
-    same(candidate.ref, generated);
-    check(
-      candidate.attemptId === generator.attemptId &&
-        candidate.envelopeDigest === generator.envelopeDigest,
     );
     const evaluator = this.committed(
       compilerKey(this.runId, 'evaluate', iteration),
@@ -172,7 +161,7 @@ export class RoundReader {
       candidate,
       evaluation,
       spec.evalSpecDigest,
-      await evaluator.output('report'),
+      evaluator.output('report'),
     );
     check(
       evaluation.attemptId === evaluator.attemptId &&
@@ -199,7 +188,7 @@ export class RoundReader {
       compilerKey(this.runId, 'consume', iteration),
       nodes.consumeWinner,
     );
-    same(await receipt.output('consumed'), consumed);
+    same(receipt.output('consumed'), consumed);
     check(
       consumed.digest === candidate.ref.digest &&
         consumed.parents.some(
@@ -217,8 +206,8 @@ export class RoundReader {
     for (let round = 1; round <= iteration; round++) {
       const { attemptId } = taskIdentity(this.runId, compilerKey(this.runId, 'generate', round));
       if (attemptId === candidate.attemptId) {
-        const proof = await this.evaluation(round, candidate, evaluation, spec, nodes);
-        return (await this.summary(nodes.generate, proof.generator)).strategy;
+        const proof = this.evaluation(round, candidate, evaluation, spec, nodes);
+        return this.summary(nodes.generate, proof.generator).strategy;
       }
     }
     throw new Error('No committed producing round for this delivery');
@@ -240,12 +229,12 @@ export class RoundReader {
     if (iteration === 1) await this.inherited(spec);
     const baseline =
       this.start?.baseline ??
-      (await this.committed(compilerKey(this.runId, 'prepare', 0), nodes.prepareBaseline).output(
+      this.committed(compilerKey(this.runId, 'prepare', 0), nodes.prepareBaseline).output(
         'baseline',
-      ));
+      );
     same(state.baseline, baseline);
     check(baseline.digest === (this.sourceContent ?? spec.source.digest));
-    const { generator, generated, report } = await this.evaluation(
+    const { generator, generated, report } = this.evaluation(
       iteration,
       candidate,
       evaluation,
@@ -262,12 +251,18 @@ export class RoundReader {
       baseline: baseline.digest,
       verdict: eligible ? 'passed' : evaluation.hardPassed ? 'invalid' : 'failed',
       selected: best?.candidate.attemptId === candidate.attemptId,
+      source: {
+        producerAttemptId: generator.attemptId,
+        attemptId: evaluation.attemptId,
+        reportDigest: report.digest,
+      },
       report: report.digest,
       metrics: evaluation.metrics,
       ...(report.evalReport.diagnosticsRef
         ? { attachment: report.evalReport.diagnosticsRef.digest }
         : {}),
-      ...(await this.summary(nodes.generate, generator)),
+      ...this.session(nodes.generate, generator),
+      ...this.summary(nodes.generate, generator),
     };
   }
 
@@ -280,9 +275,11 @@ export class RoundReader {
     };
     check(Number.isSafeInteger(iteration) && iteration > 0 && runId === this.runId);
     const generator = this.committed(repairKey({ runId }, 'fix', iteration), nodes.fix);
-    const generated = await generator.output('candidate');
+    const generated = generator.output('candidate');
     same(await this.port.resolveIdentity(candidate), generated);
     const verifier = this.committed(repairKey({ runId }, 'verify', iteration), nodes.verify);
+    // Historic shell verifications may have no output and no input index.
+    check(this.archive.consumed(verifier.attemptId, generated) !== false);
     const { exitCode, outcome: result } = verifier.result;
     check(result === 'pass' || result === 'reject');
     const passed = result === 'pass';
@@ -374,7 +371,7 @@ export class RoundReader {
   async confirmRepair(values: unknown, nodes: { fix: ExecStepNode; verify: ExecStepNode }) {
     const { generator, passed, aborted } = await this.verification(values, nodes);
     check(passed && !aborted);
-    return (await this.summary(nodes.fix, generator)).strategy;
+    return this.summary(nodes.fix, generator).strategy;
   }
 
   async repair(
@@ -382,19 +379,50 @@ export class RoundReader {
     nodes: { fix: ExecStepNode; verify: ExecStepNode },
     baseline?: string,
   ): Promise<RoundEvidence> {
-    const { iteration, generated, generator, aborted, passed } = await this.verification(
+    const { iteration, generated, generator, verifier, aborted, passed } = await this.verification(
       values,
       nodes,
     );
     check(iteration === this.iteration + 1);
+    const { diagnosis } = values as { diagnosis: string };
+    const analysis = await this.port.resolveIdentity(diagnosis);
+    const expected = taskIdentity(
+      this.runId,
+      repairKey({ runId: this.runId }, 'diagnose'),
+    ).attemptId;
+    check(
+      analysis.producerAttemptId === expected &&
+        generated.parents.some(parent => samePointer(parent, analysis)),
+    );
+    same(this.archive.attempt(expected).output('diagnosis'), analysis);
+    const regression = nodes.verify.outputs.regression && verifier.output('regression');
+    if (regression) check(regression.parents.some(parent => samePointer(parent, generated)));
+    const reportDigest = aborted
+      ? undefined
+      : verificationDigest(
+          {
+            attemptId: verifier.attemptId,
+            envelopeDigest: verifier.envelopeDigest,
+            outcome: passed ? 'pass' : 'reject',
+          },
+          generated,
+          analysis,
+        );
     this.iteration = iteration;
     return {
       round: iteration,
       candidate: generated.digest,
       ...(baseline ? { baseline } : {}),
+      source: {
+        producerAttemptId: generator.attemptId,
+        attemptId: verifier.attemptId,
+        ...(reportDigest && { reportDigest }),
+      },
+      ...(regression && { attachment: regression.digest }),
       verdict: aborted ? 'aborted' : passed ? 'passed' : 'failed',
       selected: !aborted && passed,
-      ...(await this.summary(nodes.fix, generator)),
+      ...this.session(nodes.fix, generator),
+      ...this.summary(nodes.fix, generator),
     };
   }
 }

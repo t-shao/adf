@@ -1,36 +1,32 @@
-import {
-  type ArtifactPointer,
-  type ArtifactRef,
-  canonicalJson,
-  computeCanonicalDigest as digest,
-} from '@adf/kernel';
+import { type ArtifactRef, canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { interrupt } from '@langchain/langgraph';
 import type { BlobStore } from '../storage/blob-store.js';
 import type { GuidanceStore } from '../storage/guidance.js';
 import type { ReceiptStore } from '../storage/receipt-store.js';
-import { taskIdentity } from '../worker/task-worker.js';
+import { describeArtifact, pointerKey, taskIdentity } from '../worker/identity.js';
 import type { WorkerPort, WorkerStep } from '../worker/worker-port.js';
+import { compilerProposal } from '../workflow/feedback.js';
 import type { WorkflowWorker } from '../workflow/worker-operations.js';
+import { RunArchive } from './archive.js';
 import type { MemoryRun } from './memory/run.js';
 import { ExecutionDeclined } from './review.js';
 import { admittedAgent } from './runner-identities.js';
 import { type TaskInput, taskBindings } from './task-inputs.js';
 
-function pointerKey(ref: ArtifactPointer): string {
-  return digest([ref.id, ref.version, ref.digest]);
-}
-
 export function withGuidance(node: WorkerStep['node']): WorkerStep['node'] {
+  const { stdinInputs = [] } = node.config;
   if (
     !admittedAgent(node.runner) ||
     Object.hasOwn(node.inputs, 'adfGuidance') ||
-    node.config.stdinInputs !== undefined
+    !Array.isArray(stdinInputs) ||
+    stdinInputs.includes('adfGuidance') ||
+    (node.config.stdinInputs !== undefined && node.config.inline !== true)
   )
     throw new Error('Expected an admitted Agent with an unused guidance port');
   return {
     ...node,
     inputs: { ...node.inputs, adfGuidance: { kind: 'json', required: false } },
-    config: { ...node.config, stdinInputs: ['adfGuidance'] },
+    config: { ...node.config, stdinInputs: [...stdinInputs, 'adfGuidance'] },
   };
 }
 
@@ -74,17 +70,18 @@ export function workflowWorker(
   },
 ): WorkflowWorker {
   const record = async (artifact: ArtifactRef) => {
-    const { digest: descriptor } = await blobs.putBytes(Buffer.from(canonicalJson(artifact)));
-    receipts.recordArtifact(pointerKey(artifact), descriptor);
+    // Local workers commit indexes atomically. Also support imported and custom worker outputs.
+    const existing = receipts.artifactDescriptor(pointerKey(artifact));
+    if (existing && existing === digest(artifact)) return existing;
+    const { pointer, descriptor } = await describeArtifact(blobs, artifact);
+    receipts.recordArtifact(pointer, descriptor);
     return descriptor;
   };
-  const load = (identity: string): ArtifactRef => {
-    const artifact = JSON.parse(blobs.read(identity, 64 * 1024).toString()) as ArtifactRef;
-    if (receipts.artifactDescriptor(pointerKey(artifact)) !== identity)
-      throw new Error('Unknown artifact descriptor');
-    return artifact;
-  };
-  return {
+  const archive = new RunArchive(runId, receipts, blobs, manifestDigest);
+  const worker: WorkflowWorker = {
+    archive,
+    proposal: async (iteration, candidate, node) =>
+      compilerProposal(archive, iteration, candidate, node),
     async executeStep(step) {
       task?.check();
       const guidance = task?.guidance
@@ -128,6 +125,7 @@ export function workflowWorker(
             executable,
             model: model ?? `${agent.id} default`,
             permissions: sandbox,
+            ...(request.node.config.archiveSession === true && { archiveSession: true }),
             inputs: Object.keys(request.inputs),
             ...(guidance ? { guidance: guidance.messages } : {}),
             prompt: [request.node.config.instructions, asset(promptRef)]
@@ -160,12 +158,9 @@ export function workflowWorker(
       for (const artifact of Object.values(result.outputs)) await record(artifact);
       return result;
     },
-    resolveArtifact: async pointer => {
-      const identity = receipts.artifactDescriptor(pointerKey(pointer));
-      if (!identity) throw new Error('Unknown artifact');
-      return load(identity);
-    },
-    resolveIdentity: async identity => load(identity),
+    resolveArtifact: async pointer => archive.resolveArtifact(pointer),
+    resolveIdentity: async identity => archive.resolveIdentity(identity),
     recordIdentity: record,
   };
+  return worker;
 }

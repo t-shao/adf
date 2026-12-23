@@ -1,6 +1,6 @@
 import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import { traceOperation } from '../../observability/tracing.js';
-import { declaredTopics } from '../agent-inputs.js';
+import { approvedMemory } from '../agent-inputs.js';
 import { developmentExport, type MemorySelection } from '../feedback/evidence.js';
 import {
   type FeedbackPolicy,
@@ -127,7 +127,7 @@ export class ProjectRsi {
     const scope = { workflow, role, topics: memoryTopics(topics, this.policy.topics) };
     if (
       node.config.memory !== undefined &&
-      digest(declaredTopics(node, this.policy.topics)) !== digest(scope.topics)
+      digest(approvedMemory(node, this.policy, workflow, role).topics) !== digest(scope.topics)
     )
       throw new Error('RSI scope must match node topics');
     if (!summary.trim() || summary.length > 512) throw new Error('Invalid RSI summary');
