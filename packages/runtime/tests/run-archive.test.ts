@@ -93,6 +93,7 @@ async function commit(
   files: Record<string, string>,
   parents: ArtifactRef[] = [],
   recordInputs = true,
+  reportPorts: readonly string[] = [],
 ) {
   const context = {
     role: operation,
@@ -116,7 +117,7 @@ async function commit(
       id: `${operation}-${port}`,
       version: 1,
       producerAttemptId: attemptId,
-      kind: 'text',
+      kind: reportPorts.includes(port) ? 'eval-report' : 'text',
       digest: (await blobs.putBytes(Buffer.from(content))).digest,
       parents: parents.map(({ id, version, digest }) => ({ id, version, digest })),
     };
@@ -407,6 +408,53 @@ it('previews only an approved verifier example without changing Recall or export
   } finally {
     limited.close();
     ordinary.close();
+    project.close();
+  }
+});
+
+it('never previews a sibling evaluation as evidence for another report', async () => {
+  const ports = ['primary', 'alternate'];
+  const project = MemoryHost.open({
+    ...owner,
+    sources: [{ workflow: scope.workflow, role, ports, includeCounterexample: true }],
+  });
+  try {
+    const roles = { author: withMemory(agent, { topics: scope.topics, sources: ports }) };
+    const input = { ...request, roles };
+    const run = await project.freeze(input, blobs);
+    const producer = await commit('generate', { candidate: 'proposal' });
+    const verification = await commit(
+      'measure',
+      {
+        primary: 'Counterexample: primary',
+        alternate: 'Counterexample: alternate',
+      },
+      [producer.outputs.candidate!],
+      true,
+      ports,
+    );
+    const { attemptId, outputs } = verification;
+    await run.observe(
+      role,
+      {
+        attemptId,
+        reportDigest: outputs.primary!.digest,
+        summary: 'Mismatch',
+        fact: 'Failed the main check.',
+      },
+      {
+        archive,
+        verification,
+        candidate: archive.attempt(producer.attemptId).ref('candidate'),
+        failurePort: 'alternate',
+        sources: { primary: attemptId, alternate: attemptId },
+      },
+    );
+    const next = await project.freeze({ ...input, runId: 'later' }, blobs);
+    const catalog = JSON.parse(next.preview(role)).catalog;
+    expect(catalog).toContain('alternate');
+    expect(catalog).not.toContain('counterexample=');
+  } finally {
     project.close();
   }
 });

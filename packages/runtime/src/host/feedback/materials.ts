@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { samePointer } from '../../worker/identity.js';
+import { failureExample } from '../../workflow/verification.js';
 import type { ArchiveRef, RunArchive } from '../archive.js';
 import type { MemoryObservation } from './evidence.js';
 import { type FeedbackPolicy, sourceGrant, sourcePorts, validText } from './scope.js';
@@ -21,22 +22,6 @@ export interface ArchiveMaterial extends ArchiveRef {
 }
 
 const maxBytes = 16 * 1024;
-
-/** Verifiers opt in with one complete line. Never guess from a log or truncate an example. */
-function failureExample(text: string): string | undefined {
-  let line = text.split(/\r?\n/u, 1)[0];
-  if (text.startsWith('{')) {
-    try {
-      const report = JSON.parse(text);
-      if (report.hardGatePassed !== false || typeof report.summary !== 'string') return;
-      line = report.summary;
-    } catch {
-      return;
-    }
-  }
-  const example = line?.match(/^Counterexample: (.+)$/u)?.[1];
-  if (validText(example, 256) && !/[\p{Cc}\p{Cs}]/u.test(example)) return example;
-}
 
 export function checkedMaterial(material: ArchiveMaterial) {
   const { attemptId, port, digest, text, counterexample } = material;
@@ -99,6 +84,7 @@ export function projectMaterials(
       grant?.includeCounterexample &&
       attemptId === verifier.attemptId &&
       port === selection.failurePort &&
+      (output.kind !== 'eval-report' || output.digest === input.reportDigest) &&
       failureExample(text);
     materials.push(
       checkedMaterial({
