@@ -60,7 +60,8 @@ it('resolves identical reports by verifier and links outcome-only repairs withou
   expect(repair.get('other', 'first')).toBeUndefined();
 });
 
-it('limits corrections to a registered role and shows the frozen context separately', async () => {
+// Submitting these runs preflights the real Agent sandbox even before Codex approval.
+it('[os-agent] limits corrections to a registered role and shows the frozen context separately', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-context-'));
   const { config, policy, options } = fixture(root);
   const project = MemoryHost.open(policy.memory);
@@ -136,7 +137,7 @@ it('limits corrections to a registered role and shows the frozen context separat
   }
 });
 
-it('surfaces recent inferences only while their exact sources are active, without querying a provider', async () => {
+it('[os-agent] surfaces recent inferences only while their exact sources are active, without querying a provider', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-insights-'));
   const { config, policy, options } = fixture(root);
   const memory = { ...policy.memory, allowExport: true };
