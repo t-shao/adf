@@ -19,7 +19,7 @@ ADF（Agent Driver Framework）正是围绕这两个问题设计的。它把单�
 面对算子 Kernel 优化这类搜索空间很大的任务（SIMD 向量化、多组计数器、循环展开、访存重排），ADF 的核心思路是**正面给启发、反向设底线、确定逻辑写进代码**：
 
 1. **探索空间留在节点内**：单步代码生成交给节点内的 Agent（如 Codex）自由发挥，通过 Prompt、Skill 和按需调取的 Memory 提供启发式建议，而不是把实现手法写死；
-2. **硬性底线由框架守住**：节点授权、OS 沙箱隔离、每次调用前审批、正确性校验、轮数上限和独立测试集验收全部由框架强制把关，任何一步不达标即拦截；
+2. **硬性底线由框架守住**：节点授权、OS 沙箱隔离、每次调用前审批（或宿主登记的自动授权范围）、正确性校验、轮数上限和独立测试集验收全部由框架强制把关，任何一步不达标即拦截；
 3. **确定性步骤固化为图和脚本**：怎么选优、失败后是否重试、退出码如何分流、验证器怎么跑，统一写进 LangGraph 流程图和受信脚本，不交给模型临场决定。
 
 ### 生产自动化必须由框架承担的五件事
@@ -28,11 +28,11 @@ ADF（Agent Driver Framework）正是围绕这两个问题设计的。它把单�
 
 | 生产诉求 | ADF 的做法 | 对应核心模块 |
 |---|---|---|
-| **流程编排与门禁** | 采用原生 LangGraph `StateGraph` 作为**唯一流程调度器**，不为同一流程维护第二套 YAML/IR 或第二个调度器 | [内置工作流](implementation.md#内置模板) · `graph.sqlite` |
-| **安全隔离与权限控制** | 宿主按节点内容摘要授权，每次调用 Agent 前汇总待跑内容并要求人工审批；Agent 与待测代码分别运行在真实 OS 沙箱内 | [HostPolicy](../../packages/runtime/src/policy.ts) · [Compiler](../../packages/runtime/src/compiler.ts) · [OS 隔离](../engineering/linux-isolation-acceptance.md) |
+| **流程编排与门禁** | 采用原生 LangGraph `StateGraph` 作为**唯一流程调度器**，不为同一流程维护第二套 YAML/IR 或第二个调度器 | [内置工作流](implementation.md#内置模板) · [graph-session](../../packages/runtime/src/host/graph-session.ts) · `graph.sqlite` |
+| **安全隔离与权限控制** | 宿主按节点内容摘要授权，每次调用 Agent 前汇总待跑内容并核对审批或授权范围；Agent 与待测代码分别运行在真实 OS 沙箱内 | [HostPolicy](../../packages/runtime/src/policy.ts) · [Compiler](../../packages/runtime/src/compiler.ts) · [OS 隔离](../engineering/linux-isolation-acceptance.md) |
 | **经验与能力资产管理** | 把高频更新的历史经验（Memory）与低频稳定的指导资产（Prompt / Skill）分开管理，支持按需加载，避免上下文膨胀 | [MemoryHost](../../packages/runtime/src/host/project.ts) · [ProjectRsi](../../packages/runtime/src/host/rsi/project.ts) |
 | **内外通信边界（A2X）** | 外部系统经 `adf.rpc/v1` stdio 协议调用宿主；宿主经版本化插件调用 Shell/Codex/评测器；Agent 经本机只读 MCP 读取历史经验 | [protocol](../../packages/protocol/src/index.ts) · [plugin-sdk](../../packages/plugin-sdk/src/types.ts) · [Recall MCP](../../packages/runtime/src/host/memory/tool.ts) |
-| **可观测与 RSI 底座** | 环境、输入、待跑内容、经验快照全部用 SHA-256 哈希固定；恢复与验收只看宿主持久记录；[OpenTelemetry](../engineering/tracing.md) 作为可选旁路只查耗时，不参与执行或判定 | [kernel](../../packages/kernel/src/digest.ts) · [receipts.sqlite](../../packages/runtime/src/storage/receipt-store.ts) · [EvalGate](../../packages/experiment/src/gate.ts) |
+| **可观测与 RSI 底座** | 环境、输入、待跑内容、经验快照全部用 SHA-256 哈希固定；[Run Archive](../design/run-archive.md) 与回执/CAS 支撑恢复、跨任务工作台和验收；[OpenTelemetry](../engineering/tracing.md) 作为可选旁路只查耗时，不参与执行或判定 | [kernel](../../packages/kernel/src/digest.ts) · [receipts.sqlite](../../packages/runtime/src/storage/receipt-store.ts) · [EvalGate](../../packages/experiment/src/gate.ts) |
 
 ### 框架层如何看待 Multi-Agent
 
@@ -50,15 +50,15 @@ ADF 纵向分为五层：前两层负责接入和宿主管控，后三层拆为�
 
 ### 逐层职责与关键关系
 
-1. **01 接入层（Interfaces）**：命令行（CLI）与 Python 客户端（经 stdio RPC）用来提交和推进任务；Web Inspector 在本机浏览器查看状态，显式开启参数后可审批或取消；JS/TS 嵌入程序可在自有代码里直接调用 ADF 的进程内接口。
+1. **01 接入层（Interfaces）**：命令行（CLI）与 Python 客户端（经 stdio RPC）用来提交和推进任务；Web Inspector / [本机工作台](../design/workflow-host.md#本机工作台)在本机浏览器查看单次或跨任务运行、成果分析与版本记录，默认只读，按需开启审批或控制参数；JS/TS 嵌入程序可在自有代码里直接调用 ADF 的进程内接口。
 2. **02 宿主管控层（Host）**：重点区分图中的上下两块——
    - **`@adf/runtime/host` 是宿主基础库（SDK）**：打包了策略加载、权限校验、执行器创建、内置图工厂以及 Memory/RSI 接口，本身不是独立运行的程序；
-   - **`Workflow Host`（位于 `@adf/cli`）是基于该基础库搭好的官方内置宿主**：负责读 YAML 模板、管理 stdio 的 `profile` 登记、处理审批和取消，供 CLI / Python / Web Inspector 开箱即用；
+   - **`Workflow Host`（位于 `@adf/cli`）是基于该基础库搭好的官方内置宿主**：负责读 YAML 模板、管理 stdio 的 `profile` 登记、多任务工作区与审批取消，供 CLI / Python / 浏览器工作台开箱即用；
    - 如果你要在自有 JS/TS 程序里编排自定义流程图、对接新执行后端，或发起 RSI 提案与发布，只需**跳过 CLI 直接调用 `@adf/runtime/host`** 组装自己的受信宿主。
    - 无论哪种方式，核心原则不变：**调用方只能选任务或已登记的 profile，宿主决定权限**——客户端无权指定任意可执行文件、凭据、记忆目录或放宽隔离。
 3. **03 编排与资产层（Workflow & Assets）**：左侧 LangGraph `StateGraph` 负责条件分支、轮次上限和审批暂停，操作层负责衔接输入输出、生成去重编号并核对产物来源；右侧 `Memory` 和 `ProjectRsi` 负责冻结历史经验快照、筛选有效做法并管理资产版本。
 4. **04 执行与验收层（Execution & Eval）**：`TaskWorker` 在启动进程前核对授权与待跑内容摘要，本机后端监管进程并调用 `Shell`、`Codex` 或评测器插件。**Agent 与待测候选代码分别运行在独立的 OS 沙箱中**（Linux 为 Bubblewrap 与 Bubblewrap + Landlock，macOS 为 Seatbelt）；开启记忆时，Codex 通过**本机只读 MCP** 按编号调取详情。右侧 A/B 对照直接复用左侧同套图与隔离评测器，由 `EvalGate` 做出评审判定。
-5. **05 持久化与旁路追踪（Storage & Telemetry）**：每次运行独占一个私有目录，保存运行清单、流程图断点、执行回执与按内容哈希存放的原始产物（CAS）；项目库 `memory.sqlite` 跨运行保存开发评测事实、快照记录与版本演进日志（可选接入 Hindsight 辅助检索，召回结果仍须核对本地来源）。可选的 OpenTelemetry 通过 `adf.run.correlation_id` 串联耗时轨迹，丢采样不影响恢复或验收。
+5. **05 持久化与旁路追踪（Storage & Telemetry）**：每次运行独占一个私有目录，保存运行清单、流程图断点、执行回执与按内容哈希存放的原始产物（CAS），并由 [Run Archive](../design/run-archive.md) 统一关联输入、输出、验证与可见活动；项目库 `memory.sqlite` 跨运行保存开发评测事实、快照记录与版本演进日志（可选接入 Hindsight 辅助检索，召回结果仍须核对本地来源）。可选的 OpenTelemetry 通过 `adf.run.correlation_id` 串联耗时轨迹，丢采样不影响恢复或验收。
 
 ### 底部四个基础契约包与上方各层的关系
 
@@ -79,7 +79,7 @@ ADF 纵向分为五层：前两层负责接入和宿主管控，后三层拆为�
 
 *图 2 · 每轮迭代包含“生成”和“评测”两次往返：先拿到候选代码，再拿到绑定这份代码来源的评测报告。*
 
-- **生成前（核对待跑内容与逐次审批）**：`Compiler` 把节点配置、冻结输入、工具链版本和提示词整理成一份不可变的待执行描述（代码称执行信封 `CompiledEnvelope`），并计算内容哈希摘要。使用 Codex 时，宿主暂停流程，把本次确切的提示词、权限、输入和摘要展示给审批人。批准后，`TaskWorker` 在拉起沙箱进程前会**重新生成这份描述并核对摘要是否完全一致**，任何中途改动都会阻止执行。批准第 1 轮不会自动放行第 2 轮。
+- **生成前（核对待跑内容与逐次审批）**：`Compiler` 把节点配置、冻结输入、工具链版本和提示词整理成一份不可变的待执行描述（代码称执行信封 `CompiledEnvelope`），并计算内容哈希摘要。使用 Codex 时，宿主在启动前核验逐次审批或已登记的自动授权范围；需要人工审批时暂停流程，展示确切的提示词、权限、输入和摘要。批准后，`TaskWorker` 在拉起沙箱进程前会**重新生成这份描述并核对摘要是否完全一致**，任何中途改动都会阻止执行。批准第 1 轮不会自动放行第 2 轮。
 - **生成后（沙箱评测与防张冠李戴）**：候选代码被送进 Candidate 沙箱编译，执行数值等价校验和性能计时。产出的 `EvaluationReport` 绑定候选代码哈希、生成记录、评测记录与 `EvalSpec`。流程核对报告确实对应这份候选后才采纳指标，避免把第 1 版的正确性误拼到第 2 版的速度上。
 
 | 轮次 | 数值等价检查（硬性门槛） | 实测 `speedup` | 流程的决定 |
@@ -109,7 +109,7 @@ ADF 把恢复所需的记录拆成三块，各司其职：
 2. 若状态是 `not_confirmed` 或 `needs_recovery`，说明结果尚不确定，系统暂停推进等待人工核实，绝不盲目重跑；
 3. 需要中途取消时，宿主先持久化取消标记以拦住新任务和迟到提交，只有确认进程组彻底退出、不再写文件后才标记 `cancelled`，否则保持 `cancel_needs_recovery` 供再次核验。
 
-CLI、Python stdio 和浏览器里的 Web Inspector 读取的是同一份宿主记录，因此看到的是同一项审批和同一组回执。要排查哪一轮生成或评测最耗时，可开启旁路 [OpenTelemetry 追踪](../engineering/tracing.md)；至于能不能续跑，始终只以断点、回执和 CAS 为准。
+CLI、Python stdio 和浏览器里的工作台 / Inspector 读取的是同一份宿主记录，因此看到的是同一项审批和同一组回执；工作台关闭也不影响外部进程继续执行。要排查哪一轮生成或评测最耗时，可开启旁路 [OpenTelemetry 追踪](../engineering/tracing.md)；至于能不能续跑，始终只以断点、回执和 CAS 为准。
 
 ## Memory 与 Skill：高频经验如何与稳定能力配合
 
@@ -129,7 +129,7 @@ CLI、Python stdio 和浏览器里的 Web Inspector 读取的是同一份宿主�
 这套机制守住三条清晰边界：
 
 1. **事实和模型推测分开**：自动反馈只记录宿主核对过的实测事实（包括由受信验证器在 Candidate 沙箱里检测出的 `adf.strategy.<name>` 代码特征标签），不把原始日志、候选源码、Agent 自述或独立测试集结果混进来。若开启可选的 Hindsight 做语义检索或归纳，每条归纳必须能映射回本地有效且未撤回的记录，且模型文字始终标为“建议”。
-2. **启动冻结快照，避免漂移和上下文爆炸**：新运行启动时按项目、流程、角色、主题和字节上限筛选记录，把目录和全部可查详情冻结到本次 CAS，摘要写进清单。审批人可以看到完整内容；Codex 启动时只拿到紧凑目录，需要详情时调用本机只读 MCP 工具 `recall({"id": "M1"})`。中断恢复沿用同一份快照，不重新查库。
+2. **启动冻结快照，避免漂移和上下文爆炸**：新运行启动时按项目、流程、角色、主题和字节上限筛选记录，把目录和全部可查详情（及可选获授权的[归档原件](../design/workflow-memory.md#按需查阅归档原件)）冻结到本次 CAS，摘要写进清单。审批人可以看到完整内容；Codex 启动时只拿到紧凑目录，需要详情时调用本机只读 MCP 工具 `recall({"id": "M1"})`。中断恢复沿用同一份快照，不重新查库。
 3. **读过经验不代表一定有效**：系统分别记录“哪些经验进了目录”“Agent 有没有真去调取详情”“本轮跑得怎么样”。即使 Agent 读了某条经验且本次恰好变快，也不能就此断定它普遍有效——这需要交给 RSI 做对照验证。
 
 ## RSI 闭环：如何验证一条经验值得升级为稳定资产

@@ -3,11 +3,12 @@ import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import type { MemorySelection } from '../feedback/evidence.js';
 import type { FeedbackLedger } from '../feedback/ledger.js';
 import type { RevisionAsset } from './assets.js';
-import type { evaluateHoldouts, FrozenHoldout } from './gate.js';
+import type { evaluateHoldouts, FrozenHoldout, holdoutImpact } from './gate.js';
 import type { StrategyRule } from './strategy.js';
 
 export interface RsiProposal {
   readonly kind: 'proposal';
+  readonly planId?: string;
   readonly target: string;
   readonly parent: string | null;
   readonly scope: MemorySelection;
@@ -24,6 +25,7 @@ export interface RsiReview {
   readonly proposalId: string;
   readonly verdict: 'reject' | 'requires_owner_review';
   readonly results: ReturnType<typeof evaluateHoldouts>;
+  readonly impact?: ReturnType<typeof holdoutImpact>;
 }
 
 export interface OwnerDecision {
@@ -42,7 +44,17 @@ export interface RsiRelease {
   readonly subject: string;
 }
 
-type Entry = RsiProposal | RsiReview | RsiRelease;
+/** Withdrawal is permanent for this approved revision, including its rollback aliases. */
+export interface RsiRevocation {
+  readonly kind: 'revoke';
+  readonly target: string;
+  readonly subject: string;
+  readonly proposal: string;
+  readonly decision: OwnerDecision;
+  readonly blockedHead?: string;
+}
+
+type Entry = RsiProposal | RsiReview | RsiRelease | RsiRevocation;
 const identity = (entry: Entry) => digest(['adf.rsi/v1', entry]);
 
 function initializeJournal(db: DatabaseSync) {
@@ -51,6 +63,10 @@ function initializeJournal(db: DatabaseSync) {
       seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL,
       at INTEGER NOT NULL, body TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS rsi_history ON rsi_events(target,seq);
+    CREATE UNIQUE INDEX IF NOT EXISTS rsi_revocation
+      ON rsi_events(json_extract(body,'$.proposal')) WHERE kind='revoke';
+    CREATE UNIQUE INDEX IF NOT EXISTS rsi_validations
+      ON rsi_events(json_extract(body,'$.planId')) WHERE kind='proposal';
     CREATE UNIQUE INDEX IF NOT EXISTS rsi_verdict
       ON rsi_events(json_extract(body,'$.proposalId')) WHERE kind='review';
   `);
@@ -59,12 +75,12 @@ function initializeJournal(db: DatabaseSync) {
 /** The same transaction protects the evidence read and the publication decision.
  * Business logic only receives a read-only evidence source and an append-only journal. */
 export function openRsiStore(
-  ledger: Pick<FeedbackLedger, 'development' | 'assertUnseen' | 'transaction'>,
+  ledger: Pick<FeedbackLedger, 'development' | 'overlaps' | 'transaction' | 'readOnly'>,
 ) {
-  ledger.transaction(initializeJournal);
+  if (!ledger.readOnly) ledger.transaction(initializeJournal);
   return {
     development: ledger.development.bind(ledger),
-    assertUnseen: ledger.assertUnseen.bind(ledger),
+    overlaps: ledger.overlaps.bind(ledger),
     transaction<T>(body: (journal: Journal) => T, mode: 'read' | 'write' = 'write') {
       return ledger.transaction(db => body(new Journal(db)), mode);
     },
@@ -73,6 +89,13 @@ export function openRsiStore(
 
 class Journal {
   constructor(private readonly db: DatabaseSync) {}
+
+  appendReview(entry: RsiReview) {
+    // A replay must keep the original approval ID, including pre-aggregate v1 reviews.
+    const { impact: _impact, ...original } = entry;
+    const exists = this.db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(identity(original));
+    return this.append<RsiReview>(exists ? original : entry);
+  }
 
   append<T extends Entry>(entry: T) {
     const id = identity(entry);
@@ -97,7 +120,14 @@ class Journal {
     return { ...entry, id };
   }
 
+  private initialized() {
+    return Boolean(
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'").get(),
+    );
+  }
+
   head(target: string) {
+    if (!this.initialized()) return;
     const row = this.db
       .prepare(`SELECT id FROM rsi_events WHERE target=?
     AND kind IN ('publish','rollback') ORDER BY seq DESC LIMIT 1`)
@@ -115,11 +145,60 @@ class Journal {
     return entry;
   }
 
+  release(id: string, target?: string) {
+    const entry = this.read(id);
+    if (
+      (entry.kind !== 'publish' && entry.kind !== 'rollback') ||
+      (target !== undefined && entry.target !== target)
+    )
+      throw new Error('Invalid RSI release');
+    return entry;
+  }
+
+  revocation(release: RsiRelease) {
+    if (!release.active) return;
+    const row = this.db
+      .prepare(`SELECT id FROM rsi_events WHERE kind='revoke'
+      AND json_extract(body,'$.proposal')=?`)
+      .get(release.active);
+    if (!row) return;
+    const entry = this.read(String(row.id));
+    if (
+      entry.kind !== 'revoke' ||
+      entry.target !== release.target ||
+      entry.proposal !== release.active
+    )
+      throw new Error('Invalid RSI revocation');
+    return entry;
+  }
+
   activeAssets(release?: RsiRelease) {
-    return release?.active ? this.proposal(release.active, release.target).assets : [];
+    if (!release?.active) return [];
+    if (this.revocation(release)) throw new Error('Revoked RSI version');
+    return this.proposal(release.active, release.target).assets;
+  }
+
+  baseline(draft: RsiProposal) {
+    const release = this.head(draft.target);
+    if ((release?.id ?? null) !== draft.parent) throw new Error('Stale RSI proposal');
+    if (release && this.revocation(release)) throw new Error('Revoked RSI version');
+    return release;
+  }
+
+  previous(release: RsiRelease) {
+    let current: RsiRelease | undefined = release;
+    while (current?.active) {
+      const { parent } = this.proposal(current.active, current.target);
+      if (!parent) return;
+      const previous = this.release(parent, current.target);
+      if (previous.revision >= current.revision) throw new Error('Invalid rollback target');
+      if (!this.revocation(previous)) return previous.active;
+      current = previous;
+    }
   }
 
   history(target: string) {
+    if (!this.initialized()) return [];
     return this.db
       .prepare('SELECT id,kind,at FROM rsi_events WHERE target=? ORDER BY seq DESC')
       .all(target)

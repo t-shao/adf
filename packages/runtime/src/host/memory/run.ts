@@ -5,17 +5,19 @@ import {
   computeCanonicalDigest as digest,
   type ExecStepNode,
 } from '@adf/kernel';
-import { memoryPort } from '../../plugins/agent-memory.js';
+import { memoryPointer, memoryPort } from '../../plugins/agent-memory.js';
 import type { BlobStore } from '../../storage/blob-store.js';
 import type { WorkerStep } from '../../worker/worker-port.js';
-import { declaredTopics } from '../agent-inputs.js';
+import { approvedMemory, memoryDeclaration } from '../agent-inputs.js';
 import type { MemoryObservation, RunFeedback } from '../feedback/evidence.js';
-import { fields, isDigest, memoryName } from '../feedback/scope.js';
+import type { ArchiveSelection } from '../feedback/materials.js';
+import { evaluationGrants, fields, isDigest, memoryName, sourceGrant } from '../feedback/scope.js';
 import {
   catalog,
   type MemorySnapshot,
   type RecallEvent,
   recallSession,
+  recallTargets,
   type SnapshotScope,
 } from './catalog.js';
 import { describe } from './events.js';
@@ -40,7 +42,8 @@ export function scopes(
   request: MemoryRunRequest,
   owner: MemoryPolicy,
 ): Record<string, SnapshotScope> {
-  const { project, limits, topics, strategyMetrics } = memoryPolicy(owner);
+  const policy = memoryPolicy(owner);
+  const { project, limits } = policy;
   const { workflow, runId, roles, taskDigest } = request;
   if (
     !memoryName(workflow) ||
@@ -53,6 +56,9 @@ export function scopes(
   return Object.fromEntries(
     targets.map(([role, node]) => {
       if (!memoryName(role)) throw new Error('Invalid agent role');
+      const declaration = approvedMemory(node, policy, workflow, role);
+      const preview =
+        declaration.sources && sourceGrant(policy, workflow, role)?.includeCounterexample;
       return [
         role,
         {
@@ -60,10 +66,9 @@ export function scopes(
           workflow,
           role,
           limits,
-          topics: declaredTopics(node, topics),
-          ...(strategyMetrics && workflow === 'compiler-opt' && role === 'generate'
-            ? { strategyMetrics }
-            : {}),
+          ...declaration,
+          ...(preview && { includeCounterexample: true as const }),
+          ...evaluationGrants(policy, workflow, role),
           ...(taskDigest === undefined ? {} : { taskDigest }),
         },
       ];
@@ -71,7 +76,11 @@ export function scopes(
   );
 }
 
-type Writer = (observation: MemoryObservation) => Promise<string>;
+function snapshotDeclaration({ topics, sources }: SnapshotScope) {
+  return { topics, ...(sources && { sources }) };
+}
+
+type Writer = (observation: MemoryObservation, selection?: ArchiveSelection) => Promise<string>;
 
 /** Closed set of references. Restoring and serving Recall never open a provider or project ledger. */
 export class MemoryRun {
@@ -82,7 +91,7 @@ export class MemoryRun {
     owner: MemoryPolicy,
     request: MemoryRunRequest,
     manifest: MemoryManifest,
-    blobs: BlobStore,
+    private readonly blobs: BlobStore,
     private readonly writer?: Writer,
   ) {
     const expected = scopes(request, owner);
@@ -106,6 +115,7 @@ export class MemoryRun {
       ) {
         throw new Error('Memory snapshot mismatch');
       }
+      if (snapshot.materials) recallTargets(snapshot);
       this.snapshots.set(role, snapshot);
     }
   }
@@ -116,6 +126,10 @@ export class MemoryRun {
 
   get readOnly() {
     return !this.writer;
+  }
+
+  get context() {
+    return structuredClone(this.snapshots.get('generate')?.scope.context);
   }
 
   get strategyMetrics() {
@@ -143,9 +157,7 @@ export class MemoryRun {
   private ref(role: string): ArtifactRef {
     this.snapshot(role);
     return {
-      id: `adf-memory-${role}`,
-      version: 1,
-      digest: this.pinned.snapshots[role]!,
+      ...memoryPointer(role, this.pinned.snapshots[role]!),
       kind: 'json',
       producerAttemptId: null,
       parents: [],
@@ -160,7 +172,9 @@ export class MemoryRun {
     const snapshot = this.snapshot(request.role);
     if (
       Object.hasOwn(request.inputs, memoryPort) ||
-      digest(declaredTopics(request.node, snapshot.scope.topics)) !== digest(snapshot.scope.topics)
+      digest(
+        memoryDeclaration(request.node, snapshot.scope.topics, snapshot.scope.sources ?? []),
+      ) !== digest(snapshotDeclaration(snapshot.scope))
     ) {
       throw new Error('Unexpected memory binding');
     }
@@ -188,6 +202,7 @@ export class MemoryRun {
       catalog: catalog(snapshot),
       limits: { ...snapshot.scope.limits },
       entries: snapshot.entries,
+      ...(snapshot.materials && { materials: snapshot.materials }),
     });
   }
 
@@ -197,7 +212,7 @@ export class MemoryRun {
     if (
       bound.length !== 1 ||
       digest(bound[0]!.ref) !== digest(this.ref(role)) ||
-      digest(declaration) !== digest({ topics: snapshot.scope.topics })
+      digest(declaration) !== digest(snapshotDeclaration(snapshot.scope))
     ) {
       throw new Error('Unapproved memory snapshot');
     }
@@ -212,7 +227,7 @@ export class MemoryRun {
     return recallSession(this.snapshot(role), audit);
   }
 
-  async observe(role: string, feedback: RunFeedback) {
+  async observe(role: string, feedback: RunFeedback, trial?: ArchiveSelection) {
     if (!this.writer || !this.snapshots.has(role)) return;
     if (
       !fields(feedback, [
@@ -222,19 +237,33 @@ export class MemoryRun {
         'fact',
         'evalSpecDigest',
         'implementation',
+        'context',
       ])
     ) {
       throw new Error('Feedback must inherit the frozen memory scope');
     }
-    const { workflow, topics, taskDigest } = this.snapshot(role).scope;
-    await this.writer({
-      ...feedback,
-      partition: 'development',
-      workflow,
-      role,
-      topics,
-      runId: this.pinned.runId,
-      ...(taskDigest === undefined ? {} : { taskDigest }),
-    });
+    const { workflow, topics, taskDigest, sources } = this.snapshot(role).scope;
+    const selected =
+      trial &&
+      sources &&
+      Object.fromEntries(Object.entries(trial.sources).filter(([port]) => sources.includes(port)));
+    const selection =
+      trial && selected && Object.keys(selected).length
+        ? { ...trial, sources: selected }
+        : undefined;
+    if (selection && !selection.archive.belongsTo(this.blobs))
+      throw new Error('Memory sources must belong to this run');
+    await this.writer(
+      {
+        ...feedback,
+        partition: 'development',
+        workflow,
+        role,
+        topics,
+        runId: this.pinned.runId,
+        ...(taskDigest === undefined ? {} : { taskDigest }),
+      },
+      selection,
+    );
   }
 }

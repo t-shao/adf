@@ -187,9 +187,15 @@ it('uses a real frozen manifest, refuses altered objectives and authenticates ev
       directory: join(dir, 'project'),
       topics,
       strategyMetrics: ['unroll', 'striped', 'neon'],
+      context: { includeStrategy: true as const, metrics: ['rows', 'width'] },
     };
     const generate = withMemory(
-      { ...normal, activationMode: 'explicit', runner: { id: 'codex', version: 1 } },
+      {
+        ...normal,
+        outputs: { strategy: { kind: 'text' } },
+        activationMode: 'explicit',
+        runner: { id: 'codex', version: 1 },
+      },
       { topics },
     );
     const scope = { workflow: 'compiler-opt', role: 'generate', topics };
@@ -207,7 +213,8 @@ it('uses a real frozen manifest, refuses altered objectives and authenticates ev
       expect(executeStep).not.toHaveBeenCalled();
       const bound = memory.bind({ key: 'first', role: 'generate', node: generate, inputs: {} });
       const committed = { ...candidate, parents: [bound.inputs.adfMemory!] };
-      const boundWorker = { ...worker, resolveArtifact: async () => committed };
+      const proposal = vi.fn().mockResolvedValue('Try a vectorized tile');
+      const boundWorker = { ...worker, proposal, resolveArtifact: async () => committed };
       const development = compilerOptWorkerOperations(boundWorker, blobs, nodes, { memory });
       const payload = {
         ...report.evalReport!,
@@ -217,6 +224,7 @@ it('uses a real frozen manifest, refuses altered objectives and authenticates ev
         metrics: {
           score: 0,
           unrelated: 33333333,
+          rows: 32,
           'adf.strategy.unroll': 1,
           'adf.strategy.striped': 0,
           'adf.strategy.neon': 2,
@@ -233,6 +241,7 @@ it('uses a real frozen manifest, refuses altered objectives and authenticates ev
       executeStep.mockResolvedValueOnce({ ...outcome, outcome: 'pass' });
       await expect(development.evaluate(evaluation)).rejects.toThrow(/outcome mismatch/);
       expect(project.exportDevelopment(scope).documents).toHaveLength(0);
+      expect(proposal).not.toHaveBeenCalled();
       executeStep.mockResolvedValue(outcome);
       await development.evaluate(evaluation);
       await development.evaluate(evaluation);
@@ -240,6 +249,12 @@ it('uses a real frozen manifest, refuses altered objectives and authenticates ev
       expect(evidence.documents).toHaveLength(1);
       expect(evidence.documents[0]?.document.reportDigest).toBe(failed.digest);
       expect(evidence.documents[0]?.document.fact).toContain('correctness_failed');
+      expect(proposal).toHaveBeenCalledWith(1, evaluation.candidate, generate);
+      expect(evidence.documents[0]?.document.context).toEqual({
+        proposal: 'Try a vectorized tile',
+        metrics: { rows: 32 },
+      });
+      expect(evidence.documents[0]?.document.fact).not.toContain('vectorized tile');
       expect(evidence.documents[0]?.document.implementation).toEqual({
         strategies: ['unroll'],
         measurement: { hardPassed: false, metric: 'score', direction: 'maximize', value: 0 },
@@ -257,7 +272,9 @@ it('uses a real frozen manifest, refuses altered objectives and authenticates ev
       const frozen = new MemoryRun(owner, request, memory.manifest, blobs);
       const holdout = compilerOptWorkerOperations(boundWorker, blobs, nodes, { memory: frozen });
       executeStep.mockResolvedValueOnce({ ...outcome, outcome: 'pass', outputs: { report } });
+      proposal.mockClear();
       await holdout.evaluate(evaluation);
+      expect(proposal).not.toHaveBeenCalled();
       expect(project.exportDevelopment(scope)).toEqual(evidence);
     } finally {
       project.close();

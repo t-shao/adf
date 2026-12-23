@@ -94,7 +94,7 @@
 
 | 维度 | 目前可用 | 扩展边界与尚存限制 |
 |---|---|---|
-| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。内置模板仍需在宿主登记。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
+| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。[本机适配表](../../packages/cli/src/templates/registry.ts)登记输入、角色、评测与可导出的轮次证据，[宿主执行入口](../../packages/runtime/src/host/graph-session.ts)供内置适配器与[自定义图](../../packages/runtime/tests/graph-session.test.ts)共用。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
 | 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。模板支持 `shell-exec@1`、`shell-evaluator@1` 和显式授权的 `codex@1` | AGY 和内置 Router 有实现，但未获工作流宿主准入。路由由图处理 |
 | 03 Execution Backend | [WorkerPort](../../packages/runtime/src/worker/worker-port.ts) 提供执行、查询、恢复和整次运行取消。[本机后端](../../packages/runtime/src/worker/local-backend.ts) 监管进程与隔离 | 测试队列只验证契约。生产环境只接入本机，容器、远程节点和设备队列仍在规划中 |
 | 04 Evaluation | [Evaluator](../../packages/plugin-sdk/src/types.ts) 测量，宿主发布 EvaluationReport，[EvalGate](../../packages/experiment/src/gate.ts) 作出采纳决定 | 普通流程与[编译器 Prompt 对照](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)共用证据契约。当前生产适配器为 Shell 验证器，通用历史图分叉仍未开放 |
@@ -148,6 +148,18 @@
 ## 扩展边界
 
 新增流程时，先写图和操作映射，复用现有执行器。若要开放为模板，还需在 CLI 添加配置解析和宿主准入。新增优化策略可通过外部提案器实现，接入监控只改观测出口。每次组合都要核对宿主授权与所需能力，缺少必要隔离、凭据或恢复保证时拒绝启动。
+
+### 单次执行与跨任务观测
+
+Python 和 CLI 按配置名提交输入、元数据与预算。首次初始化时使用[本机工作区](../../packages/cli/src/workspace.ts)文件锁，登记和幂等回执使用短事务，每个运行独占自己的写锁。并发进程数、资源分配和重启由调用方控制。工作台关闭不影响外部进程继续执行。
+
+[运行目录](../../packages/cli/src/workflow-directory.ts)负责固定策略、输入和经验快照；[Run Archive](../design/run-archive.md) 通过宿主已有的回执与 CAS 连接一次执行的输入、输出、验证和可见活动；[运行查询](../../packages/cli/src/analysis/catalog.ts)从已启动的记录构造摘要，详情按需复核检查点和产物。Python 与浏览器共享[视图和分组规则](../../packages/cli/src/analysis/model.ts)，用户定义的业务字段只参与展示和分析。
+
+### 工作台与工作流的边界
+
+浏览器通过[工作台契约](../../packages/cli/src/web/contracts.ts)和[经验与版本视图](../../packages/cli/src/improvement/model.ts)读取宿主投影。共用的[分析计算](../../packages/cli/src/analysis/model.ts)和[模板展示信息](../../packages/cli/src/templates/presentation.ts)只处理数据。具体工作流的阶段说明、端口名称和历史摘要格式集中在模板侧，未识别的工作流保留原始名称和正文。宿主判断当前调用是否还能收到指导，实际执行始终重新核验授权。
+
+新增本机模板还需注册受信节点及图适配。展示信息不会创建执行入口，也不会修改已冻结的运行清单。
 
 旧 Driver、IR 和检查点的复现方法见[固定归档](../engineering/legacy-archive.md)。
 

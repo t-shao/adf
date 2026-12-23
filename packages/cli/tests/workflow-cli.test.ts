@@ -57,6 +57,15 @@ async function checkBrowserEndpoint(state: string, policy: string, digest: strin
     expect((await fetch(status)).status).toBe(403);
     const page = await fetch(address.origin);
     expect(await page.text()).toContain('ADF Inspector');
+    const app = await fetch(`${address.origin}/ui/app.js`);
+    expect(app.headers.get('content-type')).toContain('text/javascript');
+    expect(await app.text()).toContain('./client.js');
+    const workspace = await fetch(`${address.origin}/api/workspace`, { headers });
+    expect(await workspace.json()).toMatchObject({
+      single: true,
+      access: 'read',
+      runs: [{ id: 'current', phase: 'verified' }],
+    });
     const output = await fetch(status, { headers });
     expect(await output.json()).toMatchObject({ status: 'verified', outputs: [{ digest }] });
     const file = await fetch(`${address.origin}/api/workflow/artifact/${digest}`, { headers });
@@ -176,6 +185,14 @@ async function cancelInBrowser(state: string, policy: string) {
     const headers = { 'x-adf-session-token': token };
     const response = await fetch(`${address.origin}/api/workflow/status`, { headers });
     expect((await response.json()).canCancel).toBe(true);
+    const read = async () =>
+      (await fetch(`${address.origin}/api/workspace/runs/current/history`, { headers })).json();
+    expect(await read()).toMatchObject({
+      phase: 'cancel_requested',
+      canCancel: true,
+      canResume: false,
+      outputs: [],
+    });
     const submit = (origin: string, body?: string) =>
       fetch(`${address.origin}/api/workflow/cancel`, {
         method: 'POST',
@@ -187,6 +204,12 @@ async function cancelInBrowser(state: string, policy: string) {
     const cancellation = await submit(address.origin);
     expect(cancellation.status).toBe(200);
     expect((await cancellation.json()).status).toBe('cancelled');
+    expect(await read()).toMatchObject({
+      phase: 'cancelled',
+      canCancel: false,
+      canResume: false,
+      outputs: [],
+    });
   } finally {
     lines.close();
     viewer.kill('SIGTERM');
@@ -214,6 +237,7 @@ it('rejects previous run and service directories without claiming new work', () 
     for (const args of [
       ['resume', '--data-dir', run, '--policy', config],
       ['serve-stdio', '--data-dir', service, '--registry', registry],
+      ['web', '--data-dir', service, '--registry', registry, '--allow-run'],
     ]) {
       const result = spawnSync(process.execPath, [cli, ...args], {
         encoding: 'utf8',

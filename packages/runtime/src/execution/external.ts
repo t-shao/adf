@@ -146,6 +146,8 @@ export async function stopFencedProcess(row: ExecutionRow): Promise<boolean> {
 export interface ExternalOutcome {
   readonly result: PluginExecuteResult;
   readonly unknown?: boolean;
+  /** This signal comes from the supervisor, never from plugin output. */
+  readonly timedOut?: boolean;
 }
 
 const unknownResult: ExternalOutcome = {
@@ -371,6 +373,7 @@ export class ExternalExecution {
     const controller = new AbortController();
     const key = this.key(facts, intent);
     this.active.set(key, controller);
+    let timedOut = false;
     try {
       const seq = facts.attempts[intent.attemptId]!.createdSeq;
       const expected = workspacePath(this.blobs.dataDir, facts.runId, seq);
@@ -390,7 +393,11 @@ export class ExternalExecution {
         this.blobs,
         this.assets,
         controller.signal,
-        spec => this.runProcess(facts, intent, workspace, spec, controller.signal),
+        async spec => {
+          const command = await this.runProcess(facts, intent, workspace, spec, controller.signal);
+          timedOut ||= command.timedOut;
+          return command;
+        },
       );
       const result = await this.compiler.registry
         .get(intent.envelope.plugin)
@@ -406,7 +413,7 @@ export class ExternalExecution {
         return undefined;
       }
       this.clearAdapterCredentials(intent, row);
-      return { result };
+      return { result, timedOut };
     } catch (error) {
       try {
         await this.finishSession(facts, intent);
@@ -423,7 +430,7 @@ export class ExternalExecution {
         return undefined;
       }
       this.clearAdapterCredentials(intent, row);
-      return { result: { status: 'failed', error: String(error) }, unknown: !!marker };
+      return { result: { status: 'failed', error: String(error) }, unknown: !!marker, timedOut };
     } finally {
       this.active.delete(key);
     }

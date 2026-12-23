@@ -1,5 +1,6 @@
 """Synchronous, standard-library-only client for adf.rpc/v1."""
 import base64
+from dataclasses import dataclass
 import hashlib
 import json
 import subprocess
@@ -27,6 +28,29 @@ def verify_blob(content, digest, byte_length):
         raise ValueError("CAS integrity verification failed")
 
 
+@dataclass(frozen=True)
+class View:
+    """Declarative result view. Field paths are data and never executable."""
+    title: str
+    group_by: tuple = ()
+    compare_by: str = None
+    columns: tuple = ("outcome", "score", "usage.rounds", "updated")
+    filters: dict = None
+    sort: dict = None
+    chart: dict = None
+    best_per_task: bool = None
+
+    def as_dict(self):
+        view = {"version": "adf.view/v1", "title": self.title,
+                "groupBy": list(self.group_by), "columns": list(self.columns)}
+        for key, value in (("compareBy", self.compare_by), ("filters", self.filters),
+                           ("sort", self.sort), ("chart", self.chart),
+                           ("bestPerTask", self.best_per_task)):
+            if value is not None:
+                view[key] = value
+        return view
+
+
 class Client:
     """One connection, one in-flight call; not thread-safe."""
 
@@ -41,6 +65,92 @@ class Client:
             raise
 
     connect = open
+
+    @classmethod
+    def local(cls, *, workspace, registry=None, executable="adf", max_frame_bytes=DEFAULT_FRAME):
+        """Connect to an owner registry in a dedicated child process."""
+        command = list(executable) if isinstance(executable, (tuple, list)) else [executable]
+        registry = Path(registry) if registry is not None else Path(workspace).parent / "registry.json"
+        command.extend(["serve-stdio", "--registry", str(registry), "--data-dir", str(workspace)])
+        return cls.open(command, {"name": "adf-python", "version": "1", "language": "python"},
+                        max_frame_bytes)
+
+    def _require(self, feature, version):
+        if (self.initialized or {}).get("capabilities", {}).get(feature) != version:
+            raise ValueError(f"Driver does not support {version}")
+
+    def run(self, *, profile, idempotency_key, inputs=None, metadata=None, budget=None):
+        """Run one registered workflow until completion or a necessary intervention."""
+        request = {"profile": profile, "idempotencyKey": idempotency_key}
+        for key, value in (("inputs", inputs), ("metadata", metadata), ("budget", budget)):
+            if value is not None:
+                self._require("tasks", "adf.task/v1")
+                request[key] = value
+        return self.call("workflow.submit", request)
+
+    def save_view(self, view):
+        self._require("views", "adf.view/v1")
+        return self.call("workflow.save_view", {"view": view.as_dict()})
+
+    def views(self):
+        self._require("views", "adf.view/v1")
+        return self.call("workflow.views", {})["views"]
+
+    def query(self, view=None, *, offset=0, limit=100):
+        self._require("views", "adf.view/v1")
+        params = {"offset": offset, "limit": limit}
+        if view is not None:
+            params["view"] = view.as_dict() if isinstance(view, View) else view
+        return self.call("workflow.query", params)
+
+    def analyze(self, view, *, pair=None):
+        """Compare first attempts in a saved view or View. Pair is [baseline, proposed]."""
+        self._require("analysis", "adf.analysis/v1")
+        params = {"view": view.as_dict() if isinstance(view, View) else view}
+        if pair is not None:
+            params["pair"] = pair
+        return self.call("workflow.analyze", params)
+
+    def locate(self, idempotency_key):
+        return self.call("workflow.locate", {"idempotencyKey": idempotency_key})
+
+    def status(self, run_id):
+        return self.call("workflow.status", {"runId": run_id})
+
+    def resume(self, run_id):
+        return self.call("workflow.resume", {"runId": run_id})
+
+    def suggest(self, run_id, text, *, idempotency_key, role=None):
+        self._require("guidance", "adf.guidance/v1")
+        params = {"runId": run_id, "idempotencyKey": idempotency_key, "text": text}
+        if role is not None:
+            params["role"] = role
+        return self.call("workflow.suggest", params)
+
+    def decide(self, run_id, *, approval, outcome, idempotency_key):
+        return self.call("workflow.decide", {"runId": run_id, "approval": approval,
+                                            "outcome": outcome, "idempotencyKey": idempotency_key})
+
+    def fork(self, run_id, *, round, mode, idempotency_key, budget=None, guidance=None):
+        """Start an independent exploration from a verified historical point."""
+        self._require("exploration", "adf.exploration/v1")
+        request = {"runId": run_id, "round": round, "mode": mode,
+                   "idempotencyKey": idempotency_key}
+        if budget is not None:
+            request["budget"] = budget
+        if guidance is not None:
+            request["guidance"] = guidance
+        return self.call("workflow.fork", request)
+
+    def rounds(self, run_id):
+        self._require("rounds", "adf.rounds/v1")
+        return self.call("workflow.rounds", {"runId": run_id})
+
+    def artifact(self, run_id, digest):
+        result = self.call("workflow.artifact", {"runId": run_id, "digest": digest})
+        content = base64.b64decode(result["contentBase64"], validate=True)
+        verify_blob(content, digest, result["byteLength"])
+        return content
 
     def __init__(self, driver_command):
         self.process = subprocess.Popen(driver_command, stdin=subprocess.PIPE,

@@ -62,6 +62,14 @@ collector. The workflow still runs. For authenticated export, use a trusted
 local collector or configure the OTLP provider in an embedding process.
 Tracing does not authorize data export.
 
+The dedicated CLI, `serveWorkbench` process and local launchers disable the
+ambient LangChain and LangSmith tracing flags and LangChain verbose output.
+These automatic callbacks can otherwise receive graph inputs and state.
+Start the workbench in its own process, since the settings are process-wide.
+The same protection is the embedding application's responsibility for graphs
+run directly through the SDK, including any custom callbacks. Only point an
+explicit exporter at a destination approved for those signals.
+
 The ticket benchmark's separate process, Web, stdio, model transcripts,
 and system logs/metrics are outside this first slice. Templates, checkpoints,
 receipts, and evaluation reports are unchanged. They remain the source for

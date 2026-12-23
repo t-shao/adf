@@ -213,7 +213,8 @@ function trackPipe(stream) {
   stream.once('error', release);
 }
 
-function captureBoundedStdout(stream, fd, limit) {
+function captureBoundedStdout(stream, fd, limit, transient) {
+  const buffer = transient ? Buffer.alloc(limit) : undefined;
   trackPipe(stream);
   let written = 0;
   let overflow = false;
@@ -221,9 +222,13 @@ function captureBoundedStdout(stream, fd, limit) {
     stream.on('data', chunk => {
       try {
         const count = Math.min(chunk.length, limit - written);
-        let offset = 0;
-        while (offset < count) {
-          offset += writeSync(fd, chunk, offset, count - offset);
+        if (buffer) {
+          chunk.copy(buffer, written, 0, count);
+        } else {
+          let offset = 0;
+          while (offset < count) {
+            offset += writeSync(fd, chunk, offset, count - offset);
+          }
         }
         written += count;
         if (count < chunk.length) {
@@ -235,7 +240,7 @@ function captureBoundedStdout(stream, fd, limit) {
       }
     });
     stream.once('error', reject);
-    stream.once('close', () => resolve(overflow));
+    stream.once('close', () => resolve({overflow, text: buffer?.toString('utf8', 0, written)}));
   });
 }
 
@@ -269,7 +274,7 @@ async function runCommand(spec) {
       child.stdin.end(spec.stdin, 'utf8');
     }
     const captured = child.stdout
-      ? captureBoundedStdout(child.stdout, stdout, spec.stdoutByteLimit)
+      ? captureBoundedStdout(child.stdout, stdout, spec.stdoutByteLimit, spec.transientStdout)
       : undefined;
     // Attach a rejection handler immediately while waiting for the process tree.
     captured?.catch(() => requestStop());
@@ -283,7 +288,9 @@ async function runCommand(spec) {
     if (captureUncertain) {
       child.stdout.destroy();
     }
-    const overflow = captured ? await captured : false;
+    const capture = await captured;
+    // A best-effort observation must never change exit status or become recovery evidence.
+    const overflow = capture?.overflow && !spec.transientStdout;
     if (captured) {
       fsyncSync(stdout);
     }
@@ -292,7 +299,8 @@ async function runCommand(spec) {
       ...(overflow || inputFailed ? { exitCode: 1 } : {}),
       ...(captureUncertain ? { captureUncertain: true } : {}),
       durationMs: performance.now() - started,
-      stdoutPreview: preview(stdout),
+      stdoutPreview: capture?.text ?? preview(stdout),
+      ...(spec.transientStdout && capture?.overflow ? { stdoutTruncated: true } : {}),
       stderrPreview: preview(stderr),
     };
   } finally {
@@ -334,6 +342,7 @@ async function runSession(lines) {
     const command = JSON.parse(line);
     lastResult = await runCommand(command);
     process.stdout.write(`${JSON.stringify(lastResult)}\n`);
+    if (command.transientStdout) lastResult.stdoutPreview = '';
     if (stopRequested) {
       return false;
     }

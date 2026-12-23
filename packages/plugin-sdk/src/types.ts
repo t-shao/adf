@@ -74,6 +74,8 @@ export interface ManagedProcessResult {
   readonly timedOut: boolean;
   readonly durationMs: number;
   readonly stdoutPreview: string;
+  /** A bounded transient observation ended before the process closed stdout. */
+  readonly stdoutTruncated?: true;
   readonly stderrPreview: string;
 }
 
@@ -119,6 +121,8 @@ export type PluginExecuteResult =
       readonly outputs: Readonly<Record<string, ArtifactRef>>;
       /** For commands with a nonzero outcome, retain the distinction between exit statuses. */
       readonly exitCode?: number;
+      /** Digest of an optional, host-local visible session. Never an execution or evaluation input. */
+      readonly sessionDigest?: string;
       readonly lateBoundObservations?: readonly string[];
     }
   | {

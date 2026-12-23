@@ -1,16 +1,22 @@
 import { isAbsolute } from 'node:path';
 import type { MemoryLimits } from '../../plugins/agent-memory.js';
 import {
+  contextPolicy,
   type FeedbackPolicy,
   fields,
   memoryName,
   memoryTopics,
+  sourceGrants,
   strategyIds,
 } from '../feedback/scope.js';
 
 export interface HindsightOptions {
   readonly baseUrl: string;
   readonly apiKeyEnv?: string;
+  /** Owner-supplied search terms in the language of the bank's observations. */
+  readonly recallHint?: string;
+  /** Also synthesize conditional advice for comparable runs with different inputs. */
+  readonly compareInputs?: true;
   readonly timeoutMs?: number;
 }
 
@@ -35,7 +41,7 @@ function bounded(value: unknown, min: number, max: number): value is number {
 
 function validHindsight(value: unknown): value is HindsightOptions {
   if (
-    !fields(value, ['baseUrl', 'apiKeyEnv', 'timeoutMs']) ||
+    !fields(value, ['baseUrl', 'apiKeyEnv', 'timeoutMs', 'recallHint', 'compareInputs']) ||
     typeof value.baseUrl !== 'string' ||
     !URL.canParse(value.baseUrl)
   )
@@ -50,6 +56,12 @@ function validHindsight(value: unknown): value is HindsightOptions {
     (url.protocol === 'https:' || (local && url.protocol === 'http:')) &&
     (value.apiKeyEnv === undefined ||
       (typeof value.apiKeyEnv === 'string' && /^[A-Z_][A-Z_0-9]*$/.test(value.apiKeyEnv))) &&
+    (value.recallHint === undefined ||
+      (typeof value.recallHint === 'string' &&
+        value.recallHint.length <= 160 &&
+        value.recallHint.trim().length > 0 &&
+        !/[\r\n\0]/u.test(value.recallHint))) &&
+    (value.compareInputs === undefined || value.compareInputs === true) &&
     (value.timeoutMs === undefined || bounded(value.timeoutMs, 1, 120000))
   );
 }
@@ -60,10 +72,12 @@ export function memoryPolicy(value: unknown) {
       'project',
       'directory',
       'topics',
+      'sources',
       'limits',
       'allowExport',
       'hindsight',
       'strategyMetrics',
+      'context',
     ]) ||
     !memoryName(value.project) ||
     typeof value.directory !== 'string' ||
@@ -76,6 +90,9 @@ export function memoryPolicy(value: unknown) {
   ) {
     throw new Error('Invalid owner memory policy');
   }
+  const context = value.context === undefined ? undefined : contextPolicy(value.context);
+  if (value.hindsight?.compareInputs && !context?.metrics)
+    throw new Error('Comparing inputs requires owner-approved context metrics');
   const limits = { ...defaults, ...value.limits };
   if (
     !bounded(limits.entries, 1, 20) ||
@@ -89,6 +106,8 @@ export function memoryPolicy(value: unknown) {
     project: value.project,
     directory: value.directory,
     topics: memoryTopics(value.topics),
+    ...(value.sources !== undefined && { sources: sourceGrants(value.sources) }),
+    ...(context && { context }),
     ...(value.strategyMetrics === undefined
       ? {}
       : { strategyMetrics: strategyIds(value.strategyMetrics) }),

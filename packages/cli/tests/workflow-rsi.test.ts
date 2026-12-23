@@ -1,11 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  type ArtifactPointer,
-  type ArtifactRef,
-  computeCanonicalDigest as digest,
-} from '@adf/kernel';
+import { fileURLToPath } from 'node:url';
+import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
 import {
   BlobStore,
@@ -16,15 +14,16 @@ import {
   MemoryRun,
   prepareCompilerHoldout,
   ReceiptStore,
-  type WorkflowWorker,
+  workflowWorker,
 } from '@adf/runtime/host';
 import { MemorySaver } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
+import { compilerValidation } from '../src/improvement/compiler.js';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { compilerOptExecution } from '../src/templates/compiler-opt.js';
+import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
-
-const identity = ({ id, version, digest: hash }: ArtifactPointer) => digest([id, version, hash]);
+import { Workspace } from '../src/workspace.js';
 
 function createWorkflow(executable: string, topics: string[]) {
   writeFileSync(
@@ -129,14 +128,60 @@ function setup(root: string) {
     source,
     nodes,
     text,
-    revised,
+    policy,
     options,
     config,
     controlsDigest: digest(policy),
   };
 }
 
-function controlledWorker(
+it('describes only the stable authorization scope before the first release, without initializing Memory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-preflight-'));
+  try {
+    const { owner, options, workflow, config } = setup(root);
+    const registry = join(root, 'registry.json');
+    const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+    const describe = (...args: string[]) =>
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          [cli, 'describe', '--registry', registry, '--profile', 'compile', ...args],
+          { encoding: 'utf8', stdio: 'pipe' },
+        ),
+      );
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        compile: {
+          config,
+          policy: options.policyPath,
+          runners: options.runners,
+          task: { autonomous: ['generate'] },
+        },
+      }),
+    );
+    expect(() => describe('--scope')).toThrow(/following stable/);
+    writeFileSync(
+      config,
+      JSON.stringify({ ...workflow, generator: { ...workflow.generator, release: 'stable' } }),
+    );
+    const scope = describe('--scope');
+    expect(scope).toMatchObject({
+      profile: 'compile',
+      scopeOnly: true,
+      autonomous: ['generate'],
+      revision: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(scope).not.toHaveProperty('trustedExecution');
+    expect(scope).not.toHaveProperty('releases');
+    expect(existsSync(join(owner.directory, 'memory.sqlite'))).toBe(false);
+    expect(() => describe()).toThrow(/Unknown or inactive/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);
+
+async function controlledWorker(
   fixture: ReturnType<typeof setup>,
   memory: MemoryRun,
   blobs: BlobStore,
@@ -146,7 +191,6 @@ function controlledWorker(
     options: { policyPath, runners },
     source,
     nodes,
-    revised,
     controlsDigest,
   } = fixture;
   const runtime = createLocalWorker(
@@ -156,33 +200,12 @@ function controlledWorker(
     receipts,
     runners,
   );
-  const artifacts = new Map<string, ArtifactRef>([[identity(source), source]]);
-  const dispatches: string[] = [];
-  const worker: WorkflowWorker = {
-    async executeStep(step) {
-      const input = { ...step, runId: JSON.parse(step.key)[0], manifestDigest: controlsDigest };
-      const agent = step.role === 'generate';
-      if (agent) {
-        expect([digest(nodes.generate), digest(revised)]).toContain(digest(step.node));
-        expect(step.inputs.adfMemory?.digest).toBe(memory.manifest.snapshots.generate);
-      }
-      const result = await runtime.executeStep(
-        agent ? { ...input, expectedEnvelopeDigest: runtime.previewEnvelopeDigest(input) } : input,
-      );
-      dispatches.push(step.role);
-      for (const output of Object.values(result.outputs)) artifacts.set(identity(output), output);
-      return result;
-    },
-    async resolveArtifact(pointer) {
-      return artifacts.get(identity(pointer))!;
-    },
-    async resolveIdentity() {
-      throw new Error('unexpected read');
-    },
-    async recordIdentity() {
-      throw new Error('unexpected write');
-    },
-  };
+  const worker = workflowWorker(runtime, receipts, blobs, 'controlled', controlsDigest, memory, {
+    inputs: [],
+    autonomous: ['generate'],
+    check() {},
+  });
+  await worker.recordIdentity(source);
   const input = {
     worker,
     blobs,
@@ -200,7 +223,7 @@ function controlledWorker(
     },
   };
 
-  return { input, dispatches };
+  return input;
 }
 
 it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then independently pins it in a new run', async () => {
@@ -233,11 +256,11 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     const writable = await project.freeze(request, blobs);
     const memory = new MemoryRun(owner, request, writable.manifest, blobs);
 
-    const { input, dispatches } = controlledWorker(fixture, memory, blobs, receipts);
+    const input = await controlledWorker(fixture, memory, blobs, receipts);
     await expect(prepareCompilerHoldout({ ...input, memory: writable })).rejects.toThrow(
       /writable/,
     );
-    expect(dispatches).toEqual([]);
+    expect(receipts.taskKeys()).toEqual([]);
     const comparison = await prepareCompilerHoldout(input);
     const { rsi } = project;
     const target = { workflow: scope.workflow, role: scope.role, node: nodes.generate };
@@ -261,10 +284,14 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     const pair = await comparison.run(rsi, proposal.id);
     expect(pair.baseline.evaluation.metrics.size).toBe(7);
     expect(pair.proposed.evaluation.metrics.size).toBe(6);
-    const count = dispatches.length;
+    for (const arm of [pair.baseline, pair.proposed]) {
+      expect(arm.candidate.memoryDigest).toBe(comparison.holdout.memoryDigest);
+    }
+    const launches = receipts.launches('controlled');
+    expect(launches).toContainEqual(expect.objectContaining({ id: 'codex', count: 2 }));
     const replay = await prepareCompilerHoldout(input);
     expect(await replay.run(rsi, proposal.id)).toEqual(pair);
-    expect(dispatches).toHaveLength(count);
+    expect(receipts.launches('controlled')).toEqual(launches);
     expect(project.exportDevelopment(scope)).toEqual(before);
     const review = rsi.review(proposal.id, [pair]);
     expect(review.verdict).toBe('requires_owner_review');
@@ -282,8 +309,179 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     expect(released.releases?.generate).toBe(release.id);
     expect(released.approval?.value).toMatchObject({ prompt: text });
     expect(project.exportDevelopment(scope)).toEqual(before);
+    const registry = join(root, 'registry.json');
+    writeFileSync(
+      config,
+      JSON.stringify({ ...workflow, generator: { ...workflow.generator, release: 'stable' } }),
+    );
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        compile: {
+          config,
+          policy: options.policyPath,
+          runners: options.runners,
+          task: { evidence: true, explore: ['state', 'artifact'] },
+        },
+      }),
+    );
+    const workspace = new Workspace(join(root, 'workspace'), registry, true);
+    const parent = await workspace.write(writer => writer.submit('compile', 'parent'));
+    const doneParent = await workspace.write(writer =>
+      writer.decide(parent.runId, parent.status.approval!.id!, 'approve', 'approval'),
+    );
+    expect(doneParent).toMatchObject({ status: 'budget_exhausted' });
+    const rollback = rsi.rollback(release.id, { owner: 'test-owner', reason: 'restore original' });
+    const fork = (mode: 'state' | 'artifact', key: string) =>
+      workspace.write(writer =>
+        writer.fork({
+          runId: parent.runId,
+          round: 1,
+          mode,
+          idempotencyKey: key,
+        }),
+      );
+    const state = await fork('state', 'state');
+    expect(state.status.releases).toEqual({ generate: release.id });
+    expect(state.status.memory?.roles).toEqual(parent.status.memory?.roles);
+    rsi.revoke(release.id, { owner: 'test-owner', reason: 'withdraw version' });
+    await expect(fork('state', 'state-blocked')).rejects.toThrow(/Revoked/);
+    const artifact = await fork('artifact', 'artifact');
+    expect(artifact.status.releases).toEqual({ generate: rollback.id });
+    expect(artifact.status.approval?.value).toMatchObject({ prompt: workflow.generator.prompt });
   } finally {
     receipts.close();
+    project.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 45000);
+
+it('[os-agent] [os-candidate] runs the registered compiler plan under separate owner grants and replays its review', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-validation-'));
+  const { config, options, workflow, text, policy, owner, topics } = setup(root);
+  const registry = join(root, 'registry.json');
+  const validation = join(root, 'holdout.json');
+  const held = {
+    ...workflow,
+    input: { text: 'unseen' },
+    evalSpec: { ...workflow.evalSpec, referenceOutput: { text: 'unseen' } },
+  };
+  const authority = join(root, 'holdout-policy.json');
+  const project = MemoryHost.open(owner);
+  try {
+    writeFileSync(
+      registry,
+      JSON.stringify({ compile: { config, policy: options.policyPath, runners: options.runners } }),
+    );
+    writeFileSync(authority, JSON.stringify({ ...policy, trustedExecution: [] }));
+    writeFileSync(validation, JSON.stringify(held));
+    const workspace = new Workspace(join(root, 'workspace'), registry, true);
+    const parent = await workspace.write(writer => writer.submit('compile', 'develop'));
+    await workspace.write(writer =>
+      writer.decide(parent.runId, parent.status.approval!.id!, 'approve', 'review'),
+    );
+    const scope = { workflow: workflow.template, role: 'generate', topics };
+    const before = project.exportDevelopment(scope);
+    expect(before.documents).toHaveLength(1);
+    const register = () =>
+      compilerValidation({
+        registry,
+        profile: 'compile',
+        policyPath: authority,
+        revision: digest('validate'),
+        holdouts: [{ config: validation, gateId: 'size', minImprovement: 1 }],
+        basis: 'observations',
+        summary: 'Omit the extra newline',
+        change: { kind: 'prompt', text },
+      });
+    const grants = register().describe();
+    expect(policy.trustedExecution).toEqual(expect.arrayContaining(grants.trustedExecution));
+    expect(grants.trustedEvaluators).toEqual(policy.trustedEvaluators);
+    writeFileSync(authority, JSON.stringify({ ...policy, ...grants }));
+    const { plan } = register();
+    const app = new Workbench(
+      workspace,
+      {
+        run: false,
+        resume: false,
+        decide: false,
+        cancel: false,
+        memory: true,
+        rsi: true,
+        validate: true,
+      },
+      undefined,
+      [plan],
+    );
+    const page = async () => {
+      const data = await app.learning({});
+      if (!('scope' in data) || !data.releases) throw new Error('Missing validation scope');
+      return { scope: data.scope.id, ...data.releases };
+    };
+    const current = await page();
+    const candidate = current.candidates[0]!;
+    if (!('id' in candidate)) throw new Error('Missing plan');
+    const request = { scope: current.scope, id: candidate.id };
+    writeFileSync(
+      validation,
+      JSON.stringify({ ...held, generator: { ...held.generator, release: 'stable' } }),
+    );
+    expect(register).toThrow(/release/);
+    writeFileSync(validation, JSON.stringify({ ...held, input: { text: 'different' } }));
+    await expect(app.validate(request)).rejects.toThrow(/changed/);
+    expect((await page()).proposals).toEqual([]);
+    writeFileSync(validation, JSON.stringify(held));
+    // Simulate losing the host after both arms have finished but before recording the review.
+    const interrupted = new Workbench(workspace, app.grants, undefined, [
+      {
+        ...plan,
+        async prepare(input) {
+          const prepared = await plan.prepare(input);
+          const trial = prepared.trials[0]!;
+          return {
+            ...prepared,
+            trials: [
+              {
+                holdout: trial.holdout,
+                async run(reader, id) {
+                  await trial.run(reader, id);
+                  throw new Error('Lost before review');
+                },
+              },
+            ],
+          };
+        },
+      },
+    ]);
+    await expect(interrupted.validate(request)).rejects.toThrow(/Lost before review/);
+    expect((await page()).candidates).toMatchObject([{ resume: true }]);
+    function launches() {
+      const receipts = new ReceiptStore(
+        join(owner.directory, 'validation', request.id, 'receipts.sqlite'),
+        true,
+      );
+      try {
+        return receipts.launches(request.id);
+      } finally {
+        receipts.close();
+      }
+    }
+    const executed = launches();
+    expect(executed).toContainEqual(expect.objectContaining({ id: 'codex', count: 2 }));
+    await app.validate(request);
+    await app.validate(request);
+    expect(launches()).toEqual(executed);
+    const result = await page();
+    expect(result.versions).toEqual([]);
+    expect(result.proposals).toHaveLength(1);
+    const proposal = result.proposals[0]!;
+    expect(proposal.review).toMatchObject({ accepted: true, joint: false });
+    const details = await app.change({ scope: current.scope, id: proposal.id });
+    expect(details.impact?.changes?.meanGain).toBeCloseTo(1 / 7);
+    expect(details.impact).toEqual(proposal.review?.impact);
+    expect(JSON.stringify([details, result])).not.toContain('unseen');
+    expect(project.exportDevelopment(scope)).toEqual(before);
+  } finally {
     project.close();
     rmSync(root, { recursive: true, force: true });
   }

@@ -1,6 +1,11 @@
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { type ArtifactRef, computeCanonicalDigest, type RunFactsProjection } from '@adf/kernel';
+import {
+  type ArtifactRef,
+  type Binding,
+  computeCanonicalDigest,
+  type RunFactsProjection,
+} from '@adf/kernel';
 import type {
   ExecutionCapabilities,
   ManagedProcessResult,
@@ -58,6 +63,12 @@ export type ExecutionContext = Pick<
 };
 
 export interface ExecutionAssets {
+  materializeInput?(
+    bindings: readonly Binding[],
+    digest: string,
+    dest: string,
+    workspace: string,
+  ): boolean;
   checkout(ref: ArtifactRef, destination: string): string;
   snapshot(
     runId: string,
@@ -97,6 +108,8 @@ export function createCapabilities(
     materializeBlobToWorkspace: async (digest, dest, options) => {
       writable();
       const path = workspaceFile(workspace.path, dest, true);
+      const bindings = facts.attempts[attemptId]?.bindings ?? [];
+      if (assets.materializeInput?.(bindings, digest, dest, workspace.path)) return path;
       writeFileSync(path, blobs.read(digest), {
         flag: 'wx',
         mode: options?.readOnly ? 0o400 : 0o600,

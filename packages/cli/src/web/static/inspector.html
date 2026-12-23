@@ -1,51 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>ADF Inspector</title>
+    <meta name="application-name" content="ADF Inspector">
+    <title>ADF 工作台</title>
     <link rel="stylesheet" href="/style.css">
-    <script type="module" src="/inspector.js"></script>
+    <script type="module" src="/ui/app.js"></script>
   </head>
-  <body class="workflow-inspector">
-    <header>
-      <h1>ADF Inspector</h1>
-      <button id="refresh" class="secondary">Refresh</button>
-    </header>
-    <main>
-      <article>
-        <section aria-labelledby="workflow">
-          <h2 id="workflow">Workflow</h2>
-          <p id="status" role="status">Loading run…</p>
-          <p id="score" hidden></p>
-          <button id="cancel-run" class="secondary" hidden>Cancel run</button>
-        </section>
-        <section id="review" hidden>
-          <h2 id="review-heading">Review</h2>
-          <p id="review-summary"></p>
-          <div id="review-preview"></div>
-          <div id="review-actions"></div>
-          <p id="decision-result" role="status"></p>
-        </section>
-        <section id="releases" aria-labelledby="releases-heading" hidden>
-          <h2 id="releases-heading">Pinned releases</h2>
-          <div id="release-list"></div>
-        </section>
-        <section id="memory" aria-labelledby="memory-heading" hidden>
-          <h2 id="memory-heading">Memory</h2>
-          <p id="memory-note" class="pending" hidden>Activity records are incomplete. Counts may be lower than actual usage.</p>
-          <div id="memory-roles"></div>
-        </section>
-        <section id="executions" hidden>
-          <h2>Recent task executions</h2>
-          <p id="execution-note"></p>
-          <ul id="execution-list"></ul>
-        </section>
-        <section id="artifacts" hidden>
-          <h2>Outputs</h2>
-          <ul id="outputs"></ul>
-        </section>
-      </article>
-    </main>
+  <body>
+    <a class="skip" href="#content">跳至主要内容</a>
+    <div id="app">
+      <div class="loading" role="status">正在打开工作台…</div>
+    </div>
+    <div id="message" role="status" aria-live="polite" hidden></div>
+    <noscript>工作台需要启用 JavaScript。</noscript>
   </body>
 </html>

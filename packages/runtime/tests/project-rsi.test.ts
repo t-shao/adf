@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,11 +14,13 @@ import {
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   assessStrategy,
+  BlobStore,
   MemoryHost,
   type MemoryObservation,
   type ProjectMemory,
   type RsiRequest,
   type StrategyRule,
+  type WorkflowRule,
   withMemory,
 } from '../src/host/index.js';
 import { syntheticHoldout, syntheticPair } from './fixtures/rsi.js';
@@ -125,6 +129,273 @@ function reviewed(input = request) {
   const review = rsi.review(draft.id, pairs);
   return { draft, pairs, review };
 }
+
+it('reserves an exact preview and protects a workbench plan against changed evidence or holdouts', async () => {
+  const { rsi } = project;
+  const before = rsi.preview(request);
+  if (!before.eligible) throw new Error(before.reason);
+  expect(rsi.history(target)).toEqual([]);
+  const reservation = { preview: before.token, planId: digest('plan') };
+  const draft = rsi.propose(request, reservation);
+  expect(rsi.propose(request, reservation)).toEqual(draft);
+  expect(draft.planId).toBe(reservation.planId);
+  expect(() =>
+    rsi.propose({ ...request, holdouts: [syntheticHoldout('changed')] }, reservation),
+  ).toThrow();
+  expect(() => rsi.propose({ ...request, change: skill }, reservation)).toThrow(/Stale/);
+  await project.observe(observation(4));
+  expect(rsi.preview(request)).toMatchObject({ eligible: false, reason: 'insufficient_coverage' });
+  await project.observe(observation(5));
+  expect(() => rsi.propose(request, reservation)).toThrow(/Stale/);
+  expect(rsi.history(target)).toHaveLength(1);
+});
+
+it('deduplicates feedback, freezes a shared snapshot and publishes only one competing review across processes', async () => {
+  const policy = {
+    project: 'rsi',
+    directory,
+    topics: ['histogram', 'sort'],
+    strategyMetrics: ['stripes'],
+  };
+  const fact = {
+    ...scope,
+    partition: 'development',
+    runId: 'new',
+    reportDigest: digest('new report'),
+    taskDigest: digest('new task'),
+    summary: 'another result',
+    fact: 'additional feedback',
+  };
+  const frozen = { workflow: scope.workflow, runId: 'initial', roles: { generate: target.node } };
+  const blobs = new BlobStore(join(directory, 'frozen'));
+  const first = await project.freeze(frozen, blobs);
+  const reviews = [reviewed().review.id, reviewed({ ...request, change: skill }).review.id];
+  const children = reviews.map(() =>
+    spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+    import { MemoryHost, BlobStore } from '@adf/runtime/host';
+    const project=MemoryHost.open(${JSON.stringify(policy)});
+    process.send('ready');
+    process.once('message',async ({fact,freeze,review,owner,run})=>{
+      const id=await project.observe(fact);
+      const snapshot=await project.freeze(freeze,new BlobStore(run));
+      let outcome;
+      try {
+        outcome=project.rsi.publish(review,owner).id;
+      } catch (error) {
+        outcome=error.message;
+      }
+      project.close();
+      process.send({id,manifest:snapshot.manifest,outcome});
+      process.disconnect();
+    });
+  `,
+      ],
+      { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] },
+    ),
+  );
+  try {
+    const exits = children.map(child => once(child, 'exit'));
+    await Promise.all(children.map(child => once(child, 'message')));
+    const reports = children.map(child => once(child, 'message'));
+    for (const [index, child] of children.entries()) {
+      child.send({
+        fact,
+        freeze: { ...frozen, runId: 'shared' },
+        review: reviews[index],
+        owner: decision,
+        run: join(directory, `run-${index}`),
+      });
+    }
+    type Result = { id: string; manifest: unknown; outcome: string };
+    const [[left], [right]] = (await Promise.all(reports)) as [[Result], [Result]];
+    expect((await Promise.all(exits)).map(([code]) => code)).toEqual([0, 0]);
+    expect(left.id).toBe(right.id);
+    expect(project.exportDevelopment(scope).documents).toHaveLength(5);
+    expect(left.manifest).toEqual(right.manifest);
+    expect((await project.freeze(frozen, blobs)).manifest).toEqual(first.manifest);
+    expect(first.preview('generate')).not.toContain(fact.fact);
+    expect(
+      (await project.freeze({ ...frozen, runId: 'shared' }, blobs)).preview('generate'),
+    ).toContain(fact.fact);
+    const head = project.rsi.select(target, 'stable');
+    expect([left.outcome, right.outcome].sort()).toEqual(
+      [head.releaseId, 'Stale RSI proposal'].sort(),
+    );
+    expect(project.rsi.history(target).filter(entry => entry.kind === 'publish')).toHaveLength(1);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+  }
+}, 30000);
+
+const ruleCode: WorkflowRule = {
+  id: 'repair-more',
+  revision: digest('repair-rule-module-v1'),
+  allowFailedBaseline: true,
+  evaluate(pairs) {
+    if (
+      pairs.some(
+        item =>
+          !Object.isFrozen(item.baseline.metrics) ||
+          'report' in item ||
+          Object.keys(item.baseline.metrics).length,
+      )
+    )
+      throw new Error('unexpected evidence');
+    return pairs.some(item => !item.baseline.passed && item.proposed.passed)
+      ? { decision: 'accept', reason: 'new_repair' }
+      : { decision: 'reject', reason: 'no_improvement' };
+  },
+};
+
+function withRule(code: WorkflowRule) {
+  const gate = project.rsi.registerRule(target, code);
+  return {
+    ...request,
+    holdouts: request.holdouts.map(test => ({
+      ...test,
+      gate: { ...gate, evalSpecDigest: test.gate.evalSpecDigest },
+    })),
+  };
+}
+
+it('pins a trusted workflow rule across process restarts and verifies the whole roster before invoking it', () => {
+  const input = withRule(ruleCode);
+  const draft = project.rsi.propose(input);
+  const [first, second] = draft.tests;
+  const left = syntheticPair(first!, 8, true, 99, { baselineFailure: 'correctness_failed' });
+  const right = syntheticPair(second!, 8, true, 99, {});
+  expect(() => project.rsi.review(draft.id, [left])).toThrow(/Incomplete/);
+  expect(() => project.rsi.review(draft.id, [left, left])).toThrow(/checkpoint/);
+  expect(() => project.rsi.review(draft.id, [right, left])).toThrow(/checkpoint/);
+  expect(() =>
+    project.rsi.review(draft.id, [
+      left,
+      {
+        ...right,
+        proposed: {
+          ...right.proposed,
+          variantDigest: right.baseline.variantDigest,
+        },
+      },
+    ]),
+  ).toThrow(/frozen/);
+  const review = project.rsi.review(draft.id, [left, right]);
+  expect(review.verdict).toBe('requires_owner_review');
+  expect(review.impact).toEqual({ baselinePassed: 1, proposedPassed: 2 });
+  expect(review.results.map(item => item.reason)).toEqual(['new_repair', 'new_repair']);
+  project.close();
+  project = open();
+  project.rsi.registerRule(target, {
+    ...ruleCode,
+    evaluate: () => ({ decision: 'reject', reason: 'changed' }),
+  });
+  expect(() => project.rsi.publish(review.id, decision)).toThrow(/changed trusted/);
+  project.rsi.registerRule(target, ruleCode);
+  expect(project.rsi.publish(review.id, decision).active).toBe(draft.id);
+});
+
+it('does not mix numeric gates, code revisions, extra verdicts or other targets', () => {
+  const first = withRule(ruleCode).holdouts[0]!;
+  const second = withRule({ ...ruleCode, revision: digest('v2') }).holdouts[1]!;
+  for (const other of [
+    request.holdouts[0]!,
+    second,
+    { ...second, gate: { ...first.gate, decision: 'accept' } },
+  ])
+    expect(() => project.rsi.propose({ ...request, holdouts: [first, other] })).toThrow(
+      /one workflow rule/,
+    );
+  const missing = { ...first, gate: { ...first.gate, rule: digest('not-registered') } };
+  expect(() => project.rsi.propose({ ...request, holdouts: [missing] })).toThrow(/trusted/);
+  expect(() =>
+    project.rsi.propose({ ...request, target: { ...target, role: 'fix' }, holdouts: [first] }),
+  ).toThrow(/trusted/);
+  expect(project.rsi.history(target)).toEqual([]);
+});
+
+it.each([
+  ['proposed_hard_gate_failed', false, 'correctness_failed'],
+  ['baseline_hard_gate_failed', true, 'timeout'],
+  ['missing_metric', true, 'correctness_failed'],
+  ['rule_error', true, 'correctness_failed'],
+  ['no_improvement', true, undefined],
+] as const)(
+  'blocks publication on %s despite manual approval',
+  (reason, passed, baselineFailure) => {
+    const input = withRule({
+      ...ruleCode,
+      ...(reason === 'missing_metric' ? { requiredMetrics: ['latency'] } : {}),
+      ...(reason === 'rule_error'
+        ? {
+            evaluate: () => {
+              throw new Error('private case contents');
+            },
+          }
+        : {}),
+    });
+    const { rsi } = project;
+    const draft = rsi.propose(input);
+    const pairs = draft.tests.map(test =>
+      syntheticPair(test, 8, passed, 99, baselineFailure ? { baselineFailure } : {}),
+    );
+    const review = rsi.review(draft.id, pairs);
+    expect(review.verdict).toBe('reject');
+    expect(review.results[0]?.reason).toBe(reason);
+    expect(JSON.stringify(review)).not.toContain('private case contents');
+    expect(() => rsi.publish(review.id, decision)).toThrow(/did not pass/);
+  },
+);
+
+it('keeps stable, explicit and legacy pins separate, revokes aliases and skips revoked rollback destinations', () => {
+  const { rsi } = project;
+  const first = reviewed();
+  expect(() => rsi.select(target, 'stable')).toThrow(/inactive/);
+  expect(() => rsi.select(target, { version: first.draft.id })).toThrow(/Invalid/);
+  const old = rsi.publish(first.review.id, decision);
+  const next = reviewed({ ...request, change: skill });
+  const latest = rsi.publish(next.review.id, decision);
+  expect(rsi.select(target, 'stable').releaseId).toBe(latest.id);
+  expect(rsi.select(target, { version: old.id }).texts).toEqual([change.text]);
+  expect(() => rsi.select({ ...target, role: 'other' }, { version: old.id })).toThrow(/Invalid/);
+  expect(() => rsi.resolve(target, old.id)).toThrow(/inactive/);
+  const prior = rsi.rollback(latest.id, decision);
+  expect(rsi.select(target, 'stable').texts).toEqual([change.text]);
+  expect(() => rsi.revoke(old.id, decision)).toThrow(/stable/);
+  expect(() => rsi.revoke(old.id, decision, old.id)).toThrow(/stable/);
+  const pending = reviewed({ ...request, change: skill });
+  const revoked = rsi.revoke(old.id, decision, prior.id);
+  expect(() => rsi.publish(pending.review.id, decision)).toThrow(/Revoked/);
+  expect(() => rsi.review(pending.draft.id, pending.pairs)).toThrow(/Revoked/);
+  expect(rsi.revoke(old.id, decision, prior.id)).toEqual(revoked);
+  expect(() => rsi.resolve(target, prior.id)).toThrow(/Revoked/);
+  expect(() => rsi.select(target, { version: old.id })).toThrow(/Revoked/);
+  expect(() => rsi.select(target, 'stable')).toThrow(/Revoked/);
+  expect(rsi.select(target, { version: latest.id }).releaseId).toBe(latest.id);
+  expect(() =>
+    rsi.selectAll([
+      { target, selector: { version: latest.id } },
+      { target, selector: 'stable' },
+    ]),
+  ).toThrow(/Revoked/);
+  expect(rsi.rollback(prior.id, decision).active).toBeNull();
+  expect(rsi.select(target, 'stable').texts).toEqual([]);
+  expect(rsi.inspect(revoked.id)).toEqual(revoked);
+});
+
+it('never resurrects revoked historical versions on rollback', () => {
+  const { rsi } = project;
+  const original = rsi.publish(reviewed().review.id, decision);
+  const release = rsi.publish(reviewed({ ...request, change: skill }).review.id, decision);
+  rsi.revoke(original.id, decision);
+  expect(() => rsi.select(target, { version: original.id })).toThrow(/Revoked/);
+  expect(rsi.select(target, 'stable').releaseId).toBe(release.id);
+  expect(rsi.rollback(release.id, decision).active).toBeNull();
+});
 
 it('keeps outcome telemetry separate from the owner journal and holdout reports', async () => {
   const exporter = new InMemorySpanExporter();
@@ -246,6 +517,45 @@ it.each([
   },
 );
 
+it('does not infer a gain from measurements that failed the hard gate', () => {
+  const { rsi } = project;
+  const proposal = rsi.propose(request);
+  const pairs = proposal.tests.map(test => syntheticPair(test, 1, false));
+  expect(rsi.review(proposal.id, pairs).impact).toEqual({ baselinePassed: 2, proposedPassed: 0 });
+});
+
+it('only summarizes verified comparisons, including ties and regressions', () => {
+  const { rsi } = project;
+  const draft = rsi.propose(request);
+  const pairs = draft.tests.map((test, index) => syntheticPair(test, index === 0 ? 10 : 11));
+  const review = rsi.review(draft.id, pairs);
+  expect(review.verdict).toBe('reject');
+  expect(review.impact).toEqual({
+    baselinePassed: 2,
+    proposedPassed: 2,
+    changes: { improved: 0, tied: 1, regressed: 1, measured: 2, meanGain: -0.05 },
+  });
+});
+
+it('replays an existing v1 review without changing the ID approved by the owner', () => {
+  const { draft, pairs, review } = reviewed();
+  const { id, impact, ...legacy } = review;
+  expect(impact).toMatchObject({ changes: { improved: 2, meanGain: 0.2 } });
+  const original = digest(['adf.rsi/v1', legacy]);
+  const db = new DatabaseSync(join(directory, 'memory.sqlite'));
+  try {
+    db.prepare('UPDATE rsi_events SET id=?, body=? WHERE id=?').run(
+      original,
+      JSON.stringify(legacy),
+      id,
+    );
+  } finally {
+    db.close();
+  }
+  expect(project.rsi.review(draft.id, pairs)).toEqual({ ...legacy, id: original });
+  expect(project.rsi.publish(original, decision).active).toBe(draft.id);
+});
+
 it('checks the stored facts again before releasing reviewed text', () => {
   const { review } = reviewed();
   const db = new DatabaseSync(join(directory, 'memory.sqlite'));
@@ -359,6 +669,27 @@ it('cannot substitute a fresh successful trial for a pinned one or reinterpret n
   project.retract(ids[0]!, 'original instrument uncalibrated');
   expect(project.rsi.assess(scope, rule).eligible).toBe(true);
   expect(() => project.rsi.publish(measured.review.id, decision)).toThrow(/changed/);
+});
+
+it('excludes source bytes seen through a composite task without exporting or re-keying the entry', async () => {
+  const { review } = reviewed();
+  const { implementation: _unused, ...input } = observation(10);
+  const sourceDigest = syntheticHoldout().taskDigest;
+  const id = await project.observe(input);
+  expect(await project.observe({ ...input, sourceDigest })).toBe(id);
+  expect(await project.observe(input)).toBe(id);
+  expect(project.inspect(id).document).not.toHaveProperty('sourceDigest');
+  expect(project.rsi.preview(request, request.holdouts)).toEqual({
+    eligible: false,
+    reason: 'overlap',
+  });
+  await expect(project.observe({ ...input, sourceDigest: digest('replacement') })).rejects.toThrow(
+    /Conflicting/,
+  );
+  await expect(project.observe({ ...input, sourceDigest: 'invalid' })).rejects.toThrow(/Invalid/);
+  expect(() => project.rsi.publish(review.id, decision)).toThrow(/overlaps/);
+  project.retract(id, 'no longer used');
+  expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
 });
 
 it('protects holdout specifications on untagged evaluations, even after withdrawal', async () => {

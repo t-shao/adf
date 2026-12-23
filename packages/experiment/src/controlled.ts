@@ -2,13 +2,13 @@ import { type ArtifactRef, computeCanonicalDigest, normalizeJsonValue } from '@a
 import { type EvaluationCandidate, type EvaluationEvidence, verifyEvaluation } from './evidence.js';
 import { type EvalGateSpec, evaluateEvalGate, isEvalGateSpec } from './gate.js';
 
-export interface ExperimentPlan {
+export interface ExperimentPlan<Gate extends { readonly evalSpecDigest: string } = EvalGateSpec> {
   readonly controlsDigest: string;
   readonly memoryDigest?: string;
   readonly changeScope: string;
   readonly variants: { readonly baseline: string; readonly proposed: string };
   readonly evaluator: { readonly id: string; readonly version: number };
-  readonly gate: EvalGateSpec;
+  readonly gate: Gate;
 }
 
 export interface ExperimentArm {
@@ -22,11 +22,12 @@ export interface ExperimentArm {
 
 /** Trusted host binds each arm to the frozen plan and its shared starting point.
  * Comparison never invokes an evaluator or an optimizer. */
-export function freezeExperiment(input: ExperimentPlan) {
+export function freezeComparison<Gate extends { readonly evalSpecDigest: string }>(
+  input: ExperimentPlan<Gate>,
+) {
   const plan = normalizeJsonValue(input);
   const { gate, evaluator, variants } = plan;
   if (
-    !isEvalGateSpec(gate) ||
     !plan.changeScope.trim() ||
     !evaluator.id.trim() ||
     !Number.isSafeInteger(evaluator.version) ||
@@ -43,7 +44,7 @@ export function freezeExperiment(input: ExperimentPlan) {
     throw new TypeError('Invalid controlled experiment');
   const experimentDigest = computeCanonicalDigest(['adf-experiment/v1', plan]);
 
-  function compare(baseline: ExperimentArm, proposed: ExperimentArm) {
+  function verify(baseline: ExperimentArm, proposed: ExperimentArm) {
     if (
       !baseline.sourceCheckpoint ||
       baseline.sourceCheckpoint !== proposed.sourceCheckpoint ||
@@ -67,7 +68,20 @@ export function freezeExperiment(input: ExperimentPlan) {
         return { comparable: false as const, reason: 'eval_spec_mismatch' as const };
       verifyEvaluation(arm.candidate, arm.evaluation, gate.evalSpecDigest, arm.report);
     }
-    const verdict = evaluateEvalGate(gate, baseline.report, proposed.report);
+    return { comparable: true as const };
+  }
+  return { experimentDigest, verify };
+}
+
+/** Preserve the v1 numeric gate and its exact digest and verdict semantics. */
+export function freezeExperiment(input: ExperimentPlan) {
+  const plan = normalizeJsonValue(input);
+  if (!isEvalGateSpec(plan.gate)) throw new TypeError('Invalid controlled experiment');
+  const { experimentDigest, verify } = freezeComparison(plan);
+  function compare(baseline: ExperimentArm, proposed: ExperimentArm) {
+    const binding = verify(baseline, proposed);
+    if (!binding.comparable) return { comparable: false as const, reason: binding.reason };
+    const verdict = evaluateEvalGate(plan.gate, baseline.report, proposed.report);
     switch (verdict.reasonCode) {
       case 'baseline_hard_gate_failed':
       case 'proposed_hard_gate_failed':

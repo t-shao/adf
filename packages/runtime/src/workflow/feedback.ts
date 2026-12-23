@@ -1,17 +1,78 @@
-import type { EvaluationEvidence, EvaluationObjective } from '@adf/experiment';
-import { type ArtifactRef, computeCanonicalDigest as digest } from '@adf/kernel';
+import type { EvaluationCandidate, EvaluationEvidence, EvaluationObjective } from '@adf/experiment';
+import {
+  type ArtifactRef,
+  canonicalJson,
+  computeCanonicalDigest as digest,
+  type ExecStepNode,
+} from '@adf/kernel';
+import type { RunArchive } from '../host/archive.js';
 import type { RunFeedback } from '../host/feedback/evidence.js';
+import type { ArchiveSelection } from '../host/feedback/materials.js';
+import { type FeedbackContextPolicy, validProposal } from '../host/feedback/scope.js';
+import { admittedAgent } from '../host/runner-identities.js';
 import type { WorkerStep } from '../worker/worker-port.js';
+import { compilerKey } from './keys.js';
 
 /** Workflow operations bind approved inputs and report verified outcomes. They have no
  * project lookup, retrieval, export, correction or publication capability. */
 export interface WorkflowMemory {
   readonly readOnly: boolean;
   readonly manifest: { readonly snapshots: Readonly<Record<string, string>> };
+  readonly context?: FeedbackContextPolicy | undefined;
   readonly strategyMetrics: readonly string[];
   bind(request: WorkerStep): WorkerStep;
   assertOutput(role: string, output: ArtifactRef): void;
-  observe(role: string, feedback: RunFeedback): Promise<void>;
+  observe(role: string, feedback: RunFeedback, trial?: ArchiveSelection): Promise<void>;
+}
+
+export function compilerGeneration(
+  archive: RunArchive,
+  iteration: number,
+  candidate: EvaluationCandidate,
+  node: ExecStepNode,
+) {
+  const generator = archive.committed(
+    compilerKey(archive.runId, 'generate', iteration),
+    node.runner,
+  );
+  const generated = generator.output('candidate');
+  if (
+    candidate.attemptId !== generator.attemptId ||
+    candidate.envelopeDigest !== generator.envelopeDigest ||
+    canonicalJson(candidate.ref) !== canonicalJson(generated)
+  ) {
+    throw new Error('Candidate does not match the committed generator');
+  }
+  return { generator, generated };
+}
+
+/** A note is a sibling output of the producer. It cannot attest to implementation. */
+export function compilerProposal(
+  archive: RunArchive,
+  iteration: number,
+  candidate: EvaluationCandidate,
+  node: ExecStepNode,
+) {
+  if (!node.outputs.strategy || !admittedAgent(node.runner)) return;
+  const { generator } = compilerGeneration(archive, iteration, candidate, node);
+  return generator.text('strategy', 8192)?.trim() || undefined;
+}
+
+export function verificationDigest(
+  receipt: { attemptId: string; envelopeDigest: string; outcome: 'pass' | 'reject' },
+  repair: ArtifactRef,
+  analysis: ArtifactRef,
+): string {
+  const { attemptId, envelopeDigest, outcome } = receipt;
+  const candidateDigest = repair.digest;
+  const diagnosisDigest = analysis.digest;
+  return digest({
+    attemptId,
+    envelopeDigest,
+    candidateDigest,
+    diagnosisDigest,
+    outcome,
+  });
 }
 
 export function verificationFeedback(
@@ -22,13 +83,7 @@ export function verificationFeedback(
   const { attemptId, envelopeDigest, outcome } = receipt;
   const candidateDigest = repair.digest;
   const diagnosisDigest = analysis.digest;
-  const reportDigest = digest({
-    attemptId,
-    envelopeDigest,
-    candidateDigest,
-    diagnosisDigest,
-    outcome,
-  });
+  const reportDigest = verificationDigest(receipt, repair, analysis);
   const summary = `Repair ${candidateDigest.slice(0, 12)} verification result was ${outcome}.`;
   const fact = [
     summary,
@@ -38,13 +93,33 @@ export function verificationFeedback(
   return { attemptId, reportDigest, summary, fact };
 }
 
-// Only project verified scalars and identities. Diagnostics and free text stay in the run.
+// Context is an opt-in supplement. Only approved numeric measurements and a bounded
+// proposal can cross runs. The note cannot attest to a strategy or a result.
+function contextFor(
+  measurements: EvaluationEvidence['metrics'],
+  policy?: FeedbackContextPolicy,
+  proposal?: string,
+) {
+  if (!policy) return;
+  const metrics = Object.fromEntries(
+    (policy.metrics ?? [])
+      .filter(key => Object.hasOwn(measurements, key) && Number.isFinite(measurements[key]))
+      .map(key => [key, measurements[key]!]),
+  );
+  const note = policy.includeStrategy && validProposal(proposal) ? proposal : undefined;
+  if (!note && !Object.keys(metrics).length) return;
+  return { ...(note && { proposal: note }), ...(Object.keys(metrics).length && { metrics }) };
+}
+
 export function evaluationFeedback(
   spec: EvaluationObjective,
   evidence: EvaluationEvidence,
   report: ArtifactRef,
   strategyMetrics: readonly string[],
+  policy?: FeedbackContextPolicy,
+  proposal?: string,
 ): RunFeedback {
+  const context = contextFor(evidence.metrics, policy, proposal);
   const outcome = evidence.hardPassed
     ? 'passed'
     : (report.evalReport?.failureCategory ?? 'rejected');
@@ -90,6 +165,7 @@ export function evaluationFeedback(
   return {
     attemptId: evidence.attemptId,
     reportDigest: evidence.ref.digest,
+    ...(context && { context }),
     summary,
     fact,
     ...(strategies.length ? { implementation } : { evalSpecDigest: evidence.evalSpecDigest }),

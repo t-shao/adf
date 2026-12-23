@@ -62,6 +62,8 @@ export interface TaskBinding {
 }
 
 export interface BackendTask {
+  readonly role?: string;
+  readonly nodeDigest?: string;
   readonly runId: string;
   readonly attemptId: string;
   readonly binding: TaskBinding;

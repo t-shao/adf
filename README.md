@@ -12,11 +12,11 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 
 | 层次 | 包含模块 | 职责与核心规则 |
 |---|---|---|
-| **01 接入** | CLI · Python stdio · Web Inspector · JS/TS 嵌入 | 命令行、外部系统接入（stdio RPC）、本机浏览器观测审批，以及自有程序进程内调用 |
+| **01 接入** | CLI · Python stdio · Web Inspector / 工作台 · JS/TS 嵌入 | 命令行、外部系统接入（stdio RPC）、本机浏览器观测与跨任务工作台，以及自有程序进程内调用 |
 | **02 宿主管控** | 内置宿主 `Workflow Host (@adf/cli)` · 宿主基础库 `@adf/runtime/host` | `Workflow Host` 是基于 `@adf/runtime/host` 搭好的开箱即用宿主；自有程序可跳过 CLI 直接调 `@adf/runtime/host`。原则不变：**调用方选任务，宿主定权限** |
 | **03 编排与资产** | LangGraph `StateGraph` · `Memory` / `ProjectRsi` | 左侧以原生图作为**唯一流程调度器**；右侧按角色冻结经验快照，或基于开发实测提名资产版本 |
 | **04 执行与验收** | `TaskWorker` · 本机后端 · 插件 · `EvalGate` | 启动前复核批准的待跑内容摘要；**Agent 与待测代码分别运行在 OS 沙箱内**；Codex 通过本机只读 MCP 按需调取经验；RSI 复用同套执行器跑独立测试集 A/B 对照 |
-| **05 持久化与旁路** | 运行目录（清单 / 断点 / 回执 / CAS）· `memory.sqlite` · OTel | 断点与回执分开保存，保证崩溃恢复不重跑；项目库独立存开发事实和版本日志；可选 OTel 只查耗时，不参与恢复或验收 |
+| **05 持久化与旁路** | 运行目录（清单 / 断点 / 回执 / CAS）· `memory.sqlite` · OTel | 断点与回执分开保存，保证崩溃恢复不重跑；[Run Archive](docs/design/run-archive.md) 与项目库支撑跨任务追溯和版本日志；可选 OTel 只查耗时，不参与恢复或验收 |
 | **基础契约包** | `kernel` · `protocol` · `plugin-sdk` · `experiment` | 纯库，不独立运行：`kernel` 全层共用（零外部依赖哈希与数据结构），`protocol` 用于 01↔02 层通信，`plugin-sdk` 用于 04 执行层，`experiment` 用于 04 验收层 |
 
 [放大分层图](docs/architecture/adf-system.svg) · [框架边界与设计思路](docs/architecture/overview.md#设计思路与框架边界) · [六个包的依赖关系](docs/architecture/implementation.md#模块依赖) · [源码导航](docs/architecture/implementation.md#代码导航)
@@ -35,8 +35,9 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 
 | 我想做什么 | 从这里开始 | 运行方式 |
 |---|---|---|
+| 体验多任务自主运行、历史探索与跨任务工作台 | [自主运行与工作台示例](examples/autonomous-runs/README.md) · [原生编译优化示例](examples/native-compiler/README.md) | 确定性演示无需模型账号；Apple Silicon 另提供真实 Codex + Hindsight 算子优化示例 |
 | 不用模型账号，跑通一次导入和验证 | [工单导入](#快速上手) | 仓库自带的独立示例，输出 `report.json` |
-| 审核诊断后再修复，或迭代优化算子代码 | [本机 Workflow Host](docs/design/workflow-host.md) | `bug-triage` 或 `compiler-opt` 模板，支持 CLI、stdio 和本机 Inspector |
+| 审核诊断后再修复，或迭代优化算子代码 | [本机 Workflow Host](docs/design/workflow-host.md) | `bug-triage` 或 `compiler-opt` 模板，支持 CLI、stdio 和本机工作台 |
 | 编写新流程，或在自己的宿主内执行 | [StateGraph 示例](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) · [宿主基础库 API](packages/runtime/src/host/index.ts) | JS/TS 定义图，宿主负责授权、审批和持久化 |
 | 用历史结果改进后续运行与稳定资产 | [Memory 与 Recall](docs/design/workflow-memory.md) · [RSI 资产发布](docs/design/workflow-rsi.md) | 按角色冻结经验，或由受信宿主做独立测试集对照并发布 Prompt / Skill |
 
@@ -47,14 +48,30 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 ```bash
 pnpm install --frozen-lockfile
 pnpm build
+```
 
+### 体验自主运行和跨任务工作台
+
+完成构建并通过隔离检查后，用 Python 3 启动[完整本机示例](examples/autonomous-runs/README.md)：
+
+```bash
+python3 examples/autonomous-runs/run.py --demo --open
+```
+
+在“成果”里展开两个输入的历史交付，在“运行”里给解析器修复补充建议，在“经验与改进”里查看历史方案与实测结果、对照验证和版本变更。示例使用确定性生成器，无需登录或 API 密钥；关闭工作台后可按终端提示重新打开已有记录。运行 `python3 examples/autonomous-runs/run.py --explore` 还可体验按产物与状态继续探索（详见[任务输入与授权](docs/design/workflow-host.md#按任务绑定输入)）。
+
+在 Apple Silicon 上还可运行[真实 Codex 和 Hindsight 编译优化示例](examples/native-compiler/README.md)，用 Clang 编译三类 C++ 内核并在独立进程中校验与计时（需要已有的 Codex 登录和本机 Hindsight）。
+
+### 运行离线工单导入示例
+
+```bash
 # 工单示例有独立的 npm 锁文件
 npm ci --prefix benchmarks/workflow-ticket-import/langgraph
 state="$(mktemp -d)/state"
 node packages/cli/dist/bin.js run ticket-import --data-dir "$state"
 ```
 
-默认样例交付 A、B 两条工单，隔离另外两条。终端和 `$state/report.json` 应显示 `hardGatePassed: true`、`delivered_count: 2` 和 `quarantined_count: 2`。用同一个目录续跑或复核已完成的报告。
+默认样例交付 A、B 两条工单，隔离另外两条。终端和 `$state/report.json` 应显示 `hardGatePassed: true`、`delivered_count: 2` 和 `quarantined_count: 2`。用同一个目录续跑或复核已完成的报告：
 
 ```bash
 node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
@@ -62,13 +79,13 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 
 如果首次使用了 `--parallel-validation`，恢复时也要带上它。若准备检查点尚未提交，换新目录重新运行这个离线样例。更多用法见[并行验证与策略对照](benchmarks/workflow-ticket-import/langgraph/README.md)。
 
-**要体验审批和 Inspector，请换用[本机审批示例](docs/design/quickstart.md)。** 工单脚本有自己的状态格式，不能把它的目录传给模板的 `status`、`resume` 或 `web`。
+**要体验审批和单次运行 Inspector，请换用[本机审批示例](docs/design/quickstart.md)。** 工单脚本有自己的状态格式，不能把它的目录传给模板的 `status`、`resume` 或 `web`。
 
 ## 本机运行边界
 
-Workflow Host 只接受 `standard` 部署，模板运行模式为 `debug`。普通 Shell 执行宿主审核的命令，具有宿主权限。Codex 需要显式绑定程序、授权节点并逐次审批。AGY 尚未开放。Agent 和受管评测中的 Candidate 分别检查 OS 隔离能力，缺失时拒绝对应执行。
+Workflow Host 只接受 `standard` 部署，模板运行模式为 `debug`。普通 Shell 执行宿主审核的命令，具有宿主权限。Codex 需要显式绑定程序、授权节点并逐次审批（或按宿主登记的自动授权范围运行）。AGY 尚未开放。Agent 和受管评测中的 Candidate 分别检查 OS 隔离能力，缺失时拒绝对应执行。
 
-新运行使用**尚不存在的私有目录**，后续操作保持同一目录、策略文件内容和程序绑定。Inspector 只监听回环地址，默认只读。旧 Driver、IR、旧协议和旧状态的复现见[固定归档](docs/engineering/legacy-archive.md)，当前入口不自动迁移。
+新运行使用**尚不存在的私有目录**，后续操作保持同一目录、策略文件内容和程序绑定。本机 Inspector / 工作台只监听回环地址，默认只读。旧 Driver、IR、旧协议和旧状态的复现见[固定归档](docs/engineering/legacy-archive.md)，当前入口不自动迁移。
 
 ## 开发验证
 
@@ -86,4 +103,5 @@ pnpm test            # 强制两项能力通过后运行完整测试
 ### 继续阅读
 
 - [代码与扩展点](docs/architecture/implementation.md#代码导航) · [编码规范](docs/engineering/coding-standards.md) · [目标驱动与受控编排（尚未开放）](docs/architecture/implementation.md#goal-与-hyperagent)
+- [Run Archive](docs/design/run-archive.md) · [按需查阅归档原件](docs/design/workflow-memory.md#按需查阅归档原件) · [自主运行工程说明](docs/engineering/autonomous-runs.md)
 - [OTel 时间线](docs/engineering/tracing.md) · [编译器 GEPA 基准](benchmarks/gepa-compiler-prompt/README.md) · [Memory 与 RSI 实验记录](benchmarks/memory-hindsight/README.md)

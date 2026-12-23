@@ -3,111 +3,38 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { parseArgs } from 'node:util';
-import { BlobStore, reviewAgent } from '@adf/runtime/host';
+import { BlobStore } from '@adf/runtime/host';
 import { openBrowser, webSessionUrl } from '../browser.js';
-import {
-  executeWorkflowHost,
-  parseRunnerFlags,
-  type WorkflowHostStatus,
-  workflowOutputs,
-} from '../workflow-host.js';
+import type { ValidationPlan } from '../improvement/validation.js';
+import { parseRunnerFlags } from '../workflow-cli.js';
+import { executeWorkflowHost, type WorkflowHostStatus, workflowOutputs } from '../workflow-host.js';
+import { Workspace } from '../workspace.js';
+import { attachment, jsonBody, maxDownloadBytes, readChoice, workspaceRequest } from './api.js';
+import { type ExplorationSubmitter, localSubmitter } from './launch.js';
+import { availableApproval, inspectorSnapshot } from './projection.js';
 import { exactOrigin, hasOwnerSession, send } from './session.js';
+import { Workbench } from './workbench.js';
 
 const page = readFileSync(new URL('./static/inspector.html', import.meta.url));
-const script = readFileSync(new URL('./static/inspector.js', import.meta.url));
 const stylesheet = readFileSync(new URL('./static/style.css', import.meta.url));
-const maxDownloadBytes = 1024 * 1024;
-
-export function inspectorSnapshot(status: WorkflowHostStatus) {
-  return {
-    workflow: status.workflow,
-    status: status.status,
-    executions: status.executions,
-    ...(status.releases ? { releases: status.releases } : {}),
-    ...(status.memory && status.memoryActivity
-      ? {
-          memory: {
-            partial: status.memoryActivity.partial,
-            roles: Object.entries(status.memory.roles).map(([role, snapshot]) => ({
-              role,
-              entries: snapshot.entries,
-              retrieval: snapshot.retrieval,
-              suggestions: snapshot.suggestions,
-              corrections: snapshot.corrections,
-              ...status.memoryActivity?.roles[role],
-            })),
-          },
-        }
-      : {}),
-    ...(status.nextStage ? { nextStage: status.nextStage } : {}),
-    pendingApproval: 'approval' in status && Boolean(status.approval),
-    ...('winner' in status && status.winner ? { score: status.winner.score } : {}),
-    outputs: workflowOutputs(status).map(({ label, ref }) => ({ label, digest: ref.digest })),
-  };
+function asset(path: string) {
+  if (path === '/') return { content: page, type: 'text/html; charset=utf-8' };
+  if (path === '/style.css') return { content: stylesheet, type: 'text/css; charset=utf-8' };
+  const shared = path === '/analysis/model.js' || path === '/templates/presentation.js';
+  if (!shared && !/^\/ui\/[a-z-]+\.js$/.test(path)) return;
+  try {
+    return {
+      content: readFileSync(new URL(shared ? `..${path}` : `.${path}`, import.meta.url)),
+      type: 'text/javascript; charset=utf-8',
+    };
+  } catch {
+    return;
+  }
 }
+
+export { inspectorSnapshot } from './projection.js';
 
 type ReviewDecision = 'approve' | 'reject';
-
-function availableApproval(status: WorkflowHostStatus) {
-  if (!('approval' in status) || !status.approval?.id) return undefined;
-  const { id, diagnosis, value } = status.approval;
-  if (diagnosis) return { approval: id, diagnosis: diagnosis.digest };
-  const runner = reviewAgent(value);
-  if (!runner) return undefined;
-  const preview = value as Record<string, unknown>;
-  if (
-    typeof preview.step !== 'string' ||
-    typeof preview.model !== 'string' ||
-    typeof preview.permissions !== 'string' ||
-    typeof preview.prompt !== 'string' ||
-    (preview.skills !== undefined &&
-      (!Array.isArray(preview.skills) ||
-        !preview.skills.every(item => typeof item === 'string'))) ||
-    !Array.isArray(preview.inputs) ||
-    !preview.inputs.every(item => typeof item === 'string') ||
-    !Array.isArray(preview.memories) ||
-    !preview.memories.every(item => typeof item === 'string')
-  )
-    return undefined;
-  return {
-    approval: id,
-    agent: {
-      runner,
-      step: preview.step,
-      model: preview.model,
-      permissions: preview.permissions,
-      prompt: preview.prompt,
-      ...(preview.skills ? { skills: preview.skills as string[] } : {}),
-      inputs: preview.inputs as string[],
-      memories: preview.memories as string[],
-    },
-  };
-}
-
-async function readDecision(request: IncomingMessage) {
-  if (request.headers['content-type'] !== 'application/json') return undefined;
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    size += chunk.length;
-    if (size > 1024) return undefined;
-    chunks.push(chunk);
-  }
-  const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    Object.keys(value).length !== 2 ||
-    !('approval' in value) ||
-    typeof value.approval !== 'string' ||
-    value.approval.length === 0 ||
-    value.approval.length > 200 ||
-    !('decision' in value) ||
-    (value.decision !== 'approve' && value.decision !== 'reject')
-  )
-    return undefined;
-  return { approval: value.approval, decision: value.decision as ReviewDecision };
-}
 
 export async function inspectorRequest(
   request: IncomingMessage,
@@ -115,8 +42,9 @@ export async function inspectorRequest(
   options: {
     hosts: readonly string[];
     token: string;
-    status(): Promise<WorkflowHostStatus>;
-    artifact(digest: string): Buffer;
+    workbench?: Workbench;
+    status?(): Promise<WorkflowHostStatus>;
+    artifact?(digest: string): Buffer;
     cancel?(): Promise<WorkflowHostStatus>;
     decide?(approval: string, decision: ReviewDecision): Promise<WorkflowHostStatus>;
   },
@@ -126,16 +54,23 @@ export async function inspectorRequest(
     !options.hosts.includes(request.headers.host ?? '')
   )
     return send(response, 403, 'Forbidden');
-  const path = request.url;
+  const path = request.url ?? '';
+  const file = request.method === 'GET' ? asset(path) : undefined;
+  if (file) return send(response, 200, file.content, file.type);
+  if (options.workbench && (path === '/api/workspace' || path.startsWith('/api/workspace/'))) {
+    if (
+      !hasOwnerSession(request, options.hosts, options.token) ||
+      (request.method === 'POST' && !exactOrigin(request))
+    )
+      return send(response, 403, 'Forbidden');
+    return workspaceRequest(request, response, options.workbench);
+  }
+  if (!options.status || !options.artifact) return send(response, 404, 'Not found');
   if (request.method === 'POST' && path === '/api/workflow/decide' && options.decide) {
     if (!hasOwnerSession(request, options.hosts, options.token) || !exactOrigin(request))
       return send(response, 403, 'Forbidden');
-    let input: Awaited<ReturnType<typeof readDecision>>;
-    try {
-      input = await readDecision(request);
-    } catch {
-      return send(response, 400, 'Invalid decision');
-    }
+    const body = await jsonBody(request).catch(() => undefined);
+    const input = body && Object.keys(body).length === 2 ? readChoice(body) : undefined;
     if (!input) return send(response, 400, 'Invalid decision');
     try {
       const pending = availableApproval(await options.status());
@@ -163,10 +98,6 @@ export async function inspectorRequest(
     }
   }
   if (request.method !== 'GET') return send(response, 405, 'Method not allowed');
-  if (path === '/') return send(response, 200, page, 'text/html; charset=utf-8');
-  if (path === '/inspector.js')
-    return send(response, 200, script, 'text/javascript; charset=utf-8');
-  if (path === '/style.css') return send(response, 200, stylesheet, 'text/css; charset=utf-8');
   if (!hasOwnerSession(request, options.hosts, options.token))
     return send(response, 403, 'Forbidden');
   const sha = /^\/api\/workflow\/artifact\/([a-f0-9]{64})$/.exec(path ?? '')?.[1];
@@ -192,26 +123,57 @@ export async function inspectorRequest(
       return send(response, 200, JSON.stringify(snapshot), 'application/json');
     }
     if (
-      approval?.diagnosis !== sha &&
+      (!approval || !('diagnosis' in approval) || approval.diagnosis !== sha) &&
       !workflowOutputs(status).some(({ ref }) => ref.digest === sha)
     )
       return send(response, 404, 'Not found');
-    const output = options.artifact(sha);
-    if (output.byteLength > maxDownloadBytes)
+    return attachment(response, options.artifact(sha));
+  } catch (error) {
+    if (error instanceof Error && error.message === 'blob_size_exceeded')
       return send(response, 413, 'Use the CLI for this file');
-    response.setHeader('Content-Disposition', 'attachment; filename="adf-output"');
-    return send(response, 200, output, 'application/octet-stream');
-  } catch {
     return send(response, 409, 'The run is unavailable right now. Check the local CLI.');
   }
 }
 
-export async function serveInspector(args: readonly string[]) {
+function singleRun(
+  owner: { dataDir: string; policyPath: string; runners: ReturnType<typeof parseRunnerFlags> },
+  workbench: Workbench,
+) {
+  const grants = workbench.grants;
+  return {
+    status: () => workbench.singleStatus(),
+    ...(grants.cancel ? { cancel: () => executeWorkflowHost({ action: 'cancel', ...owner }) } : {}),
+    ...(grants.decide
+      ? {
+          decide: (approval: string, decision: ReviewDecision) =>
+            executeWorkflowHost({ action: 'decide', ...owner, approval, decision }),
+        }
+      : {}),
+    artifact: (sha: string) => new BlobStore(owner.dataDir, [], true).read(sha, maxDownloadBytes),
+  };
+}
+
+export async function serveInspector(
+  args: readonly string[],
+  submitter?: ExplorationSubmitter,
+  plans: readonly ValidationPlan[] = [],
+) {
   const { values } = parseArgs({
     args: [...args],
     options: {
       'data-dir': { type: 'string' },
       policy: { type: 'string' },
+      registry: { type: 'string' },
+      'allow-run': { type: 'boolean' },
+      'allow-views': { type: 'boolean' },
+      'allow-guidance': { type: 'boolean' },
+      'allow-rsi': { type: 'boolean' },
+      'allow-validate': { type: 'boolean' },
+      'allow-publish': { type: 'boolean' },
+      'allow-memory': { type: 'boolean' },
+      'allow-feedback': { type: 'boolean' },
+      'allow-explore': { type: 'boolean' },
+      'allow-resume': { type: 'boolean' },
       port: { type: 'string' },
       open: { type: 'boolean' },
       'allow-decisions': { type: 'boolean' },
@@ -222,45 +184,74 @@ export async function serveInspector(args: readonly string[]) {
   });
   if (values.help) {
     process.stdout.write(
-      `adf web --data-dir DIR --policy FILE [--port N] [--open] [--allow-decisions] [--allow-cancel] [--runner-executable ID=ABSOLUTE_PATH]\n`,
+      'adf web --data-dir DIR (--policy FILE [--runner-executable ID=ABSOLUTE_PATH] | --registry FILE [--allow-run] [--allow-views] [--allow-guidance] [--allow-explore] [--allow-memory [--allow-feedback] [--allow-rsi [--allow-validate] [--allow-publish]]]) [--port N] [--open] [--allow-decisions] [--allow-cancel] [--allow-resume]\n',
     );
     return 0;
   }
-  if (!values['data-dir'] || !values.policy)
-    throw new Error('web requires --data-dir and --policy');
-  const directory = realpathSync(values['data-dir']);
-  const owner = {
-    policyPath: values.policy,
-    dataDir: directory,
-    runners: parseRunnerFlags(values['runner-executable']),
+  const directory = values['data-dir'];
+  if (
+    !directory ||
+    Boolean(values.policy) === Boolean(values.registry) ||
+    (values.registry && values['runner-executable']) ||
+    ((values['allow-feedback'] || values['allow-rsi']) && !values['allow-memory']) ||
+    ((values['allow-validate'] || values['allow-publish']) && !values['allow-rsi']) ||
+    (values.policy &&
+      (values['allow-run'] ||
+        values['allow-memory'] ||
+        values['allow-explore'] ||
+        values['allow-guidance'] ||
+        values['allow-views']))
+  )
+    throw new Error(
+      'Select --data-dir and either --policy for one run or --registry for a workspace',
+    );
+  if (values['allow-validate'] && !plans.length)
+    throw new Error('Validation requires plans registered by the embedding workflow host');
+  const grants = {
+    ...(values['allow-rsi'] ? { rsi: true } : {}),
+    ...(values['allow-validate'] ? { validate: true } : {}),
+    ...(values['allow-publish'] ? { publish: true } : {}),
+    run: Boolean(values['allow-run']),
+    ...(values.registry && values['allow-memory'] ? { memory: true } : {}),
+    ...(values.registry && values['allow-feedback'] ? { feedback: true } : {}),
+    ...(values.registry && values['allow-explore'] ? { explore: true } : {}),
+    ...(values.registry && values['allow-guidance'] ? { guidance: true } : {}),
+    ...(values.registry && values['allow-views'] ? { views: true } : {}),
+    resume: Boolean(values['allow-resume']),
+    decide: Boolean(values['allow-decisions']),
+    cancel: Boolean(values['allow-cancel']),
   };
-  const readStatus = () => executeWorkflowHost({ action: 'status', ...owner });
-  await readStatus();
   const port = Number(values.port ?? 0);
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error('Invalid web port');
+  const scope = values.registry
+    ? await Workspace.open(directory, values.registry, grants.run)
+    : {
+        policyPath: values.policy!,
+        dataDir: realpathSync(directory),
+        runners: parseRunnerFlags(values['runner-executable']),
+      };
+  const launch =
+    values.registry && grants.explore
+      ? (submitter ?? localSubmitter(directory, values.registry))
+      : undefined;
+  const workbench = new Workbench(scope, grants, launch, plans);
+  const legacy: Partial<ReturnType<typeof singleRun>> =
+    scope instanceof Workspace ? {} : singleRun(scope, workbench);
+  await legacy.status?.();
   const token = randomBytes(32).toString('hex');
+  const pending = new Set<Promise<void>>();
   const server = createServer((request, response) => {
     const listening = (server.address() as AddressInfo).port;
-    void inspectorRequest(request, response, {
+    const operation = inspectorRequest(request, response, {
       hosts: [`127.0.0.1:${listening}`, `localhost:${listening}`],
       token,
-      status: readStatus,
-      ...(values['allow-cancel']
-        ? { cancel: () => executeWorkflowHost({ action: 'cancel', ...owner }) }
-        : {}),
-      ...(values['allow-decisions']
-        ? {
-            decide: (approval: string, decision: ReviewDecision) =>
-              executeWorkflowHost({
-                action: 'decide',
-                ...owner,
-                approval,
-                decision,
-              }),
-          }
-        : {}),
-      artifact: sha => new BlobStore(directory, [], true).read(sha, maxDownloadBytes + 1),
+      workbench,
+      ...legacy,
+    }).catch(() => {
+      if (!response.headersSent) send(response, 500, 'Unable to load workspace');
     });
+    pending.add(operation);
+    void operation.finally(() => pending.delete(operation));
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -278,6 +269,7 @@ export async function serveInspector(args: readonly string[]) {
     await new Promise<void>((resolve, reject) =>
       server.close(error => (error ? reject(error) : resolve())),
     );
+    await Promise.allSettled(pending);
   }
   return 0;
 }

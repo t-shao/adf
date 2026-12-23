@@ -5,23 +5,28 @@ import {
 } from '@adf/experiment';
 import type { ArtifactPointer, ArtifactRef, ExecStepNode } from '@adf/kernel';
 import { verifyEvalManifest } from '../execution/eval-manifest.js';
+import type { RunArchive } from '../host/archive.js';
 import { isEvaluator } from '../plugins/evaluators.js';
 import type { BlobStore } from '../storage/blob-store.js';
+import { samePointer, taskIdentity } from '../worker/identity.js';
 import type { SucceededWorkerStep, WorkerStep } from '../worker/worker-port.js';
 import type { BugTriageOperations } from './bug-triage.js';
 import type { CompilerOptExecutor } from './compiler-opt.js';
 import { evaluationFeedback, verificationFeedback, type WorkflowMemory } from './feedback.js';
+import { repairKey } from './keys.js';
 
 // A workflow receives no cancellation, backend selection or recovery authority.
 export interface WorkflowWorker {
+  readonly archive?: RunArchive;
+  proposal?(
+    iteration: number,
+    candidate: EvaluationCandidate,
+    node: ExecStepNode,
+  ): Promise<string | undefined>;
   executeStep(input: WorkerStep): Promise<SucceededWorkerStep>;
   resolveArtifact(pointer: ArtifactPointer): Promise<ArtifactRef>;
   resolveIdentity(identity: string): Promise<ArtifactRef>;
   recordIdentity(artifact: ArtifactRef): Promise<string>;
-}
-
-function matches(left: ArtifactPointer, right: ArtifactPointer): boolean {
-  return left.id === right.id && left.version === right.version && left.digest === right.digest;
 }
 
 function output(receipt: SucceededWorkerStep, port: string): ArtifactRef {
@@ -69,9 +74,8 @@ export function bugTriageWorkerOperations(
     verify: async ({ key, candidate, diagnosis }) => {
       if (memory && !memory.readOnly && !diagnosis)
         throw new Error('Missing verification diagnosis');
-      const { outcome, attemptId, envelopeDigest, exitCode } = await run(key, 'verify', {
-        candidate,
-      });
+      const verification = await run(key, 'verify', { candidate });
+      const { outcome, attemptId, envelopeDigest, exitCode } = verification;
       if (outcome !== 'pass' && outcome !== 'reject') {
         throw new Error('Unexpected verification outcome');
       }
@@ -86,7 +90,7 @@ export function bugTriageWorkerOperations(
         const analysis = await worker.resolveIdentity(diagnosis);
         memory.assertOutput('diagnose', analysis);
         memory.assertOutput('fix', repair);
-        if (!repair.parents.some(parent => matches(parent, analysis))) {
+        if (!repair.parents.some(parent => samePointer(parent, analysis))) {
           throw new Error('Diagnosis does not match the verified repair');
         }
         const feedback = verificationFeedback(
@@ -94,8 +98,27 @@ export function bugTriageWorkerOperations(
           repair,
           analysis,
         );
+        const { archive } = worker;
+        const producer = repair.producerAttemptId;
+        const trial =
+          archive && producer && analysis.producerAttemptId
+            ? {
+                archive,
+                candidate: { attemptId: producer, port: 'candidate', digest: repair.digest },
+                verification,
+                ...(outcome === 'reject' && { failurePort: 'regression' }),
+                sources: {
+                  reproduction: taskIdentity(archive.runId, repairKey(archive, 'reproduce'))
+                    .attemptId,
+                  diagnosis: analysis.producerAttemptId,
+                  candidate: producer,
+                  ...(nodes.fix.outputs.strategy && { strategy: producer }),
+                  ...(verification.outputs.regression && { regression: attemptId }),
+                },
+              }
+            : undefined;
         for (const role of ['diagnose', 'fix']) {
-          await memory.observe(role, feedback);
+          await memory.observe(role, feedback, trial);
         }
       }
       return outcome;
@@ -127,13 +150,16 @@ function createEvaluation(
   blobs: BlobStore,
   node: ExecStepNode,
   memory?: WorkflowMemory,
+  generator?: ExecStepNode,
 ) {
   return async ({
+    iteration,
     spec,
     operationKey,
     candidate,
   }: {
     spec: EvaluationObjective;
+    iteration?: number;
     operationKey: string;
     candidate: EvaluationCandidate;
   }) => {
@@ -142,7 +168,7 @@ function createEvaluation(
     if (typeof candidatePort !== 'string' || typeof reportOutputPort !== 'string')
       throw new Error('Missing evaluator ports');
     const artifact = await worker.resolveArtifact(candidate.ref);
-    if (!matches(artifact, candidate.ref) || artifact.producerAttemptId !== candidate.attemptId)
+    if (!samePointer(artifact, candidate.ref) || artifact.producerAttemptId !== candidate.attemptId)
       throw new Error('Evaluation candidate has a different producer');
     if (memory) {
       if (candidate.memoryDigest !== memory.manifest.snapshots.generate) {
@@ -169,9 +195,25 @@ function createEvaluation(
     if (receipt.outcome !== (evidence.hardPassed ? passOutcome : failOutcome))
       throw new Error('Evaluation outcome mismatch');
     if (memory && !memory.readOnly) {
+      const context = memory.context;
+      const proposal =
+        context?.includeStrategy && generator?.outputs.strategy && iteration
+          ? await worker.proposal?.(iteration, candidate, generator)
+          : undefined;
       await memory.observe(
         'generate',
-        evaluationFeedback(spec, evidence, report, memory.strategyMetrics),
+        evaluationFeedback(spec, evidence, report, memory.strategyMetrics, context, proposal),
+        worker.archive && {
+          archive: worker.archive,
+          candidate: { attemptId: candidate.attemptId, port: 'candidate', digest: artifact.digest },
+          verification: receipt,
+          ...(!evidence.hardPassed && { failurePort: reportOutputPort }),
+          sources: {
+            candidate: candidate.attemptId,
+            ...(generator?.outputs.strategy && { strategy: candidate.attemptId }),
+            [reportOutputPort]: receipt.attemptId,
+          },
+        },
       );
     }
     return evidence;
@@ -191,14 +233,14 @@ export function compilerOptWorkerOperations(
 ): CompilerOptExecutor {
   const baselinePort = options.baselinePort ?? 'baseline';
   const { memory } = options;
-  const evaluate = createEvaluation(worker, blobs, nodes.evaluate, memory);
+  const evaluate = createEvaluation(worker, blobs, nodes.evaluate, memory, nodes.generate);
   const memoryDigest = memory?.manifest.snapshots.generate;
   if (memory && (!memoryDigest || !nodes.generate.config.memory)) {
     throw new Error('Compiler memory requires an approved generator snapshot');
   }
   async function resolve(pointer: ArtifactPointer): Promise<ArtifactRef> {
     const artifact = await worker.resolveArtifact(pointer);
-    if (!matches(artifact, pointer)) {
+    if (!samePointer(artifact, pointer)) {
       throw new Error('Compiler input resolved to a different artifact');
     }
     return artifact;
