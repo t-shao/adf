@@ -5,6 +5,7 @@ import type {
   AssetDetails,
   Comparison,
   Dashboard,
+  DashboardUpdate,
   Exploration,
   FeedbackChange,
   Learning,
@@ -57,7 +58,8 @@ export function startSession() {
 }
 
 export function client(token: string) {
-  async function request(path: string, body?: object, signal?: AbortSignal) {
+  let previous: { revision: string; runs: Dashboard['runs'] } | undefined;
+  async function request(path: string, body?: object, signal?: AbortSignal, revision?: string) {
     // Bound reads, never auto-retry a write whose outcome is unknown.
     if (!body && AbortSignal.any) {
       const timeout = AbortSignal.timeout(15000);
@@ -66,6 +68,7 @@ export function client(token: string) {
     const response = await fetch(`/api/workspace${path}`, {
       headers: {
         'x-adf-session-token': token,
+        ...(revision && { 'x-adf-dashboard': revision }),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
@@ -90,7 +93,23 @@ export function client(token: string) {
     analyze: async (view: View, pair?: Scalar[], signal?: AbortSignal): Promise<Analysis> =>
       (await request('/analysis', { view, pair }, signal)).json(),
     saveView: async (view: View): Promise<SavedView> => (await request('/views', { view })).json(),
-    dashboard: (signal: AbortSignal) => get<Dashboard>('', signal),
+    async dashboard(signal: AbortSignal): Promise<Dashboard> {
+      // Keep the base paired with its request, even if another refresh finishes first.
+      const base = previous;
+      const response = await request('', undefined, signal, base?.revision ?? 'initial');
+      const data: DashboardUpdate = await response.json();
+      const revision = response.headers.get('x-adf-dashboard');
+      const runs =
+        data.runs?.map(row => {
+          if (typeof row !== 'number') return row;
+          const run = base?.runs[row];
+          if (!run) throw new Error('Unknown dashboard row');
+          return run;
+        }) ?? base?.runs;
+      if (!runs) throw new Error('Missing dashboard base');
+      if (!signal.aborted) previous = revision ? { revision, runs } : undefined;
+      return { ...data, runs };
+    },
     read: (id: string, history: boolean, signal: AbortSignal) =>
       get<RunDetail>(`/runs/${id}${history ? '/history' : ''}`, signal),
     compare: (left: string, right: string, signal: AbortSignal) =>

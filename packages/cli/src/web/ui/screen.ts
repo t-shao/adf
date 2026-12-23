@@ -214,6 +214,8 @@ export async function readScreen(
 export function screenKeys(view: Screen, developer: boolean, activeView: View = baseView) {
   const { data, page, run, comparison, diagnosis } = view;
   const { runs, ...settings } = data;
+  const rows = JSON.stringify([runs, run?.id, settings]);
+  const includesRows = ['compare', 'performance', 'results', 'learning'].includes(page);
   const family =
     run && !data.single
       ? families(runs, activeView).find(group => group.rows.some(row => row.run.id === run.id))
@@ -234,18 +236,17 @@ export function screenKeys(view: Screen, developer: boolean, activeView: View = 
       data.grants,
       data.presets.length > 0,
     ]),
-    rows: JSON.stringify([runs, run?.id, settings]),
-    content: JSON.stringify([
-      run,
-      comparison,
-      view.report,
-      view.learning,
-      family,
-      diagnosis,
-      settings,
-      page === 'compare' || page === 'performance' || page === 'results' || page === 'learning'
-        ? runs
-        : runs.length > 1,
-    ]),
+    rows,
+    content:
+      JSON.stringify([
+        run,
+        comparison,
+        view.report,
+        view.learning,
+        family,
+        diagnosis,
+        settings,
+        runs.length > 1,
+      ]) + (includesRows ? rows : ''),
   };
 }

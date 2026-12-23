@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { RpcFault } from '@adf/protocol';
+import type { DashboardUpdate, RunSummary } from './contracts.js';
 import { send } from './session.js';
 import type { Workbench } from './workbench.js';
 
@@ -40,13 +42,50 @@ function json(response: ServerResponse, value: unknown, status = 200) {
   return send(response, status, JSON.stringify(value), 'application/json');
 }
 
+// A revision only compresses the response. Re-read every binding and grant before
+// comparing. One weak index per workbench, with full responses for stale tabs.
+const snapshots = new WeakMap<
+  Workbench,
+  {
+    revision: string;
+    positions: WeakMap<RunSummary, number>;
+    count: number;
+  }
+>();
+
+async function dashboard(app: Workbench, request: IncomingMessage, response: ServerResponse) {
+  const data = await app.dashboard();
+  const revision = request.headers['x-adf-dashboard'];
+  if (!revision) return json(response, data);
+
+  const previous = snapshots.get(app);
+  const update: DashboardUpdate = { ...data };
+  if (previous) {
+    const matches = previous.revision === revision;
+    const rows = data.runs.map(run => previous.positions.get(run) ?? run);
+    if (rows.length === previous.count && rows.every((row, index) => row === index)) {
+      response.setHeader('x-adf-dashboard', previous.revision);
+      return json(response, matches ? { ...data, runs: null } : data);
+    }
+    if (matches) update.runs = rows;
+  }
+  const next = randomUUID();
+  snapshots.set(app, {
+    revision: next,
+    count: data.runs.length,
+    positions: new WeakMap(data.runs.map((run, index) => [run, index])),
+  });
+  response.setHeader('x-adf-dashboard', next);
+  return json(response, update);
+}
+
 async function dispatch(request: IncomingMessage, response: ServerResponse, app: Workbench) {
   const path = request.url ?? '';
   const match = /^\/api\/workspace\/runs\/(current|[0-9a-f]{24})(?:\/(.*))?$/.exec(path);
   const id = match?.[1];
   const operation = match?.[2];
   if (request.method === 'GET') {
-    if (path === '/api/workspace') return json(response, await app.dashboard());
+    if (path === '/api/workspace') return dashboard(app, request, response);
     if (!id) return send(response, 404, 'Not found');
     if (!operation || operation === 'history')
       return json(response, await app.read(id, operation === 'history'));

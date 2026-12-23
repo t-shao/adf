@@ -43,6 +43,12 @@ export interface Dashboard {
   views?: SavedView[];
 }
 
+/** Only negotiated dashboard reads use indices into the exact previous list.
+ * null preserves the entire list. Settings and grants always come from the new response. */
+export type DashboardUpdate = Omit<Dashboard, 'runs'> & {
+  runs: (RunSummary | number)[] | null;
+};
+
 export interface AgentPreview {
   archiveSession?: true;
   step: string;

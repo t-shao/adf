@@ -323,11 +323,10 @@ export class RunCatalog {
     }
   }
 
-  async summaries() {
+  async summaries(profiles = this.workspace?.currentProfiles()) {
     const workspace = this.workspace;
     const runs: RunSummary[] = [];
     if (workspace) {
-      const profiles = workspace.currentProfiles();
       const ids = new Map(workspace.runs().map(runId => [handle(runId), runId]));
       this.ids = ids;
       for (const id of ids.keys()) {

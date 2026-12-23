@@ -26,6 +26,7 @@ import { TemplateAssets } from '../src/templates/assets.js';
 import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import type { Dashboard, RunDetail } from '../src/web/contracts.js';
 import { inspectorRequest } from '../src/web/inspector.js';
+import { client } from '../src/web/ui/client.js';
 import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost, WorkflowInspector } from '../src/workflow-host.js';
 import { Workspace } from '../src/workspace.js';
@@ -124,7 +125,7 @@ async function serve(app: Workbench, dispatch = inspectorRequest) {
       body: JSON.stringify(body),
     });
   const dashboard = async (): Promise<Dashboard> => (await get()).json();
-  return { origin, url, get, post, dashboard };
+  return { origin, url, get, post, dashboard, token };
 }
 
 it('serves the compiled browser dependency graph without exposing host modules', async () => {
@@ -520,6 +521,59 @@ it('keeps named base views and personal copies independent, respects origin and 
   expect(copy.id).not.toBe(base.id);
   expect((await reader.dashboard()).views).toEqual([base, copy]);
   expect(state.runs()).toEqual([]);
+});
+
+it('refreshes only changed rows and falls back to full data after another tab advances', async () => {
+  const { workspace, registry } = fixture();
+  const app = new Workbench(new Workspace(workspace, registry, true), readonly);
+  const { origin, token, dashboard } = await serve(app);
+  const first = { id: 'one', title: 'first', phase: 'verified' } as const;
+  const second = { ...first, id: 'two' };
+  const data: Dashboard = {
+    single: false,
+    access: 'read',
+    grants: readonly,
+    presets: [],
+    runs: [first, second],
+  };
+  vi.spyOn(app, 'dashboard').mockResolvedValue(data);
+  const http = globalThis.fetch;
+  const payloads: unknown[] = [];
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const response = await http(new URL(String(url), origin), init);
+    payloads.push((await response.clone().json()).runs);
+    return response;
+  });
+  try {
+    const tab = client(token);
+    const other = client(token);
+    const signal = new AbortController().signal;
+    expect(await tab.dashboard(signal)).toEqual(data);
+    data.access = 'busy';
+    expect(await tab.dashboard(signal)).toEqual(data);
+    expect(payloads.at(-1)).toBeNull();
+    const changed = { ...first, title: 'changed' };
+    data.runs = [second, changed];
+    expect(await tab.dashboard(signal)).toEqual(data);
+    expect(payloads.at(-1)).toEqual([1, changed]);
+    data.runs = [changed];
+    expect(await tab.dashboard(signal)).toEqual(data);
+    expect(payloads.at(-1)).toEqual([1]);
+    expect(await other.dashboard(signal)).toEqual(data);
+    expect(payloads.at(-1)).toEqual([changed]);
+    expect(await tab.dashboard(signal)).toEqual(data);
+    expect(payloads.at(-1)).toBeNull();
+    data.runs = [first, changed];
+    expect(await other.dashboard(signal)).toEqual(data);
+    expect(await tab.dashboard(signal)).toEqual(data);
+    expect(payloads.at(-1)).toEqual([first, changed]);
+    data.runs = [];
+    expect(await tab.dashboard(signal)).toEqual(data);
+    expect(payloads.at(-1)).toEqual([]);
+    expect(await dashboard()).toEqual(data);
+  } finally {
+    fetch.mockRestore();
+  }
 });
 
 it('caches closed summaries starting on the first refresh, and invalidates when source records change', async () => {

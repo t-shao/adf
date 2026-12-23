@@ -88,10 +88,11 @@ export class Workbench {
 
   async dashboard(): Promise<Dashboard> {
     const workspace = this.workspace;
-    const runs = await this.catalog.summaries();
+    const profiles = workspace?.currentProfiles();
+    const runs = await this.catalog.summaries(profiles);
     const views = workspace ? listViews(workspace.root) : [];
-    const presets = workspace
-      ? [...workspace.currentProfiles()]
+    const presets = profiles
+      ? [...profiles]
           .filter(([, profile]) => usesPresetInput(profile))
           .map(([name, profile]) => describePreset(name, profile))
       : [];

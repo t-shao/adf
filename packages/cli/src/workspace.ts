@@ -56,7 +56,7 @@ export async function withRunArchive<T>(
   const { registry, dataDir, runId } = request;
   const workspace = new Workspace(dataDir, registry, false);
   const { owner, name } = workspace.binding(runId);
-  if (!workspace.profile(name).task?.evidence) throw new RpcFault('invalid_params');
+  if (!owner.publishEvidence) throw new RpcFault('invalid_params');
   return new WorkflowInspector().withArchive(owner, (archive, { manifest }) => {
     const { task, workflow, memory } = manifest;
     if (!task?.evidence || task.profile !== name) throw new RpcFault('stale_conflict');
@@ -289,10 +289,9 @@ export class Workspace {
   binding(runId: string, profiles = this.currentProfiles()) {
     if (!runName.test(runId)) throw new RpcFault('invalid_params', 'Invalid run ID');
     const ref = join(this.root, 'bindings', runId);
-    if (!existsSync(ref)) throw new RpcFault('run_not_found');
-    const stat = lstatSync(ref);
+    const stat = lstatSync(ref, { throwIfNoEntry: false });
     if (
-      !stat.isFile() ||
+      !stat?.isFile() ||
       stat.size > 60 ||
       stat.nlink !== 1 ||
       stat.uid !== process.getuid?.() ||
