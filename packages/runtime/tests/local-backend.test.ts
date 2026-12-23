@@ -5,6 +5,7 @@ import { computeCanonicalDigest, type ExecStepNode } from '@adf/kernel';
 import { expect, it } from 'vitest';
 import { Compiler } from '../src/compiler.js';
 import { hostPython } from '../src/execution/host-tools.js';
+import { RunArchive } from '../src/host/archive.js';
 import { PluginRegistry } from '../src/plugins/registry.js';
 import { loadHostPolicy } from '../src/policy.js';
 import { BlobStore } from '../src/storage/blob-store.js';
@@ -47,6 +48,13 @@ it('reuses one stock supervised process after losing its result before the recei
 
     store = new ReceiptStore(database);
     const next = createLocalWorker(source.compiler, source.policy, source.blobs, store);
+    const archive = new RunArchive(source.request.runId, store, source.blobs);
+    expect(archive.context(attemptId)).toMatchObject({
+      role: source.request.role,
+      nodeDigest: computeCanonicalDigest(source.request.node),
+      manifestDigest: source.request.manifestDigest,
+    });
+    expect(() => archive.attempt(attemptId)).toThrow();
     await expect(next.queryStep(source.request)).resolves.toMatchObject({
       state: 'not_confirmed',
       attemptId,
@@ -55,6 +63,9 @@ it('reuses one stock supervised process after losing its result before the recei
     expect(result.outcome).toBe('ok');
     expect(result.attemptId).toBe(attemptId);
     expect(source.blobs.read(result.outputs.result!.digest).toString()).toBe('fixture:hello');
+    const ref = archive.attempt(attemptId).ref('result');
+    expect(archive.open(ref, 32).toString()).toBe('fixture:hello');
+    expect(archive.attempts()).toMatchObject([{ attemptId, state: 'completed' }]);
     await expect(next.executeStep(source.request)).resolves.toEqual(result);
     expect(store.execution(source.request.runId, attemptId)).toMatchObject({
       phase: 'succeeded',

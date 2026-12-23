@@ -4,15 +4,26 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import {
+  attemptContext,
+  comparisonGroup,
   type FeedbackDocument,
   implementationOf,
   type MemoryObservation,
   type MemorySelection,
   projectDocument,
   type SourcedFeedback,
-  validText,
 } from './evidence.js';
-import { type FeedbackPolicy, fields, isDigest, memoryTopics } from './scope.js';
+import { type ArchiveMaterial, checkedMaterial } from './materials.js';
+import {
+  evaluationGrants,
+  type FeedbackPolicy,
+  fields,
+  grantedPorts,
+  isDigest,
+  memoryTopics,
+  sourcePorts,
+  validText,
+} from './scope.js';
 
 export interface Retention extends SourcedFeedback {
   readonly provider: string | null;
@@ -76,9 +87,12 @@ function readRow(row: Record<string, unknown>, project: string): Retention {
 export class FeedbackLedger {
   private readonly db: DatabaseSync;
 
-  constructor(private readonly policy: FeedbackPolicy & { readonly directory: string }) {
+  constructor(
+    private readonly policy: FeedbackPolicy & { readonly directory: string },
+    readonly readOnly = false,
+  ) {
     const { directory, project } = policy;
-    mkdirSync(directory, { mode: 0o700, recursive: true });
+    if (!readOnly) mkdirSync(directory, { mode: 0o700, recursive: true });
     const info = lstatSync(directory);
     const path = join(directory, 'memory.sqlite');
     const file = lstatSync(path, { throwIfNoEntry: false });
@@ -90,9 +104,14 @@ export class FeedbackLedger {
     ) {
       throw new Error('Project memory requires a private owner directory');
     }
-    this.db = new DatabaseSync(path);
+    this.db = new DatabaseSync(path, { readOnly });
     try {
       this.db.exec('PRAGMA busy_timeout=5000');
+      if (readOnly) {
+        if (this.db.prepare('SELECT project FROM owner WHERE version=1').get()?.project !== project)
+          throw new Error('Wrong memory project or version');
+        return;
+      }
       this.transaction(() => {
         if (!this.db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()) {
           this.db.exec(`
@@ -119,6 +138,9 @@ export class FeedbackLedger {
             ON feedback(workflow,role,provider,state,seq DESC) WHERE retired IS NULL;
           CREATE INDEX IF NOT EXISTS feedback_topics
             ON feedback(workflow,role,json_extract(body,'$.topics')) WHERE retired IS NULL;
+          CREATE TABLE IF NOT EXISTS feedback_inputs (task TEXT PRIMARY KEY, source TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS feedback_source ON feedback_inputs(source);
+          CREATE TABLE IF NOT EXISTS feedback_materials (id TEXT PRIMARY KEY, body TEXT NOT NULL, digest TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS feedback_eval_specs (id TEXT PRIMARY KEY, spec TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS feedback_eval_spec ON feedback_eval_specs(spec);
           CREATE TABLE IF NOT EXISTS feedback_reconciliations (
@@ -159,6 +181,7 @@ export class FeedbackLedger {
     const item = readRow(row, this.policy.project);
     memoryTopics(item.document.topics, this.policy.topics);
     implementationOf(this.policy, item.document);
+    attemptContext(this.policy, item.document);
     const retired: { correction: string } | { reason: string } | null =
       row.retired === null ? null : JSON.parse(String(row.retired));
     return { ...item, retired };
@@ -184,7 +207,22 @@ export class FeedbackLedger {
   }
 
   // A retired development example is still a seen example.
-  assertUnseen(tasks: readonly string[], specifications: readonly string[]) {
+  overlaps(tasks: readonly string[], specifications: readonly string[]) {
+    // Older read-only projects have no entry index. Opening for a write adds it without
+    // rewriting documents. The caller still owns semantic train/holdout separation.
+    if (
+      !this.readOnly ||
+      this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feedback_inputs'")
+        .get()
+    ) {
+      const seen = this.db
+        .prepare(
+          'SELECT 1 FROM feedback_inputs WHERE source IN (SELECT value FROM json_each(?)) LIMIT 1',
+        )
+        .get(canonicalJson(tasks));
+      if (seen) return true;
+    }
     // Untagged v1 reports only recorded the specification in their fixed fact suffix.
     // This fallback can veto a holdout, never qualify a strategy.
     const overlap = this.db
@@ -198,13 +236,14 @@ export class FeedbackLedger {
             WHERE instr(json_extract(body,'$.fact'), ' EvalSpec ' || spec.value || ', generator envelope ')>0))
         LIMIT 1`)
       .get({ $tasks: canonicalJson(tasks), $specs: canonicalJson(specifications) });
-    if (overlap) throw new Error('Holdout overlaps development evidence');
+    return Boolean(overlap);
   }
 
   append(
     input: MemoryObservation,
     provider?: string,
     supersedes?: string,
+    materials?: readonly ArchiveMaterial[],
   ): Pick<Retention, 'id' | 'state'> {
     const document = projectDocument(this.policy, input, supersedes);
     const spec = document.implementation ? undefined : input.evalSpecDigest;
@@ -213,9 +252,19 @@ export class FeedbackLedger {
     const { workflow, role, runId, reportDigest, attemptId } = document;
     const event = digest([workflow, role, runId, attemptId ?? reportDigest, supersedes ?? null]);
     return this.transaction(() => {
+      if (input.sourceDigest && document.taskDigest) {
+        const task = document.taskDigest;
+        const link = this.db.prepare('SELECT source FROM feedback_inputs WHERE task=?').get(task);
+        if (link && link.source !== input.sourceDigest)
+          throw new Error('Conflicting development entry');
+        if (!link)
+          this.db.prepare('INSERT INTO feedback_inputs VALUES (?,?)').run(task, input.sourceDigest);
+      }
       const prior = this.db.prepare('SELECT id, state FROM feedback WHERE event=?').get(event);
       if (prior) {
         if (prior.id !== id) throw new Error('Conflicting feedback for the same event');
+        if (materials && canonicalJson(this.materials(id)) !== canonicalJson(materials))
+          throw new Error('Conflicting archive materials for the same event');
         const stored = this.evaluationSpec(id);
         if (stored !== spec && (stored !== undefined || legacySpec(document) !== spec))
           throw new Error('Conflicting feedback evaluation specification');
@@ -226,9 +275,30 @@ export class FeedbackLedger {
         .prepare(`INSERT INTO feedback(id,event,workflow,role,body,provider,state)
         VALUES (?,?,?,?,?,?,?)`)
         .run(id, event, workflow, role, body, provider ?? null, provider ? 'queued' : 'local');
+      if (materials?.length) {
+        const data = canonicalJson(materials);
+        this.db
+          .prepare('INSERT INTO feedback_materials VALUES (?,?,?)')
+          .run(id, data, digest([id, data]));
+      }
       if (spec) this.db.prepare('INSERT INTO feedback_eval_specs VALUES (?,?)').run(id, spec);
       return { id, state: provider ? 'queued' : 'local' };
     });
+  }
+
+  /** Optional local copies for authorized Recall, excluded from export and provider documents.
+   * A damaged supplement disables its links. Never reconstruct it from a different attempt. */
+  materials(id: string): ArchiveMaterial[] | null {
+    const row = this.db.prepare('SELECT body,digest FROM feedback_materials WHERE id=?').get(id);
+    if (!row) return [];
+    if (typeof row.body !== 'string' || digest([id, row.body]) !== row.digest) return null;
+    try {
+      const items: ArchiveMaterial[] = JSON.parse(row.body);
+      sourcePorts(items.map(item => item.port));
+      return items.map(checkedMaterial);
+    } catch {
+      return null;
+    }
   }
 
   private retire(id: string, value: Record<string, string>) {
@@ -264,15 +334,25 @@ export class FeedbackLedger {
         AND json_extract(body,'$.runId') <> $exclude AND overlap > 0
         AND NOT EXISTS (SELECT 1 FROM json_each(body,'$.topics')
           WHERE value NOT IN (SELECT value FROM json_each($allowed)))
+        AND ($notes OR json_type(body,'$.context.proposal') IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM json_each(body,'$.context.metrics')
+          WHERE key NOT IN (SELECT value FROM json_each($context)))
         AND NOT EXISTS (SELECT 1 FROM json_each(body,'$.implementation.strategies')
           WHERE value NOT IN (SELECT value FROM json_each($strategies)))
     `;
+    const { context, strategyMetrics } = evaluationGrants(
+      this.policy,
+      selection.workflow,
+      selection.role,
+    );
     const params = {
       $workflow: selection.workflow,
       $role: selection.role,
       $requested: canonicalJson(topics),
       $allowed: canonicalJson(this.policy.topics),
-      $strategies: canonicalJson(this.policy.strategyMetrics ?? []),
+      $notes: context?.includeStrategy ? 1 : 0,
+      $context: canonicalJson(context?.metrics ?? []),
+      $strategies: canonicalJson(strategyMetrics ?? []),
       $exclude: excludeRun,
       $through: through,
     };
@@ -338,6 +418,57 @@ export class FeedbackLedger {
           yield read(row.id);
       }
     }
+  }
+
+  page(
+    selection: MemorySelection & { sources?: readonly string[] },
+    offset: number,
+    limit: number,
+    runId?: string,
+  ) {
+    const { query, params, read } = this.matching(selection, '', true);
+    const scope = `${query} AND json_extract(body,'$.topics')=$requested
+      AND ($run IS NULL OR json_extract(body,'$.runId')=$run)`;
+    const args = { ...params, $run: runId ?? null };
+    return this.transaction(() => {
+      const ports =
+        selection.sources &&
+        sourcePorts(
+          selection.sources,
+          grantedPorts(this.policy, selection.workflow, selection.role),
+        );
+      const available =
+        ports &&
+        (!this.readOnly ||
+          this.db
+            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feedback_materials'")
+            .get());
+      const originals = (id: string) => {
+        if (!ports || !available) return;
+        const items = this.materials(id);
+        if (!items) return null;
+        const names = items.map(item => item.port).filter(port => ports.includes(port));
+        return names.length ? names : undefined;
+      };
+      const total = Number(
+        this.db.prepare(`SELECT count(*) AS total FROM (${scope})`).get(args)?.total,
+      );
+      const rows = this.db
+        .prepare(`${scope} ORDER BY seq DESC LIMIT $limit OFFSET $offset`)
+        .all({ ...args, $limit: limit, $offset: offset });
+      return {
+        total,
+        records: rows.map(row => {
+          const id = String(row.id);
+          const materialPorts = originals(id);
+          return {
+            ...read(id, row),
+            ...(materialPorts !== undefined && { materialPorts }),
+            state: row.state as Retention['state'],
+          };
+        }),
+      };
+    }, 'read');
   }
 
   // A regular export uses topic overlap. A nomination is restricted to the exact context.
@@ -415,9 +546,20 @@ export class FeedbackLedger {
     const find = this.db.prepare(
       `${query} AND id=$id AND provider=$provider AND state='completed'`,
     );
-    return (id: string) => {
+    return (id: string, comparison?: string) => {
       const row = find.get({ ...params, $provider: provider, $id: id });
-      return row && read(id, row);
+      if (!row) return;
+      const item = read(id, row);
+      if (comparison !== undefined) {
+        const { document } = item;
+        const spec = document.implementation?.evalSpecDigest ?? this.evaluationSpec(id);
+        if (
+          comparisonGroup(document, spec) !== comparison ||
+          canonicalJson(selection.topics) !== canonicalJson(document.topics)
+        )
+          return;
+      }
+      return item;
     };
   }
 

@@ -1,10 +1,11 @@
 import { join } from 'node:path';
-import { type ExecStepNode, normalizeJsonValue } from '@adf/kernel';
+import { canonicalJson, type ExecStepNode, normalizeJsonValue } from '@adf/kernel';
 import type { Compiler } from '../compiler.js';
 import type { ExecutionContext } from '../execution/capabilities.js';
 import { ExternalExecution, type StartIntent } from '../execution/external.js';
 import { candidateIsolationBackend, requireAgentIsolation } from '../execution/isolation.js';
 import type { RunnerGrants } from '../host/runner-policy.js';
+import { type TaskInput, taskMaterializer } from '../host/task-inputs.js';
 import { agentAdapter } from '../plugins/agent-adapters.js';
 import { isEvaluator } from '../plugins/evaluators.js';
 import type { HostPolicy } from '../policy.js';
@@ -12,7 +13,8 @@ import type { BlobStore } from '../storage/blob-store.js';
 import { FileLock } from '../storage/owner-lock.js';
 import { processState, type ReceiptStore } from '../storage/receipt-store.js';
 import { cancelProcessGroup } from './cancellation.js';
-import { TaskWorker } from './task-worker.js';
+import { type ArchivedContext, attemptInputs, describeArtifact } from './identity.js';
+import { ReconciliationRequired, TaskWorker } from './task-worker.js';
 import type {
   BackendTask,
   ExecutionBackend,
@@ -27,8 +29,9 @@ export function createLocalWorker(
   blobs: BlobStore,
   store: ReceiptStore,
   runners: RunnerGrants = {},
+  inputs: readonly TaskInput[] = [],
 ): WorkerPort {
-  const backend = new LocalProcessBackend(compiler, policy, blobs, store, runners);
+  const backend = new LocalProcessBackend(compiler, policy, blobs, store, runners, inputs);
   return new TaskWorker(compiler, policy, blobs, backend, runners);
 }
 
@@ -41,6 +44,7 @@ class LocalProcessBackend implements ExecutionBackend {
     private readonly blobs: BlobStore,
     private readonly store: ReceiptStore,
     runners: RunnerGrants,
+    inputs: readonly TaskInput[],
   ) {
     const refuseGit = () => {
       throw new Error('Shell slice has no Git write capability');
@@ -49,7 +53,11 @@ class LocalProcessBackend implements ExecutionBackend {
       store,
       compiler,
       blobs,
-      { checkout: refuseGit, snapshot: refuseGit },
+      {
+        checkout: refuseGit,
+        snapshot: refuseGit,
+        ...(inputs.length ? { materializeInput: taskMaterializer(inputs, blobs) } : {}),
+      },
       1000,
       Object.keys(runners).length ? policy.debugCredentials : {},
     );
@@ -128,12 +136,24 @@ class LocalProcessBackend implements ExecutionBackend {
   ) {
     const { binding, runId, attemptId, envelope, bindings, attributions } = task;
     const intent: StartIntent = { id: binding.key, kind: 'start', attemptId, envelope };
+    const context: ArchivedContext | undefined =
+      task.role && task.nodeDigest && mode === 'submit'
+        ? {
+            role: task.role,
+            nodeDigest: task.nodeDigest,
+            manifestDigest: binding.manifestDigest,
+            envelopeDigest: envelope.envelopeDigest,
+            inputs: attemptInputs(bindings),
+          }
+        : undefined;
+    const descriptor = context && (await this.blobs.putBytes(Buffer.from(canonicalJson(context))));
     const claim = this.store.claimProcess(
       binding,
       {
         runId,
         attemptId,
         intentId: binding.key,
+        ...(descriptor && { contextDigest: descriptor.digest }),
         envelopeDigest: envelope.envelopeDigest,
         runner: envelope.plugin,
       },
@@ -168,6 +188,8 @@ class LocalProcessBackend implements ExecutionBackend {
       this.store.execution(runId, attemptId)?.external_unknown
     ) {
       this.store.markTaskUnknown(binding);
+      if (result && result !== 'restart' && result.timedOut)
+        throw new ReconciliationRequired(envelope.plugin.id);
       return;
     }
     if (result.result.status === 'failed') {
@@ -181,6 +203,12 @@ class LocalProcessBackend implements ExecutionBackend {
     }
     const normalized = normalizeJsonValue(result.result);
     validate(normalized);
-    this.store.finishProcess(binding, row, normalized);
+    // Embedded workers and the workflow host publish the same committed evidence,
+    // even if the owner process stops before its next graph checkpoint.
+    const artifacts = [];
+    for (const output of Object.values(normalized.outputs)) {
+      artifacts.push(await describeArtifact(this.blobs, output));
+    }
+    this.store.finishProcess(binding, row, normalized, artifacts);
   }
 }

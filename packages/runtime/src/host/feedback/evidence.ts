@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
-import { canonicalJson } from '@adf/kernel';
+import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import {
+  evaluationGrants,
   type FeedbackPolicy,
   fields,
   isDigest,
   memoryName,
   memoryTopics,
   strategyIds,
+  validProposal,
+  validText,
 } from './scope.js';
 
 export interface MemoryScope {
@@ -44,9 +47,48 @@ export interface MemorySelection {
   readonly topics: readonly string[];
 }
 
+/** The author's note is data, never verifier evidence or a successful strategy label. */
+export interface AttemptContext {
+  readonly proposal?: string;
+  readonly metrics?: Readonly<Record<string, number>>;
+}
+
+function validMetrics(value: unknown, names: readonly string[]): value is Record<string, number> {
+  return (
+    fields(value, names) &&
+    Object.keys(value).length > 0 &&
+    Object.values(value).every(Number.isFinite)
+  );
+}
+
+export function attemptContext(
+  policy: FeedbackPolicy,
+  input: MemoryObservation,
+): AttemptContext | undefined {
+  const { context } = input;
+  if (context === undefined) return;
+  const { context: allowed } = evaluationGrants(policy, input.workflow, input.role);
+  if (
+    !allowed ||
+    !input.attemptId ||
+    !fields(context, ['proposal', 'metrics']) ||
+    (context.proposal === undefined && context.metrics === undefined)
+  )
+    throw new Error('Unauthorized memory context');
+  const { proposal, metrics } = context;
+  if (proposal !== undefined && (!allowed.includeStrategy || !validProposal(proposal)))
+    throw new Error('Invalid strategy note');
+  if (metrics !== undefined && !validMetrics(metrics, allowed.metrics ?? []))
+    throw new Error('Invalid attempt context metrics');
+  return { ...(proposal && { proposal }), ...(metrics && { metrics: { ...metrics } }) };
+}
+
 export interface MemoryObservation extends MemorySelection, Omit<DevelopmentEvidence, 'project'> {
   readonly summary: string;
+  readonly context?: AttemptContext;
   readonly taskDigest?: string;
+  /** Local holdout exclusion for an entry resource whose task has other inputs. */
+  readonly sourceDigest?: string;
   readonly attemptId?: string;
   /** For evaluations without strategy labels. Stored separately to keep v1 document IDs stable. */
   readonly evalSpecDigest?: string;
@@ -55,14 +97,28 @@ export interface MemoryObservation extends MemorySelection, Omit<DevelopmentEvid
 
 export type RunFeedback = Pick<
   MemoryObservation,
-  'attemptId' | 'reportDigest' | 'summary' | 'fact' | 'evalSpecDigest' | 'implementation'
+  | 'context'
+  | 'attemptId'
+  | 'reportDigest'
+  | 'summary'
+  | 'fact'
+  | 'evalSpecDigest'
+  | 'implementation'
 >;
 
 export interface FeedbackDocument
   extends DevelopmentEvidence,
-    Omit<MemoryObservation, 'evalSpecDigest'> {
+    Omit<MemoryObservation, 'evalSpecDigest' | 'sourceDigest'> {
   readonly kind: 'fact' | 'correction';
   readonly supersedes?: string;
+}
+
+/** Same evaluation and measured fields, without treating their values as interchangeable. */
+export function comparisonGroup(document: FeedbackDocument, spec?: string) {
+  const metrics = document.context?.metrics;
+  const evaluation = document.implementation?.evalSpecDigest ?? spec;
+  if (document.kind !== 'fact' || !document.taskDigest || !metrics || !evaluation) return;
+  return digest([document.topics, evaluation, Object.keys(metrics).sort()]);
 }
 
 export interface SourcedFeedback {
@@ -100,9 +156,9 @@ export function implementationOf(
 ): StrategyEvidence | undefined {
   const value = input.implementation;
   if (value === undefined) return;
+  const { strategyMetrics } = evaluationGrants(policy, input.workflow, input.role);
   if (
-    input.workflow !== 'compiler-opt' ||
-    input.role !== 'generate' ||
+    !strategyMetrics ||
     !input.attemptId ||
     !fields(value, [
       'candidateDigest',
@@ -125,14 +181,8 @@ export function implementationOf(
       (result.value !== undefined && !Number.isFinite(result.value)))
   )
     throw new Error('Invalid compiler strategy measurement');
-  return { ...value, strategies: strategyIds(value.strategies, policy.strategyMetrics ?? []) };
+  return { ...value, strategies: strategyIds(value.strategies, strategyMetrics) };
 }
-
-export const validText = (text: string, limit: number) =>
-  typeof text === 'string' &&
-  !!text.trim() &&
-  !text.includes('\0') &&
-  Buffer.byteLength(text) <= limit;
 
 export function projectDocument(
   policy: FeedbackPolicy,
@@ -156,11 +206,15 @@ export function projectDocument(
         (input.implementation !== undefined &&
           input.implementation?.evalSpecDigest !== input.evalSpecDigest))) ||
     (taskDigest !== undefined && !isDigest(taskDigest)) ||
+    (input.sourceDigest !== undefined && (!taskDigest || !isDigest(input.sourceDigest))) ||
     (attemptId !== undefined && !validText(attemptId, 160))
   ) {
     throw new Error('Invalid development feedback');
   }
   const implementation = implementationOf(policy, input);
+  const context = attemptContext(policy, input);
+  if (context && (supersedes || !(implementation || input.evalSpecDigest)))
+    throw new Error('Missing context attribution');
   return {
     project: policy.project,
     workflow,
@@ -171,6 +225,7 @@ export function projectDocument(
     reportDigest,
     summary,
     fact,
+    ...(context ? { context } : {}),
     ...(implementation === undefined ? {} : { implementation }),
     ...(taskDigest === undefined ? {} : { taskDigest }),
     ...(attemptId === undefined ? {} : { attemptId }),

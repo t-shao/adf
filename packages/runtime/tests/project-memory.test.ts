@@ -1,5 +1,13 @@
 import { once } from 'node:events';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +32,7 @@ import {
   MemoryRun,
   type ProjectMemory,
   readMemoryActivity,
+  readMemoryCatalog,
   recordMemoryActivity,
   withMemory,
 } from '../src/host/index.js';
@@ -95,6 +104,51 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
+});
+
+it('inherits a catalog without re-querying, isolates feedback and refuses a retracted source on new branches', async () => {
+  const project = open({ ...owner, allowExport: true }, provider);
+  const id = await project.observe(first);
+  const source = await project.freeze(request, blobs);
+  const hits = provider.recall.mock.calls.length;
+  await project.observe({ ...first, runId: 'newer' });
+  const destination = new BlobStore(join(root, 'child-run'));
+  const child = { ...request, runId: 'child' };
+  const cloned = await project.inherit(child, source.manifest, destination);
+  expect(cloned.manifest).toEqual({ ...source.manifest, runId: 'child' });
+  expect(cloned.preview('generate')).toEqual(source.preview('generate'));
+  expect(provider.recall.mock.calls.length).toBe(hits);
+  expect(readMemoryActivity(destination.dataDir, cloned.manifest).partial).toBe(true);
+  const inherited = () => readMemoryActivity(destination.dataDir, cloned.manifest, 'inherited');
+  expect(inherited()).toMatchObject({
+    partial: false,
+    roles: { generate: { inherited: true, reads: 0, feedback: 0 } },
+  });
+  expect(inherited().roles.generate?.selection).toBeUndefined();
+  appendFileSync(join(destination.dataDir, 'memory-recall.jsonl'), '{"incomplete":');
+  expect(inherited().partial).toBe(true);
+  await cloned.observe('generate', {
+    reportDigest: digest('child-report'),
+    fact: 'Verified new candidate.',
+    summary: 'New result',
+  });
+  expect(
+    project.exportDevelopment(scope).documents.some(entry => entry.document.runId === 'child'),
+  ).toBe(true);
+  await expect(
+    project.inherit(
+      { ...request, runId: 'other', taskDigest: digest('changed') },
+      source.manifest,
+      destination,
+    ),
+  ).rejects.toThrow();
+  project.retract(id, 'Inaccurate result');
+  await expect(
+    project.inherit({ ...request, runId: 'third' }, source.manifest, destination),
+  ).rejects.toThrow(/withdrawn/);
+  expect(project.resume(child, cloned.manifest, destination).preview('generate')).toEqual(
+    source.preview('generate'),
+  );
 });
 
 it('uses a stable node grant, one immutable snapshot per run and private role-specific inputs', async () => {
@@ -455,6 +509,63 @@ it('reports selection, transfer and Recall separately without changing catalog i
   }
 });
 
+it('pages active development feedback in an existing exact scope without creating a journal', async () => {
+  expect(() => MemoryHost.view(owner)).toThrow();
+  expect(existsSync(owner.directory)).toBe(false);
+  const writer = open();
+  const original = await writer.observe(first);
+  const latest = await writer.observe({ ...first, runId: 'second' });
+  await writer.observe({ ...first, runId: 'overlap', topics: ['matrix'] });
+  const reader = MemoryHost.view(owner);
+  try {
+    expect(reader.records(scope, 0, 1)).toMatchObject({
+      total: 2,
+      records: [{ id: latest, state: 'local' }],
+    });
+    expect(reader.records(scope, 1, 1).records[0]?.id).toBe(original);
+    expect(reader.records(scope, 0, 10, first.runId).total).toBe(1);
+    expect(() => reader.records(scope, 0, 1000)).toThrow();
+    expect(reader.rsi.history({ workflow: scope.workflow, role: scope.role, node })).toEqual([]);
+    writer.retract(original, 'Superseded.');
+    expect(reader.records(scope).total).toBe(1);
+    expect(reader.inspect(original).retired).toEqual({ reason: 'Superseded.' });
+    const db = new DatabaseSync(join(owner.directory, 'memory.sqlite'), { readOnly: true });
+    try {
+      expect(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE name='rsi_events'").get(),
+      ).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  } finally {
+    reader.close();
+  }
+});
+
+it('records the first verified read order separately from the original catalog order', async () => {
+  const project = open();
+  await project.observe(first);
+  await project.observe({
+    ...first,
+    runId: 'other',
+    reportDigest: digest('other'),
+    fact: 'A different result',
+  });
+  const frozen = await project.freeze(request, blobs);
+  const snapshot = frozen.manifest.snapshots.generate!;
+  const session = frozen.session('generate', event => {
+    appendFileSync(
+      join(blobs.dataDir, 'memory-recall.jsonl'),
+      `${JSON.stringify({ attemptId: 'session', role: 'generate', snapshot, ...event })}\n`,
+    );
+  });
+  for (const id of ['M2', 'M2', 'M1']) session.recall(id);
+  expect(readMemoryCatalog(blobs, 'generate', snapshot).entries).toMatchObject([
+    { id: 'M1', reads: 1, firstRead: 3 },
+    { id: 'M2', reads: 2, firstRead: 1 },
+  ]);
+});
+
 it('counts unique run feedback and sessions offline, tolerating missing or torn telemetry', async () => {
   const sink = recordMemoryActivity(blobs.dataDir);
   const project = MemoryHost.open(owner, undefined, sink);
@@ -500,6 +611,14 @@ it('counts unique run feedback and sessions offline, tolerating missing or torn 
     },
   });
   expect(JSON.stringify(activity())).not.toContain(source);
+  const catalog = () => readMemoryCatalog(blobs, 'generate', run.manifest.snapshots.generate!);
+  expect(catalog()).toMatchObject({
+    partial: false,
+    entries: [{ reads: 1, firstRead: 1, entry: { text: first.fact, sources: [{ id: source }] } }],
+  });
+  expect(() => readMemoryCatalog(blobs, 'fix', run.manifest.snapshots.generate!)).toThrow();
+  record({ event: 'recall', id: 'M1', response: digest('wrong'), sources: [source] });
+  expect(catalog()).toMatchObject({ partial: true, entries: [{ reads: 1 }] });
   appendFileSync(log, '{"partial":');
   expect(activity().partial).toBe(true);
   const broken = MemoryHost.open(owner, undefined, () => {
@@ -750,6 +869,103 @@ it('rechecks withdrawn sources after provider I/O without admitting newer feedba
   expect(next.preview('generate')).toContain('newer feedback');
 });
 
+it('keeps a proposal distinct from measured facts, freezes it for Recall and respects narrower grants', async () => {
+  const context = { includeStrategy: true as const, metrics: ['width', 'rows'] };
+  const project = open({ ...owner, context, allowExport: true }, provider);
+  const observation = {
+    ...first,
+    attemptId: 'evaluate',
+    evalSpecDigest: digest('spec'),
+    context: { proposal: 'Try a 4×24 tile.\nCheck tail handling.', metrics: { width: 96 } },
+  };
+  const id = await project.observe(observation);
+  expect(project.inspect(id).document.fact).toBe(first.fact);
+  const evidence = provider.retain.mock.calls[0]![0];
+  expect(evidence.fact).toContain('Workload metrics: {"width":96}');
+  expect(evidence.fact).toContain('Unverified proposal before measurement');
+  expect(evidence.fact).toContain(JSON.stringify(observation.context.proposal));
+  const frozen = await project.freeze(request, blobs);
+  const preview = JSON.parse(frozen.preview('generate'));
+  expect(preview.catalog).toContain('Same input. width=96.');
+  expect(preview.catalog).not.toContain('4×24');
+  expect(preview.entries[0]).toMatchObject({
+    kind: 'fact',
+    text: first.fact,
+    context: observation.context,
+  });
+  expect(JSON.parse(frozen.session('generate', vi.fn()).recall('M1')!)).toEqual(preview.entries[0]);
+  expect(
+    readMemoryCatalog(blobs, 'generate', frozen.manifest.snapshots.generate!).entries[0]?.excerpt,
+  ).toBe('Same input. width=96. Validated unrolling');
+
+  for (const limited of [
+    owner,
+    { ...owner, context: { metrics: ['width'] } },
+    { ...owner, context: { includeStrategy: true as const, metrics: ['rows'] } },
+  ]) {
+    const reader = open(limited);
+    expect(() => reader.inspect(id)).toThrow();
+    expect(reader.exportDevelopment(scope).documents).toEqual([]);
+    await expect(reader.freeze(request, blobs)).rejects.toThrow(/binding conflict/);
+    const fresh = await reader.freeze({ ...request, runId: digest(limited) }, blobs);
+    expect(fresh.status().generate?.entries).toBe(0);
+    expect(() => new MemoryRun(limited, request, frozen.manifest, blobs)).toThrow();
+  }
+  await project.correct(id, {
+    fact: 'Retest before selecting a tile.',
+    summary: 'Retest',
+    reportDigest: digest('human'),
+    runId: 'review',
+  });
+  const future = await project.freeze({ ...request, runId: 'future' }, blobs);
+  expect(future.preview('generate')).not.toContain('4×24');
+  expect(frozen.preview('generate')).toContain('4×24');
+});
+
+it('rejects unauthorized or ill-formed context before exporting anything', async () => {
+  const project = open(
+    { ...owner, allowExport: true, context: { includeStrategy: true, metrics: ['width'] } },
+    provider,
+  );
+  const input = { ...first, attemptId: 'evaluation', evalSpecDigest: digest('spec') };
+  for (const context of [
+    {},
+    { proposal: '' },
+    { proposal: '行'.repeat(342) },
+    { metrics: {} },
+    { metrics: { width: NaN } },
+    { metrics: { unknown: 1 } },
+    { metrics: { width: 'secret' } },
+    { proposal: 'note', logs: 'secret' },
+  ]) {
+    await expect(project.observe({ ...input, context } as MemoryObservation)).rejects.toThrow();
+  }
+  const context = { proposal: 'unverified' };
+  await expect(open(owner).observe({ ...input, context })).rejects.toThrow();
+  await expect(project.observe({ ...input, context, role: 'diagnose' })).rejects.toThrow();
+  await expect(project.observe({ ...input, context, workflow: 'bug-triage' })).rejects.toThrow();
+  await expect(project.observe({ ...first, context, attemptId: 'evaluation' })).rejects.toThrow();
+  for (const invalid of [
+    {},
+    { metrics: [] },
+    { metrics: ['width', 'width'] },
+    { metrics: ['adf.strategy.unroll'] },
+    { includeStrategy: 'yes' },
+  ]) {
+    expect(() => open({ ...owner, context: invalid } as MemoryPolicy)).toThrow();
+  }
+  for (const recallHint of ['', 'x'.repeat(161), 'two\nlines']) {
+    expect(() =>
+      open({
+        ...owner,
+        allowExport: true,
+        hindsight: { baseUrl: 'http://127.0.0.1:8888', recallHint },
+      }),
+    ).toThrow();
+  }
+  expect(provider.retain).not.toHaveBeenCalled();
+});
+
 it('groups Hindsight strategy comparisons by workload but recalls across related inputs', async () => {
   const writes: { tags: string[]; observation_scopes: string; content: string }[] = [];
   const operation = 'd5dae98e-0fe1-4bcb-8872-409d9240cdef';
@@ -776,7 +992,8 @@ it('groups Hindsight strategy comparisons by workload but recalls across related
     ...owner,
     strategyMetrics: ['unroll', 'neon'],
     allowExport: true,
-    hindsight: { baseUrl: 'http://127.0.0.1:8888' },
+    hindsight: { baseUrl: 'http://127.0.0.1:8888', recallHint: '适用场景' },
+    context: { includeStrategy: true, metrics: ['width'] },
   });
   const write = (runId: string, strategy: string, task: string, spec: string) =>
     project.observe({
@@ -796,16 +1013,147 @@ it('groups Hindsight strategy comparisons by workload but recalls across related
   await write('b', 'neon', 'source', 'spec');
   await write('c', 'neon', 'source', 'other-spec');
   await write('d', 'neon', 'other-source', 'spec');
-  expect(writes).toHaveLength(4);
+  await project.observe({
+    ...first,
+    runId: 'no-features',
+    attemptId: 'evaluate',
+    taskDigest: digest('source'),
+    evalSpecDigest: digest('spec'),
+    context: { proposal: 'Consider two counters.' },
+  });
+  for (const [index, width] of [96, 96, 128].entries()) {
+    await project.observe({
+      ...first,
+      runId: `dimension-${index}`,
+      attemptId: 'evaluate',
+      taskDigest: digest('source'),
+      evalSpecDigest: digest('spec'),
+      context: { proposal: `variation ${index}`, metrics: { width } },
+    });
+  }
+  expect(writes).toHaveLength(8);
+  expect(writes[5]!.tags).toEqual(writes[6]!.tags);
+  expect(writes[5]!.tags).not.toEqual(writes[7]!.tags);
+  expect(writes[4]!.content).toContain('Consider two counters.');
+  expect(writes[4]!.tags).toEqual(writes[0]!.tags);
   expect(writes[0]!.content).toBe('[arm64, matrix] Measured unroll on ARM64');
   expect(writes.every(item => item.observation_scopes === 'combined')).toBe(true);
   expect(writes[0]!.tags).toEqual(writes[1]!.tags);
-  expect(new Set(writes.map(item => item.tags.at(-1))).size).toBe(3);
+  expect(new Set(writes.map(item => item.tags.at(-1))).size).toBe(5);
   expect(writes[0]!.tags.at(-1)).toMatch(/^workload-[0-9a-f]{64}$/);
   await project.freeze(request, blobs);
   expect(recall).toHaveBeenCalledWith(
-    expect.objectContaining({ tags: writes[0]!.tags.slice(0, -1), tags_match: 'all_strict' }),
+    expect.objectContaining({
+      query: 'compiler-opt generate arm64 matrix 适用场景',
+      tags: writes[0]!.tags.slice(0, -1),
+      tags_match: 'all_strict',
+    }),
   );
+});
+
+it('keeps a cross-input update only with confirmed comparable evidence and preserves old catalogs', async () => {
+  const options = { baseUrl: 'http://127.0.0.1:8888', compareInputs: true as const };
+  const policy = { ...owner, allowExport: true, hindsight: options };
+  expect(() => open(policy)).toThrow(/context metrics/);
+  expect(() => open({ ...policy, context: { includeStrategy: true } })).toThrow(/context metrics/);
+  const configured = { ...policy, context: { metrics: ['columns', 'rows'] } };
+  const project = open(configured);
+  const writes: { tags: string[]; observation_scopes: string[][] | string }[] = [];
+  const operation = 'd5dae98e-0fe1-4bcb-8872-409d9240cdef';
+  let observations: object[] = [];
+  const source_facts: Record<string, { document_id: string }> = {};
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/memories/recall'))
+      return Response.json({ results: observations, source_facts });
+    if (!url.endsWith('/memories'))
+      return Response.json({ operation_id: operation, status: 'completed' });
+    const [item] = JSON.parse(String(init.body)).items;
+    writes.push(item);
+    source_facts[item.document_id] = { document_id: item.document_id };
+    return Response.json({
+      bank_id: `adf-${digest(owner.project)}`,
+      success: true,
+      async: true,
+      items_count: 1,
+      operation_id: operation,
+    });
+  });
+  const record = (runId: string, columns: number, fields: Partial<MemoryObservation> = {}) =>
+    project.observe({
+      ...first,
+      runId,
+      taskDigest: digest(['input', columns]),
+      reportDigest: digest(runId),
+      evalSpecDigest: digest('eval'),
+      attemptId: 'evaluate',
+      context: { metrics: { columns, rows: 160 } },
+      ...fields,
+    });
+  const small = await record('small', 64);
+  const groups = writes[0]!.observation_scopes;
+  if (typeof groups === 'string') throw new Error('Missing comparison scope');
+  expect(groups).toHaveLength(2);
+  const [specific, shared] = groups;
+  expect(specific?.at(-1)).toMatch(/^workload-[0-9a-f]{64}$/);
+  expect(shared?.at(-1)).toMatch(/^comparison-[0-9a-f]{64}$/);
+  expect(writes[0]!.tags).toEqual([...specific!, shared!.at(-1)]);
+  const suggestion = (text: string, ...ids: string[]) => ({
+    type: 'observation',
+    text,
+    source_fact_ids: ids,
+    tags: shared,
+  });
+  observations = [
+    suggestion('premature comparison', small),
+    { ...suggestion('try fusion', small), tags: specific },
+  ];
+  const early = await project.freeze(request, blobs);
+  const before = early.preview('generate');
+  expect(before).toContain('try fusion');
+  expect(before).not.toContain('premature');
+  const wide = await record('wide', 128, { context: { metrics: { rows: 160, columns: 128 } } });
+  expect(writes[1]!.observation_scopes[0]).not.toEqual(specific);
+  expect(writes[1]!.observation_scopes[1]).toEqual(shared);
+  const invalid = [
+    await record('other-spec', 128, { evalSpecDigest: digest('other') }),
+    await record('other-topics', 128, { topics: ['matrix'] }),
+    await record('other-fields', 128, { context: { metrics: { columns: 128 } } }),
+    await record('duplicate', 64),
+  ];
+  for (const index of [2, 3, 4]) expect(writes[index]!.observation_scopes[1]).not.toEqual(shared);
+  observations = [
+    ...invalid.map(id => suggestion('invalid comparison', small, id)),
+    { ...suggestion('incomplete citations', small, wide), proof_count: 3 },
+    { ...suggestion('retest each width', small, wide), proof_count: 2 },
+  ];
+  const next = await project.freeze({ ...request, runId: 'updated' }, blobs);
+  const after = next.preview('generate');
+  expect(JSON.parse(after).entries).toContainEqual(
+    expect.objectContaining({
+      kind: 'suggestion',
+      crossInput: true,
+      text: 'retest each width',
+      uncertainty: 'unknown',
+    }),
+  );
+  expect(after).not.toMatch(/invalid comparison|incomplete citations/);
+  const snapshot = JSON.parse(after);
+  expect(snapshot.catalog).toContain('suggestion across inputs');
+  expect(snapshot.entries[1].sources).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ metrics: { columns: 64, rows: 160 } }),
+      expect.objectContaining({ metrics: { columns: 128, rows: 160 } }),
+    ]),
+  );
+  expect((await project.freeze(request, blobs)).preview('generate')).toBe(before);
+  const strict = open({ ...configured, hindsight: { baseUrl: options.baseUrl } });
+  const local = await strict.freeze({ ...request, runId: 'strict' }, blobs);
+  expect(local.preview('generate')).not.toContain('retest each width');
+  project.retract(small, 'bad measurement');
+  const withdrawn = await project.freeze({ ...request, runId: 'withdrawn' }, blobs);
+  expect(withdrawn.preview('generate')).not.toContain('retest each width');
+  expect(next.preview('generate')).toBe(after);
+  expect(JSON.stringify(project.exportDevelopment(scope))).not.toContain('retest each width');
 });
 
 it('restricts Hindsight wire data, supports attributed observations and does not embed credentials', async () => {

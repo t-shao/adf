@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { localGraphEnv } from './graph-env.js';
 
 /** Named, repository-owned entry. No dynamic import of user-supplied code. */
 async function runTicketImport(args: readonly string[]): Promise<number> {
@@ -38,7 +39,7 @@ async function runTicketImport(args: readonly string[]): Promise<number> {
   ];
   const child = spawn(process.execPath, scriptArgs, {
     stdio: 'inherit',
-    env: { ...process.env, LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' },
+    env: { ...process.env, ...localGraphEnv },
   });
   return new Promise((resolveExit, reject) => {
     child.once('error', reject);
@@ -47,9 +48,19 @@ async function runTicketImport(args: readonly string[]): Promise<number> {
 }
 
 export async function executeCli(args: readonly string[]): Promise<number> {
-  process.env.LANGSMITH_TRACING = 'false';
-  process.env.LANGCHAIN_TRACING_V2 = 'false';
+  Object.assign(process.env, localGraphEnv);
   if (args[0] === 'run' && args[1] === 'ticket-import') return runTicketImport(args.slice(2));
+  if (
+    args[0] === 'submit' ||
+    args[0] === 'fork' ||
+    args[0] === 'describe' ||
+    (args[0] &&
+      ['status', 'resume', 'cancel'].includes(args[0]) &&
+      args.some(arg => arg === '--registry' || arg.startsWith('--registry=')))
+  ) {
+    const { taskCli } = await import('./task-cli.js');
+    return taskCli(args[0], args.slice(1));
+  }
   if (args[0] === 'serve-stdio') {
     const { serveStdio } = await import('./stdio.js');
     return serveStdio(args.slice(1));
@@ -58,7 +69,7 @@ export async function executeCli(args: readonly string[]): Promise<number> {
     const { serveInspector } = await import('./web/inspector.js');
     return serveInspector(args.slice(1));
   }
-  const { executeWorkflowCli } = await import('./workflow-host.js');
+  const { executeWorkflowCli } = await import('./workflow-cli.js');
   const action = args[0];
   if (action === 'run' || action === 'resume' || action === 'decide') {
     const { traceOperation, withWorkflowOtel } = await import('@adf/runtime/host');

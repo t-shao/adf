@@ -1,4 +1,4 @@
-import { canonicalJson } from '@adf/kernel';
+import { canonicalJson, type ExecStepNode } from '@adf/kernel';
 import { evaluationRunner } from '@adf/runtime/host';
 import type { TemplateAssets } from './assets.js';
 import { type Config, choice, finiteNumber, object, string, strings } from './validation.js';
@@ -39,6 +39,20 @@ export function compilerOptExecution(config: Config, assets: TemplateAssets) {
     config.routerThreshold === undefined
       ? undefined
       : finiteNumber(config.routerThreshold, 'routerThreshold');
+  const evaluate: ExecStepNode = {
+    kind: 'exec' as const,
+    runner: evaluationRunner,
+    inputs: { candidate: requiredFile },
+    outputs: { report },
+    outcomes: ['pass', 'reject'],
+    config: {
+      candidatePort: 'candidate',
+      reportOutputPort: 'report',
+      evalSpecDigest: evalSpec.digest,
+      passOutcome: 'pass',
+      failOutcome: 'reject',
+    },
+  };
   return {
     evalSpec,
     threshold,
@@ -47,19 +61,6 @@ export function compilerOptExecution(config: Config, assets: TemplateAssets) {
     generate: generatorNode(config.generator, 'generate', 'baseline', 'candidate', assets, {
       incumbent: { ...file, required: false },
     }),
-    evaluate: {
-      kind: 'exec' as const,
-      runner: evaluationRunner,
-      inputs: { candidate: requiredFile },
-      outputs: { report },
-      outcomes: ['pass', 'reject'],
-      config: {
-        candidatePort: 'candidate',
-        reportOutputPort: 'report',
-        evalSpecDigest: evalSpec.digest,
-        passOutcome: 'pass',
-        failOutcome: 'reject',
-      },
-    },
+    evaluate,
   };
 }

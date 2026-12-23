@@ -60,7 +60,9 @@ interface AgentAdapter {
 interface BoundToolchain {
   probe(executable: unknown, debug: boolean): Readonly<Record<string, string>>;
   prepare(request: Launch): Pick<SupervisorCommand, 'executable' | 'args' | 'env'> & {
-    readonly capture?: { stdoutPath: string; stdoutByteLimit: number };
+    readonly capture?:
+      | { stdoutPath: string; stdoutByteLimit: number }
+      | { transientStdout: true; stdoutByteLimit: number };
   };
 }
 
@@ -85,9 +87,13 @@ const codex: AgentAdapter = {
     const trusted = new TrustedCodexExecutables(executables);
     return {
       probe: (executable, debug) => probeCodex(trusted.resolve(executable), debug),
-      prepare({ spec, workspace, debug, credentials, control }) {
+      prepare({ spec, workspace, envelope, debug, credentials, control }) {
         const executable = trusted.resolve(spec.executable);
-        if (!debug) return { executable, args: spec.args, env: {} };
+        const capture =
+          (envelope.payload.config as { archiveSession?: unknown }).archiveSession === true
+            ? { capture: { transientStdout: true as const, stdoutByteLimit: 256 * 1024 } }
+            : {};
+        if (!debug) return { executable, args: spec.args, env: {}, ...capture };
         requireCodexDebugCredentials(credentials);
         const { CODEX_HOME, ...secrets } = credentials;
         const home = join(workspace.path, codexHome);
@@ -100,6 +106,7 @@ const codex: AgentAdapter = {
         return {
           ...isolatedCodexCommand(executable, spec.args, workspace.path, control),
           env: { ...secrets, CODEX_HOME: home },
+          ...capture,
         };
       },
     };

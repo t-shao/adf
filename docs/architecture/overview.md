@@ -8,10 +8,16 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 
 ## 一次运行如何推进
 
-1. **准入。** [Workflow Host](../../packages/cli/src/workflow-host.ts) 读取模板参数和宿主策略，核验节点、策略摘要和可执行文件。CLI 与 Python stdio 共用这个入口。Inspector 默认只读，审批、取消各自需要显式授权。配置、提案和客户端不能指定任意图代码或授予权限。
-2. **调度。** [compiler-opt](../../packages/runtime/src/workflow/compiler-opt.ts) 依次准备基线、生成、评测、选优，按条件继续或消费胜者。[bug-triage](../../packages/runtime/src/workflow/bug-triage.ts) 在复现和诊断后等待审核，再进入有界修复循环。只有 LangGraph 决定下一条边。YAML 提供参数，图定义只写一次。
-3. **执行。** [工作流操作](../../packages/runtime/src/workflow/worker-operations.ts) 将角色、任务键、节点和输入引用交给 `WorkerPort`。TaskWorker 通过 [Compiler](../../packages/runtime/src/compiler.ts) 和 [PluginRegistry](../../packages/runtime/src/plugins/registry.ts) 校验配置、编译信封。Codex 在启动前逐步确认摘要。受信插件通过宿主能力访问受管进程、工作区和 CAS。
+1. **准入。** [Workflow Host](../../packages/cli/src/workflow-host.ts) 读取模板参数和宿主策略，核验节点、策略摘要和可执行文件。CLI、Python stdio 和[本机工作台](../design/workflow-host.md#本机工作台)共用这个入口。工作台默认只读，启动、审批、继续与停止独立授权。配置、提案和客户端不能指定任意图代码或授予权限。
+2. **调度。** [宿主执行入口](../../packages/runtime/src/host/graph-session.ts)用同一运行身份推进原生图，持久化审批并核对中断。内置适配器和[自定义图](../../packages/runtime/tests/graph-session.test.ts)共用此入口。[compiler-opt](../../packages/runtime/src/workflow/compiler-opt.ts) 依次准备基线、生成、评测、选优，按条件继续或消费胜者。[bug-triage](../../packages/runtime/src/workflow/bug-triage.ts) 在复现和诊断后等待审核，再进入有界修复循环。只有 LangGraph 决定下一条边。YAML 提供参数，图定义只写一次。
+3. **执行。** [工作流操作](../../packages/runtime/src/workflow/worker-operations.ts) 将角色、任务键、节点和输入引用交给 `WorkerPort`。TaskWorker 通过 [Compiler](../../packages/runtime/src/compiler.ts) 和 [PluginRegistry](../../packages/runtime/src/plugins/registry.ts) 校验配置、编译信封。Codex 在启动前核验逐次审批或已登记的自动授权范围。受信插件通过宿主能力访问受管进程、工作区和 CAS。
 4. **回传。** 后端提交回执，操作层核对输出、生产者和血缘，再把结果交还图。评测节点同样使用受监管执行。普通工作流可以直接结束，无需 A/B 配置。
+
+### 单次执行与跨任务观测
+
+Python 和 CLI 按配置名提交输入、元数据与预算。首次初始化时使用工作区文件锁，登记和幂等回执使用短事务，每个运行独占自己的写锁。并发进程数、资源分配和重启由调用方控制。工作台关闭不影响外部进程继续执行。
+
+[运行目录](../../packages/cli/src/workflow-directory.ts)负责固定策略、输入和经验快照。[运行查询](../../packages/cli/src/analysis/catalog.ts)从已启动的记录构造摘要，详情按需复核检查点和产物。Python 与浏览器共享[视图和分组规则](../../packages/cli/src/analysis/model.ts)。用户定义的业务字段只参与展示和分析。
 
 ### 检查点、回执与原始产物
 
@@ -27,7 +33,7 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 
 | 维度 | 目前可用 | 扩展边界与尚存限制 |
 |---|---|---|
-| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。内置模板仍需在宿主登记。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
+| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。[本机适配表](../../packages/cli/src/templates/registry.ts)登记输入、角色、评测与可导出的轮次证据。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
 | 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。工作流模板允许 Shell Exec、Shell Evaluator 和显式授权的 Codex | AGY 和内置 Router 有实现，但未获宿主准入。路由由图处理。Claude Code 仅为扩展示例 |
 | 03 Execution Backend | [WorkerPort](../../packages/runtime/src/worker/worker-port.ts) 提供执行、查询、恢复和整次运行取消。[本机后端](../../packages/runtime/src/worker/local-backend.ts) 监管进程与隔离 | 测试队列只验证契约。生产环境只接入本机，容器、远程节点和设备队列仍在规划中 |
 | 04 Evaluation | [Evaluator](../../packages/plugin-sdk/src/types.ts) 测量，宿主发布 EvaluationReport，[EvalGate](../../packages/experiment/src/gate.ts) 作出采纳决定 | 普通流程与[编译器 Prompt 对照](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)共用证据契约。当前生产适配器为 Shell 验证器，通用历史图分叉仍未开放 |
@@ -36,9 +42,10 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 
 [组件总览](../../README.md#分层组件架构)按职责分层。扩展时先定位流程、能力适配、执行环境或评测标准中需要变化的部分。
 
-- L1 CLI、stdio、Inspector 将请求交给 L2 Workflow Host。JS/TS 嵌入方也可以通过 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 组合组件，此时由嵌入方承担宿主授权和审批责任。
+- L1 CLI、stdio、工作台将请求交给 L2 Workflow Host。工作台与 stdio 共用[本机工作区](../../packages/cli/src/workspace.ts)中的登记表和幂等回执。工作区锁只保护首次初始化，执行锁按运行隔离。浏览器仅使用[视图数据](../../packages/cli/src/web/contracts.ts)，时间线从当前检查点的父链读取。JS/TS 嵌入方也可以通过 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 组合组件，此时由嵌入方承担宿主授权和审批责任。
 - L3 工作流通过 `WorkflowWorker` 请求任务。启用反馈时，[`WorkflowMemory`](../../packages/runtime/src/workflow/feedback.ts) 负责绑定输入、核对产物和提交验证结果。L4 的 `TaskWorker` 负责核对任务身份、调用编译器、检查回执与产物。它依赖 `ExecutionBackend` 契约，进程监管和工作区管理留在本机后端。
 - L5 共享版本化引用和持久化证据。资产存储在按内容寻址的 CAS 中，运行清单和执行信封绑定输入。流程恢复读取图检查点，外部操作核对回执，受控实验复核产物与报告。
+- [Run Archive](../design/run-archive.md) 通过宿主已有的回执与 CAS 连接一次执行的输入、输出、验证和可见活动。Workflow 组织轮次，工作台、Memory 和 RSI 分别投影已授权的证据。业务标识仍由用户定义。
 - [项目宿主](../../packages/runtime/src/host/project.ts) 组合 [Memory](../design/workflow-memory.md) 和 [RSI](../design/workflow-rsi.md)。两者共享[开发证据](../../packages/runtime/src/host/feedback/evidence.ts)，保持同一事务内的复核和发布。Memory 按角色冻结目录与详情，Agent 适配器只获得目录授权和只读 Recall 工具。状态与 Inspector 区分选入目录、实际读取、拒绝和反馈写入。
 - RSI 只读有效开发证据，单独追加提案、评审与发布记录。受控对照固定两侧输入与只读记忆，独立核验报告。通过后由所有者显式发布或回滚节点 Prompt 和 Skill。新运行按发布摘要选用，仍须授权实际节点和信封。
 - `@adf/runtime` 组合图工厂、插件和宿主执行能力。`@adf/plugin-sdk` 定义插件接口，`@adf/experiment` 定义提案与验收规则。二者依赖零运行时依赖的 `@adf/kernel`，后者保留数据、摘要、校验和证据投影。调度已交给 LangGraph。
@@ -96,6 +103,12 @@ ADF 把流程、工具适配、执行环境和验收分开。以编译优化为�
 新增代码审查流程只编写图、操作映射和准入配置，复用现有执行器。新增优化策略只改外部提案器，接入监控只改观测出口。每次组合都要核对宿主授权与所需能力，缺少必要隔离、凭据或恢复保证时拒绝启动。
 
 旧 Driver、IR 和检查点的复现方法见[固定归档](../engineering/legacy-archive.md)。
+
+### 工作台与工作流的边界
+
+浏览器通过 [工作台契约](../../packages/cli/src/web/contracts.ts) 和 [经验与版本视图](../../packages/cli/src/improvement/model.ts) 读取宿主投影。共用的[分析计算](../../packages/cli/src/analysis/model.ts)和[模板展示信息](../../packages/cli/src/templates/presentation.ts)只处理数据。具体工作流的阶段说明、端口名称和历史摘要格式集中在模板侧。未识别的工作流保留原始名称和正文。宿主判断当前调用是否还能收到指导，实际执行始终重新核验授权。
+
+新增本机模板还需注册受信节点及图适配。展示信息不会创建执行入口，也不会修改已冻结的运行清单。
 
 ## Goal 与 HyperAgent
 

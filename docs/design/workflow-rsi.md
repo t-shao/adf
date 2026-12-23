@@ -11,6 +11,35 @@
 | 确认使用 | `rsi.publish(reviewId, decision)` | 新版本摘要。宿主另行授权节点，工作流显式选用 |
 | 发现回归 | `rsi.rollback(releaseId, decision)` | 生成指回上一份获批内容的新版本，保留审计历史 |
 
+## 工作台中的对照与发布
+
+工作区使用 `--allow-memory --allow-rsi` 可查看「经验与改进」中的验证计划、开发依据、文本差异、结论、历史版本及撤销记录。两项权限都开启才会返回资产文本。正文按需读取。页面显示留出对照的通过组数和规则，不显示留出任务、报告、调用详情或原始样本。模型归纳只能提供思路。
+
+受信宿主可用 `@adf/cli` 的 `serveWorkbench(args, submitter?, plans?)` 登记 `ValidationPlan[]`。启动命令中的授权互相独立。
+
+- `--allow-validate` 仅启动登记过的对照。每项计划声明 `profile`、`role`、`revision`、`basis`、`summary`、`change` 和有序的 `cases`。每例固定 `taskDigest` 和数值 `gate`。使用可信代码时在计划上登记 `rule`，每例的 `gate` 只填 `evalSpecDigest`。宿主用 `revision` 绑定环境、准备代码、预算及样本版本。
+- `prepare({target, planId, rule, check})` 只在显式提交验证后调用，返回有序的 `trials` 及可选的 `close`。每项是 `{holdout, run(reader, proposalId)}`，可以直接用 `prepareCompilerHoldout`。准备函数须以 `planId` 复用原目录、只读快照、受信执行器、检查点和回执，在每次实际派发前执行 `check()` 并核验自己的执行授权。若准备本身抛错，由准备函数释放资源。传给试验的 `reader` 只解析这次提案的两个版本。不得向开发 Memory 写入留出内容。
+- `--allow-publish` 允许人工确认指定审核、回滚、永久撤销。使用代码门禁的发布须登记相同版本的规则。工作台取本机所有者身份并要求填写原因。发布通过不会扩大运行授权。新版本可在「版本」中复制完整标识。撤销当前稳定版本必须额外确认阻止后续跟随启动。
+
+`rsi.preview(requestWithoutHoldouts, cases?)` 在现有项目上读取候选与精确开发证据，不执行评测或创建提案。工作台传入 `cases` 中的 `taskDigest` 和 `gate.evalSpecDigest`，准备样本前先排除有开发记录的输入和评测规格。命中返回 `eligible: false` 与 `reason: 'overlap'`。提案、复核和发布时仍会独立检查。工作台将其令牌与当前登记、规则、样本和版本绑定。准备完成后，按顺序核对各例输入和门禁，再用 `rsi.propose(request, {preview, planId})` 固定提案。原有单参数接口不变。同一目标的验证互斥，重复提交已完成的计划直接读取原结论。未完成的验证可用原条件继续。候选、基线或开发证据发生变化时须重新核对，不允许用原计划替换评测样本。浏览器仅能选择服务端计划，不能传入脚本、成绩、通过结论或文件路径。
+
+### 为工作流登记本机对照
+
+`@adf/cli` 的 `prepareLocalTrials(controls, prepare)` 可直接作为计划准备函数的返回值。它集中处理标准隔离、受信执行器、项目私有目录、持久化图和回执、共同的只读 Memory 快照及资源关闭。验证计划仍由所有者安装。浏览器没有设置这些参数的接口。
+
+- `controls` 使用工作台传入的 `planId`、计划修订 `revision`、受信的 `policy` 和 `runners`、工作流名 `workflow`、角色节点 `roles` 及允许自主执行的角色 `autonomous`。回调 `check()` 须检查原登记和已冻结工具，准备前和每次派发前调用。没有在策略中授权的实际节点不能执行。
+- `prepare(session)` 返回已登记顺序的试验。用 `session()` 准备共同起点，`session(key)` 在同一目录按稳定操作键取得独立的图线程和受信执行端口。工作流负责选择哪些状态可用于两侧，恢复时必须先读取已有状态。试验完成或出错后工作台调用返回对象的 `close()`。
+- [Bug 修复接入测试](../../packages/cli/tests/repair-rsi.test.ts)从同一个诊断检查点建立两条单轮试验，各自停在原生图的诊断确认步骤。测试代码核对固定诊断后作出决定。实际部署由所有者负责该审核，不会因启动验证而自动同意诊断。
+- 对标准单轮 `bug-triage.fix`，`new RoundReader(run.runId, run.worker, run.receipts, run.blobs).repairEvaluation(snapshot.values, nodes, run)` 核对只读快照、补丁产物、复现输入、诊断、运行清单和生成与验证节点的已完成回执。此接口用于没有额外输入端口的固定对照。门禁的 `evalSpecDigest` 使用 `computeCanonicalDigest(nodes.verify)`，`variantDigest` 取实际修复节点。验证退出码 0 为通过，1 为正确性失败，其余或缺失不生成可比较证据。报告从原始回执重建，`metrics` 为空。此接口不能代替诊断审核，不能从普通开发记录提取留出证据。
+
+### 使用本机编译验证器
+
+`@adf/cli` 的 `compilerValidation(options)` 返回 `{plan, describe}`，见[可运行示例](../../examples/autonomous-runs/validation.mjs)。所有者传入 `registry`、`profile`、独立的 `policyPath`，以及代码版本摘要、开发证据规则、变更说明、变更内容和 `holdouts`。每条留出项用 `config` 指向一份固定输入的编译模板，声明 `gateId`、`minImprovement` 和可选的指标限制 `limits`。方向与指标由该模板评测器给出。各模板必须使用同一生成节点、不同输入、单轮预算，不得指定发布版本或提前结束阈值。注册项目及 Memory 配置必须一致。
+
+1. `describe()` 在证据符合条件时，根据 `rsi.preview` 返回的两侧节点摘要 `variants` 列出所需的 `trustedExecution` 和 `trustedEvaluators`。它不会写入授权。所有者核对模板、程序和两侧节点后写入验证策略，再用最终策略重新创建 `plan` 登记到工作台。
+2. 每项计划绑定模板、输入、工具、评测条件、授权和代码版本。执行时在项目私有目录的 `validation/<planId>` 冻结一次 Memory，用只读副本准备所有组。复用原图、标准隔离、回执和检查点。留出运行不出现在开发工作区。准备前和每次派发前重查模板及工具，变动则停止。
+3. 新审核的 `impact` 只汇总两侧的硬验证通过数。数值门禁另列双方硬验证通过且有目标读数的改善、持平和退化组数。相对改善按优化方向取差值除以基线绝对值，等权平均，排除零基线和无法有限表示的比值，注明可计算组数。验收仍逐组按原单位和阈值判定。代码规则对整组给出结论，不推算单组通过率。无汇总的旧记录按原标识重放。
+
 ## 哪些证据可以提名
 
 `compiler-opt.generate` 使用[受信 verifier 标出的实现特征](workflow-memory.md#关联实现策略与评测结果)。相同项目、工作流、角色及完整主题集合下，所有含指定策略的有效记录一起参与。硬门禁失败、缺失测量、同一候选混用不同任务、同一任务混用评测规格、混合多个标签、重复报告或尝试都会阻止提名。按项目内的 `(runId, attemptId)` 识别尝试。不同运行目录可以使用相同的工作流运行名，跨运行复用同一报告摘要仍会被拒绝。重复生成相同实现只算一个候选，全部测量都影响判断。每次测量必须严格优于 `trialThreshold`，每个候选的中位数必须达到 `medianThreshold`。两个阈值使用原指标单位，按 `direction` 判定。
@@ -60,8 +89,32 @@ try {
 
 - `nodes.generate` 始终传入原始节点。一次只变更一份静态 Skill 或 `{kind: 'prompt', text}` 对应的完整节点 Prompt。Skill 的 `text` 为 `SKILL.md`，可附加 `references: { 'references/limits.md': checkedText }`。宿主显式传入文本，框架按相对名排序后以 Markdown 小节附在正文末尾，一起计算摘要、评测和审批，总计上限 64 KiB。已存在的 Skill 保留位置和模式，新增 Skill 按 `required` 注入。不会读取任意路径、安装脚本、开放工具或改写全局系统提示词。
 - `controlsDigest` 由宿主绑定策略、工具链、可执行文件、资源条件和试次。辅助函数再固定节点、输入、评测与共享快照，调用原有编译图完成准备。配置动态 Memory 时两侧必须使用同一份只读 `MemoryRun`，未配置时省略 `memory`。保存并恢复同一检查点、运行 CAS、回执与审批记录。重复读取完成的对照不会重新派发。
-- 留出任务摘要和 EvalSpec 必须与开发记录分离，包括未命中策略标签、已撤回和已纠正的记录。对于早期 v1 自动反馈，固定事实后缀中的 EvalSpec 仅用于排除重叠，不参与策略提名。宿主负责防止同源样本伪装成不同输入，以及将留出任务误标为开发数据。所有计划在生成前冻结。可增加多组对照与防退化任务，至少一组要求正向提升。要求两侧硬门禁通过、逐组指标和限制都达标。一次有效拒绝不能改交另一组报告。
+- 留出任务摘要和 EvalSpec 必须与开发记录分离，包括未命中策略标签、已撤回和已纠正的记录。对于早期 v1 自动反馈，固定事实后缀中的 EvalSpec 仅用于排除重叠，不参与策略提名。宿主负责防止同源样本伪装成不同输入，以及将留出任务误标为开发数据。所有计划在生成前冻结。默认数值门禁可增加多组对照与防退化任务，至少一组要求正向提升。默认要求两侧硬门禁通过、逐组指标和限制都达标。一次有效拒绝不能改交另一组报告。
 - 自定义工作流使用 `rsi.variants(target, draft.id)` 取得受控的 `baseline`、`proposed` 及 `tests`。宿主负责把 `texts` 写入 CAS，对实际节点独立授权，核对真实回执与实验身份，按计划顺序提交 `HoldoutPair[]`。框架复核报告、血缘、检查点绑定和门禁。仅凭两份自报分数无法完成验收。嵌入方是信任边界，不接收来自 Agent 的任意实验臂或发布请求。
+
+## 由工作流定义验收规则
+
+原有数值路径保留版本和判定语义。工作流也可在受信 TypeScript 宿主登记一个确定性的同步规则。下面的示例要求至少一项原本失败的修复变为通过。两侧验证报告可以使用空的 `metrics`。真实修复需由宿主把受信验证器的退出状态、产物与执行回执绑定到报告。
+
+```ts
+const registered = rsi.registerRule(target, {
+  id: 'more-repairs',
+  revision: trustedModuleDigest,
+  allowFailedBaseline: true,
+  evaluate(pairs) {
+    return pairs.some(({baseline, proposed}) => !baseline.passed && proposed.passed)
+      ? { decision: 'accept', reason: 'more_repaired' }
+      : { decision: 'reject', reason: 'no_improvement' };
+  },
+});
+const holdouts = roster.map(({evalSpecDigest, ...item}) => ({
+  ...item, gate: {...registered, evalSpecDigest},
+}));
+```
+
+- `revision` 由宿主绑定模块、依赖和固定配置的完整摘要。登记摘要还覆盖目标、函数源码、名称、是否允许基线失败和 `requiredMetrics`。规则需无副作用，不得依赖可变闭包。提案、评审与发布进程分别登记相同代码。变更后不能沿用旧评审。客户端不能提供脚本、规则函数或通过结论。
+- 同一提案使用一种门禁。规则覆盖整份预登记名单。共用 `freezeComparison` 核验双方绑定、评测器、Memory、候选与报告归属，RSI 另核对检查点、覆盖范围和重复证据。规则只收到冻结的两侧 `passed` 和已核验的 `metrics`，看不到原文、日志或报告。不能借助规则绕过硬约束。
+- 提案侧必须全部通过硬验证。默认要求基线同样通过。显式设置 `allowFailedBaseline` 仅允许验证器确认的 `correctness_failed` 基线，超时、中止和缺少证据仍然阻断。可声明 `requiredMetrics`，逐对核对双方指标是否完整。规则使用静态小写原因码。报错、异步返回或非法结论记为拒绝，不能人工覆盖。规则在项目写事务外执行，提交前重新核对当前基线、规则身份及全部开发来源。
 
 ## 发布、固定和撤销
 
@@ -75,6 +128,10 @@ try {
 
 提名和计算摘要使用只读快照，写入提案前再次核对发布版本和全部来源。大型项目应在独立的宿主进程中离线提名，避免同步扫描历史占用工作流线程。提案和复核开销随匹配记录数增长，日常运行无需触发提名。
 
-[Workflow Host](workflow-host.md#选用已发布的-prompt-和-skill) 在原节点保留 `prompt` 等字段，添加 `release` 并填入发布结果的完整 `id`。嵌入宿主调用 `rsi.resolve(target, releaseId)`，将返回的 `texts` 写入运行 CAS，并对返回的 `node` 按原有策略准入和逐次审批。版本仅对原项目、工作流、角色及原始节点生效。没有自动跟随最新版本的别名。
+## 稳定指向与历史版本
 
-回滚须审批当前版本，用 `rsi.rollback(releaseId, {owner, reason})` 得到新的固定摘要。发布或回滚的响应丢失时，只要结果仍为当前版本，使用同一操作、摘要和审批记录重试就能获得原结果。已失效的固定摘要不能启动新运行。已有运行从自己的清单和 CAS 恢复，回滚不追溯改变在途审批。需要立即停止时取消受影响的运行。备份、恢复和权限沿用[项目库约定](workflow-memory.md#单机运行与恢复)。
+[Workflow Host](workflow-host.md#选用已发布的-prompt-和-skill) 支持跟随稳定版和固定历史版本。SDK 用 `rsi.select(target, 'stable')` 或 `rsi.select(target, {version: release.id})` 获得固定的 `releaseId`、`node` 和 `texts`。多个角色通过 `selectAll([{target,selector}, ...])` 在一个读事务中解析。原有 `resolve(target, releaseId)` 和裸摘要仍要求当前稳定指向相同。禁止把提案或其他目标的发布当成版本使用。新版本仅改变本目标的文本资产，宿主仍需对最终节点核准执行授权。
+
+- 通过 `rsi.rollback(head.id, {owner, reason})` 恢复上一份未撤销的版本，必要时恢复原始节点。回滚产生一条新记录，历史版本依然可以显式选用。
+- 通过 `rsi.revoke(release.id, {owner, reason})` 永久撤销一个已批准版本，同时使指向同一批准版本的回滚别名失效。其他独立批准的版本不受影响。若撤销对象当前仍为稳定版本，建议先回滚。要直接阻止跟随启动，必须在第三个参数明确传入当前稳定指向的完整摘要。阻止期间不能沿用基于该版本的评审发布，可通过回滚恢复。
+- 同一版本、操作和审批理由可重放。已有运行从自己的清单和 CAS 恢复，撤销和回滚不改写已开始的运行。需要立即停止时取消受影响的运行。备份、恢复和权限沿用[项目库约定](workflow-memory.md#单机运行与恢复)。

@@ -31,6 +31,18 @@ pnpm check       # Biome 格式与 lint 检查
 pnpm typecheck   # 严格 TypeScript 类型检查
 ```
 
+### 体验自主运行和工作台
+
+完成构建并通过隔离检查后，用 Python 3 启动[完整本机示例](examples/autonomous-runs/README.md)。
+
+```bash
+python3 examples/autonomous-runs/run.py --demo --open
+```
+
+在“成果”里展开两个输入的历史交付，在“运行”里给解析器修复补充建议，在“经验与改进”里查看历史方案与实测结果、对照验证和版本变更。示例使用确定性生成器，无需登录或 API 密钥。关闭工作台后可以按终端提示重新打开已有记录。
+
+在 Apple Silicon 上可运行[真实 Codex 和 Hindsight 编译优化示例](examples/native-compiler/README.md)。它用 Clang 编译三类 C++ 内核，在独立进程中校验结果并交替计时，支持无记忆对照、经验追溯、分支探索和独立留出验证。需要已有的 Codex 登录和本机 Hindsight，运行会消耗模型额度。
+
 ### 1. 运行原生 LangGraph 工单示例
 
 完成上面的构建后，在仓库根目录运行。在本机用仓库自带的工单导入和 Python 验证器跑一次；不需要 API Key，也不需要配置 A/B 实验。
@@ -55,6 +67,8 @@ node packages/cli/dist/bin.js run --config adf.yaml --data-dir "$state" --policy
 node packages/cli/dist/bin.js status --data-dir "$state" --policy owner-policy.json
 node packages/cli/dist/bin.js web --data-dir "$state" --policy owner-policy.json --open
 ```
+
+**体验同一工作流处理不同任务**　构建后运行 `python3 examples/autonomous-runs/run.py`。两个 Python 客户端分别优化一个 8 位栈程序，验证所有输入，返回指令数与可复用的工作台命令。加上 `--explore` 可从同一轮分别按产物和状态追加探索，查看收益、改动和验证明细。示例使用确定性优化规则，无需模型凭据。详见[任务输入与授权](docs/design/workflow-host.md#按任务绑定输入)。
 
 本机 Inspector 默认只读，只监听回环地址。需要审批或取消时分别加 `--allow-decisions`、`--allow-cancel`。Codex 还需明确指定受信可执行文件。配置、审批和恢复的例子见[本机 CLI](docs/design/workflow-host.md#workflow-host-cli)。AGY 尚未开放。
 
@@ -111,6 +125,7 @@ Workflow Host 只接受 `standard`。Agent 与 Candidate 分别核验所需 OS �
 - 当前架构与边界：[工作流架构](docs/architecture/overview.md)
 - 架构演进规划：[Goal 与 HyperAgent](docs/architecture/overview.md#goal-与-hyperagent) 将支持按目标选择和组合受信工作流，保留直接运行 Workflow 的入口。
 - 本机 CLI、配置与恢复：[本机运行指南](docs/design/workflow-host.md#workflow-host-cli)
+- 运行证据与投影见 [Run Archive](docs/design/run-archive.md) 和 [按需查阅原件](docs/design/workflow-memory.md#按需查阅归档原件)。
 - 可观测性：[工作流 OTel 指南](docs/engineering/tracing.md)
 - 历史 Driver / IR / RPC：[固定归档与复现方法](docs/engineering/legacy-archive.md)
 - 编码与可读性规范：[docs/engineering/coding-standards.md](docs/engineering/coding-standards.md)

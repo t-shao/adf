@@ -10,8 +10,10 @@ import {
   type PluginExecuteResult,
   type RunnerPlugin,
 } from '@adf/plugin-sdk';
-import { type AgentMemory, validMemoryPort } from './agent-memory.js';
+import { type AgentMemory, memoryPort, validMemoryPort } from './agent-memory.js';
 import { validateAgentBlob } from './agent-output.js';
+import { inlineArguments, inlineOutputs } from './codex-inline.js';
+import { archiveSession, codexFailure } from './codex-session.js';
 import { normalizeSafeRelative, pointers } from './process-envelope.js';
 
 export const DEFAULT_CODEX_TIMEOUT_MS = 300_000;
@@ -25,6 +27,7 @@ interface CodexOutput {
 }
 
 interface CodexConfig {
+  readonly archiveSession?: true;
   readonly memory?: unknown;
   readonly executable?: string;
   readonly sandbox?: 'read-only' | 'workspace-write';
@@ -34,6 +37,7 @@ interface CodexConfig {
   readonly skills?: CompiledEnvelope['skills'];
   readonly memories?: readonly AssetRef[];
   readonly inputFiles?: Readonly<Record<string, string>>;
+  readonly inline?: boolean;
   readonly stdinInputs?: readonly string[];
   readonly outputSpecs: Readonly<Record<string, CodexOutput>>;
   readonly successOutcome: string;
@@ -56,6 +60,7 @@ function validConfig(
 ): boolean {
   if (
     node.activationMode !== 'explicit' ||
+    (config.archiveSession !== undefined && config.archiveSession !== true) ||
     (config.memory !== undefined &&
       !validMemoryPort(node.inputs, config.inputFiles, config.stdinInputs)) ||
     (config.executable !== undefined &&
@@ -87,6 +92,16 @@ function validConfig(
       (!Number.isSafeInteger(config.timeoutMs) || config.timeoutMs <= 0)) ||
     !node.outcomes.includes(config.successOutcome) ||
     !config.outputSpecs ||
+    (config.inline !== undefined &&
+      (config.inline !== true ||
+        config.sandbox !== 'read-only' ||
+        !config.stdinInputs?.length ||
+        config.stdinInputs.length + Number(config.memory !== undefined) !==
+          Object.keys(node.inputs).length ||
+        config.stdinInputs.includes(memoryPort) ||
+        Object.keys(config.inputFiles ?? {}).length !== 0 ||
+        !Object.keys(config.outputSpecs).length ||
+        !Object.values(config.outputSpecs).every(spec => spec?.fromLastMessage === true))) ||
     Object.keys(config.outputSpecs).length !== Object.keys(node.outputs).length
   ) {
     return false;
@@ -135,7 +150,11 @@ function compile(input: PluginCompileInput, run?: AgentMemory): CompiledEnvelope
   if (!codexVersion) {
     throw new Error('Codex version not frozen by Runtime');
   }
+  const finalOutput = config.inline ? 'JSON field of the same name' : 'final message';
   const sections = [
+    config.inline
+      ? 'All inputs are supplied inline. Return an object with one string per declared output. Use raw contents without Markdown fences.'
+      : '',
     config.instructions ?? '',
     ...(config.promptRef ? [body(input, config.promptRef)] : []),
     ...(config.skills ?? []).map(ref => body(input, ref)),
@@ -149,7 +168,7 @@ function compile(input: PluginCompileInput, run?: AgentMemory): CompiledEnvelope
       .map(port => `Input ${port}: supplied inline below. Use these contents directly.`),
     ...Object.entries(config.outputSpecs).map(
       ([port, spec]) =>
-        `Output ${port}: ${spec.fromLastMessage ? 'final message' : normalizeSafeRelative(spec.relativePath)}`,
+        `Output ${port}: ${spec.fromLastMessage ? finalOutput : normalizeSafeRelative(spec.relativePath)}`,
     ),
   ];
   const envelope = {
@@ -215,16 +234,21 @@ async function collect(
   result: ManagedProcessResult,
   capabilities: ExecutionCapabilities,
 ): Promise<PluginExecuteResult> {
+  const config = configOf(envelope);
   if (result.exitCode !== 0 || result.signal || result.timedOut) {
-    return { status: 'failed', error: 'codex_process_failed' };
+    return { status: 'failed', error: codexFailure(result, config.archiveSession === true) };
   }
   try {
-    const config = configOf(envelope);
     const outputs: Record<string, ArtifactRef> = {};
+    const fields = config.inline
+      ? await inlineOutputs(Object.keys(config.outputSpecs), lastMessage, capabilities)
+      : undefined;
     for (const [port, spec] of Object.entries(config.outputSpecs)) {
-      const blob = await capabilities.putBlobFromWorkspace(
-        spec.fromLastMessage ? lastMessage : normalizeSafeRelative(spec.relativePath)!,
-      );
+      const blob = fields
+        ? await capabilities.putBlobBytes(fields.get(port)!)
+        : await capabilities.putBlobFromWorkspace(
+            spec.fromLastMessage ? lastMessage : normalizeSafeRelative(spec.relativePath)!,
+          );
       if (spec.fromLastMessage && blob.byteLength === 0) {
         throw new Error('Empty Codex final message');
       }
@@ -238,7 +262,11 @@ async function collect(
         meta: { codexVersion: String(envelope.payload.codexVersion) },
       };
     }
-    return { status: 'succeeded', outcome: config.successOutcome, outputs };
+    const session =
+      config.archiveSession && result.stdoutPreview
+        ? await archiveSession(result, envelope.envelopeDigest, capabilities)
+        : {};
+    return { status: 'succeeded', outcome: config.successOutcome, outputs, ...session };
   } catch (error) {
     return { status: 'failed', error: String(error) };
   }
@@ -278,6 +306,9 @@ async function execute(
   const stdin = config.stdinInputs?.length
     ? await stdinPrompt(envelope, config.stdinInputs, capabilities)
     : undefined;
+  const inlineArgs = config.inline
+    ? await inlineArguments(Object.keys(config.outputSpecs), capabilities)
+    : [];
   const server =
     memory && config.memory !== undefined
       ? await memory.start(envelope, capabilities.attemptId)
@@ -287,7 +318,9 @@ async function execute(
       executable: String(envelope.payload.executable),
       args: [
         'exec',
+        ...(config.archiveSession ? ['--json'] : []),
         ...(server ? ['-c', `mcp_servers.memory={url="${server.url}", required=true}`] : []),
+        ...inlineArgs,
         '--skip-git-repo-check',
         '--ephemeral',
         '--ignore-user-config',

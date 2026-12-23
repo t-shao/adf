@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { computeCanonicalDigest } from '@adf/kernel';
 import { expect, it } from 'vitest';
 import { loadHostPolicy } from '../src/policy.js';
 
@@ -28,14 +29,18 @@ it('rejects malformed or overbroad policy files without printing credential valu
     }
     writeFileSync(path, '{');
     expect(() => loadHostPolicy(path)).toThrow('Unable to read host policy JSON');
-    writeFileSync(
-      path,
-      JSON.stringify({
+    const source = JSON.stringify(
+      {
         trustedExecution: [],
         debugCredentials: { codex: { OPENAI_API_KEY: 'fixture' } },
-      }),
+      },
+      null,
+      2,
     );
-    expect(loadHostPolicy(path).debugCredentials).toStrictEqual({
+    writeFileSync(path, source);
+    const policy = loadHostPolicy(path);
+    expect(policy.sourceDigest).toBe(computeCanonicalDigest(source));
+    expect(policy.debugCredentials).toStrictEqual({
       codex: { OPENAI_API_KEY: 'fixture' },
     });
   } finally {

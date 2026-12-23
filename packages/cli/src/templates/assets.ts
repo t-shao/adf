@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ArtifactRef, AssetRef, ExecStepNode } from '@adf/kernel';
-import type { Revision } from '@adf/runtime/host';
+import type { ReleaseSelector } from '@adf/runtime/host';
 import { object, string } from './validation.js';
 
 export interface TemplateBlob {
@@ -16,15 +16,25 @@ export interface LocalTemplateFile {
 }
 
 export interface TemplateOptions {
-  /** The caller owns path resolution and authorization. Web must use uploaded bytes. */
+  /** Only the host resolves owner-configured files. */
   readonly readFile?: (path: string) => Uint8Array;
-  readonly resolveRelease?: (role: string, node: ExecStepNode, id: string) => Revision;
+  readonly registerRelease?: (role: string, selector: ReleaseSelector) => void;
+}
+
+export function templateInput(value: unknown, path: string) {
+  const input = object(value, path, ['text', 'path']);
+  if (Object.keys(input).length !== 1)
+    throw new Error(`${path}: specify exactly one of text or path`);
+  if (Object.hasOwn(input, 'text')) {
+    if (typeof input.text !== 'string') throw new Error(`${path}.text: expected a string`);
+    return { text: input.text };
+  }
+  return { path: string(input.path, `${path}.path`) };
 }
 
 export class TemplateAssets {
   readonly blobs = new Map<string, TemplateBlob>();
   readonly localFiles: LocalTemplateFile[] = [];
-  readonly releases: Record<string, string> = {};
 
   constructor(private readonly options: TemplateOptions) {}
 
@@ -47,24 +57,21 @@ export class TemplateAssets {
 
   pin(role: string, node: ExecStepNode, id: unknown): ExecStepNode {
     if (id === undefined) return node;
-    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id) || !this.options.resolveRelease)
-      throw new Error('Expected an owner-resolved RSI release digest');
-    const revision = this.options.resolveRelease(role, node, id);
-    for (const text of revision.texts) this.text(text);
-    this.releases[role] = id;
-    return revision.node;
+    const pinned = typeof id === 'string' ? id : object(id, 'release', ['version']).version;
+    if (
+      !this.options.registerRelease ||
+      typeof pinned !== 'string' ||
+      (id !== 'stable' && !/^[a-f0-9]{64}$/.test(pinned))
+    )
+      throw new Error('Expected an owner-resolved RSI release');
+    this.options.registerRelease(role, typeof id === 'string' ? id : { version: pinned });
+    return node;
   }
 
   input(value: unknown, path: string): string {
-    const input = object(value, path, ['text', 'path']);
-    if (Object.keys(input).length !== 1) {
-      throw new Error(`${path}: specify exactly one of text or path`);
-    }
-    if (Object.hasOwn(input, 'text')) {
-      if (typeof input.text !== 'string') throw new Error(`${path}.text: expected a string`);
-      return this.text(input.text);
-    }
-    const localPath = string(input.path, `${path}.path`);
+    const input = templateInput(value, path);
+    if (input.text !== undefined) return this.text(input.text);
+    const localPath = input.path;
     if (!this.options.readFile) {
       throw new Error(`${path}: local file requires a file resolver (${localPath})`);
     }

@@ -50,6 +50,12 @@ export const WORKFLOW_VERSION = 'adf.workflow/v1';
 
 export interface Capabilities {
   readonly workflow?: typeof WORKFLOW_VERSION;
+  readonly tasks?: 'adf.task/v1';
+  readonly guidance?: 'adf.guidance/v1';
+  readonly rounds?: 'adf.rounds/v1';
+  readonly exploration?: 'adf.exploration/v1';
+  readonly views?: 'adf.view/v1';
+  readonly analysis?: 'adf.analysis/v1';
   readonly blobStaging: boolean;
   readonly preview: boolean;
   readonly durableExecution: boolean;

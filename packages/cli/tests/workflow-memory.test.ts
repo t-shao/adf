@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
@@ -11,65 +11,12 @@ import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { generatorNode } from '../src/templates/workflow.js';
 import { inspectorSnapshot } from '../src/web/inspector.js';
+import { readCatalog } from '../src/web/ui/approval.js';
+import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
+import { Workspace } from '../src/workspace.js';
 
-const topics = ['parser'];
-const copy = (input: string, output: string) => ({
-  executable: '/bin/cp',
-  args: [`{{input.${input}}}`, `{{output.${output}}}`],
-});
-
-function fixture(
-  root: string,
-  verify = { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
-) {
-  const executable = join(root, 'codex');
-  const credentials = join(root, 'login');
-  mkdirSync(credentials, { mode: 0o700 });
-  writeFileSync(join(credentials, 'auth.json'), 'synthetic-noncredential', { mode: 0o600 });
-  const script = `#!/bin/sh
-if [ "$1" = "--version" ]; then echo 'codex-cli 0.174.0'; exit 0; fi
-test ! -e adfMemory || exit 10
-case "$*" in
-  *"details-only"*|*"memory.sqlite"*) exit 11 ;;
-esac
-if test -f diagnosis; then
-  case "$*" in
-    *"mcp_servers.memory="*"prior repair"*) printf 'fixed' > candidate ;;
-    *) exit 12 ;;
-  esac
-else
-  printf 'diagnosis' > diagnosis
-fi
-`;
-  writeFileSync(executable, script, { mode: 0o700 });
-  const generator = { runner: 'codex', executable, memory: { topics }, memories: ['static'] };
-  const workflow = {
-    template: 'bug-triage',
-    input: { text: 'broken' },
-    budget: { maxIterations: 1 },
-    reproduce: copy('source', 'reproduction'),
-    diagnose: { ...generator, prompt: 'Diagnose the problem.' },
-    fix: { ...generator, prompt: 'Fix the problem.' },
-    verify,
-  };
-  const config = join(root, 'workflow.yaml');
-  const policyPath = join(root, 'policy.json');
-  const nodes = bugTriageExecutionNodes(workflow, new TemplateAssets({}));
-  const memory = { project: 'parser', directory: join(root, 'project'), topics };
-  const policy = {
-    trustedExecution: Object.values(nodes).map(node => ({
-      runner: node.runner,
-      nodeDigest: digest(node),
-    })),
-    debugCredentials: { codex: { CODEX_HOME: credentials } },
-    memory,
-  };
-  writeFileSync(config, JSON.stringify(workflow));
-  writeFileSync(policyPath, JSON.stringify(policy));
-  const options = { policyPath, runners: { codex: { executable } }, dataDir: join(root, 'run') };
-  return { config, options, policy, workflow };
-}
+import { copy, fixture, topics } from './memory-fixture.js';
 
 it('[os-agent] requires a separate node grant and keeps the approved Skill across rollback', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-rsi-cli-'));
@@ -117,7 +64,7 @@ esac
         },
         holdouts: [syntheticHoldout()],
       });
-      const put = (release: string) =>
+      const put = (release: string | { version: string }) =>
         writeFileSync(
           config,
           JSON.stringify({ ...workflow, diagnose: { ...workflow.diagnose, release } }),
@@ -143,8 +90,79 @@ esac
       const visible = inspectorSnapshot(waiting);
       expect(visible.releases).toEqual(waiting.releases);
       expect(JSON.stringify(visible)).not.toContain('failing token');
-      rsi.rollback(release.id, decision);
+      const grants = { run: false, decide: false, cancel: false, resume: false };
+      const snapshot = await new Workbench(options, grants).read('current', true);
+      expect(snapshot).toMatchObject({
+        phase: 'waiting_approval',
+        releases: { diagnose: release.id },
+        memory: {
+          roles: expect.arrayContaining([
+            expect.objectContaining({ role: 'diagnose', entries: 1 }),
+          ]),
+        },
+      });
+      expect(snapshot).not.toHaveProperty('review');
+      for (const secret of [
+        root,
+        'failing token',
+        'parser feedback',
+        'details-only',
+        'synthetic-noncredential',
+      ])
+        expect(JSON.stringify(snapshot)).not.toContain(secret);
+      const inspector = new Workbench(options, { ...grants, decide: true });
+      const actionable = await inspector.read('current', true);
+      expect(actionable.review).toMatchObject({
+        agent: {
+          skills: [expect.stringContaining('Include the token offset.')],
+          memories: expect.arrayContaining([expect.stringContaining('details-only')]),
+        },
+      });
+      const approval = actionable.review;
+      if (!approval || !('agent' in approval)) throw new Error('Expected an agent approval');
+      const { agent } = approval;
+      const catalog = readCatalog(agent);
+      expect(catalog?.entries).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('details-only') }),
+      ]);
+      expect(catalog?.raw).toBe(agent.memories.at(-1));
+      const approvalWithContext = (context: object) => {
+        const view = JSON.parse(catalog!.raw);
+        view.entries[0].context = context;
+        return readCatalog({ ...agent, memories: [JSON.stringify(view)] });
+      };
+      const context = { proposal: 'Compare tiles', metrics: { columns: 96 } };
+      expect(approvalWithContext(context)?.entries[0]?.context).toEqual(context);
+      expect(approvalWithContext({ proposal: {} })).toBeUndefined();
+      expect(approvalWithContext({ metrics: { columns: 'private text' } })).toBeUndefined();
+      expect(approvalWithContext({ prompt: 'unexpected' })).toBeUndefined();
+      expect(readCatalog({ ...agent, inputs: [] })).toBeUndefined();
+      expect(
+        readCatalog({ ...agent, memories: [...agent.memories, 'other format'] }),
+      ).toBeUndefined();
+      const program = readFileSync(executable, 'utf8');
+      writeFileSync(executable, program.replace('exit 22', 'exit 23'));
+      expect((await inspector.dashboard()).runs[0]?.phase).toBe('unavailable');
+      await expect(inspector.read('current', true)).rejects.toThrow(/policy changed/);
+      await expect(
+        inspector.act('current', 'decide', {
+          key: 'changed',
+          approval: waiting.approval!.id!,
+          decision: 'approve',
+        }),
+      ).rejects.toThrow(/policy changed/);
+      writeFileSync(executable, program);
+      expect((await inspector.read('current', true)).review).toEqual(actionable.review);
+      const rollback = rsi.rollback(release.id, decision);
       await expect(start('stale')).rejects.toThrow(/inactive/);
+      put({ version: release.id });
+      const pinned = await start('pinned');
+      expect(pinned.releases).toEqual(waiting.releases);
+      put('stable');
+      expect((await start('stable')).releases).toEqual({ diagnose: rollback.id });
+      rsi.revoke(release.id, decision);
+      put({ version: release.id });
+      await expect(start('revoked')).rejects.toThrow(/Revoked/);
       expect(await executeWorkflowHost({ ...options, action: 'status' })).toEqual(waiting);
       const next = await executeWorkflowHost({
         ...options,
@@ -158,6 +176,79 @@ esac
       project.close();
     }
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 45000);
+
+it('[os-agent] follows a stable release on new tasks and checks the frozen authority on resume after revocation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-stable-'));
+  const { config, workflow, policy, options } = fixture(root);
+  const project = MemoryHost.open(policy.memory);
+  try {
+    const { diagnose } = bugTriageExecutionNodes(workflow, new TemplateAssets({}));
+    const target = { workflow: workflow.template, role: 'diagnose', node: diagnose };
+    await project.observe({
+      partition: 'development',
+      workflow: target.workflow,
+      role: target.role,
+      topics,
+      runId: 'prior',
+      taskDigest: digest('prior'),
+      reportDigest: digest('report'),
+      fact: 'prior issue',
+      summary: 'observed',
+    });
+    const { rsi } = project;
+    const draft = rsi.propose({
+      target,
+      topics,
+      basis: 'observations',
+      summary: 'locate the file',
+      change: { kind: 'prompt', text: 'Locate the file.' },
+      holdouts: [syntheticHoldout()],
+    });
+    const review = rsi.review(draft.id, [syntheticPair(draft.tests[0]!)]);
+    const decision = { owner: 'fixture', reason: 'explicit release' };
+    const release = rsi.publish(review.id, decision);
+    policy.trustedExecution.push({
+      runner: diagnose.runner,
+      nodeDigest: digest(rsi.select(target, 'stable').node),
+    });
+    writeFileSync(options.policyPath, JSON.stringify(policy));
+    writeFileSync(
+      config,
+      JSON.stringify({ ...workflow, diagnose: { ...workflow.diagnose, release: 'stable' } }),
+    );
+    const registry = join(root, 'registry.json');
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        repair: { config, policy: options.policyPath, runners: options.runners, task: {} },
+      }),
+    );
+    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const submit = (key: string) => workspace.write(writer => writer.submit('repair', key));
+    const original = await submit('a');
+    expect(original.status.approval?.value).toMatchObject({ prompt: 'Locate the file.' });
+    rsi.revoke(release.id, decision, release.id);
+    await expect(submit('blocked')).rejects.toThrow(/Revoked/);
+    expect(await submit('a')).toEqual(original);
+    const approval = original.status.approval!.id!;
+    const resumed = await workspace.write(writer =>
+      writer.decide(original.runId, approval, 'approve', 'decide'),
+    );
+    expect(resumed).toMatchObject({
+      status: 'waiting_approval',
+      releases: { diagnose: release.id },
+    });
+    const rollback = rsi.rollback(release.id, decision);
+    const next = await submit('b');
+    expect(next.status.releases).toEqual({ diagnose: rollback.id });
+    expect(next.status.approval?.value).toMatchObject({ prompt: workflow.diagnose.prompt });
+    expect(next.status.task!.revision).not.toBe(original.status.task!.revision);
+    expect(workspace.runs()).toHaveLength(2);
+  } finally {
+    project.close();
     rmSync(root, { recursive: true, force: true });
   }
 }, 45000);
@@ -387,17 +478,25 @@ it.each([
   45000,
 );
 
-it('[os-agent] [os-candidate] freezes compiler inputs across iterations and shares each verified result with new runs', async () => {
+it.each([false, true])(
+  '[os-agent] [os-candidate] freezes compiler inputs and shares verified results with new runs (originals %s)',
+  compilerArchive,
+  45000,
+);
+
+async function compilerArchive(originals: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'adf-memory-compiler-'));
   try {
     const executable = join(root, 'codex-fixture');
     const config = join(root, 'workflow.yaml');
     const policyPath = join(root, 'owner.json');
+    const ports = ['candidate', 'report', 'strategy'];
     const memory = {
       project: 'parser',
       directory: join(root, 'project'),
       topics,
       strategyMetrics: ['trim-newline'],
+      ...(originals && { sources: [{ workflow: 'compiler-opt', role: 'generate', ports }] }),
     };
     writeFileSync(
       executable,
@@ -407,6 +506,7 @@ if cat "${memory.directory}/memory.sqlite" >/dev/null 2>&1; then exit 1; fi
 case "$*" in
   *"mcp_servers.memory="*|*"Development memory"*) exit 2 ;;
 esac
+printf 'Try trimming a newline.' > codex-last-message.txt
 if test -f incumbent; then
   printf 'parsed' > candidate
 else
@@ -429,7 +529,13 @@ result.write_text(json.dumps({
       template: 'compiler-opt',
       input: { text: 'parsed  ' },
       budget: { maxIterations: 2 },
-      generator: { runner: 'codex', executable, prompt: 'Minimize size.', memory: { topics } },
+      generator: {
+        runner: 'codex',
+        executable,
+        prompt: 'Minimize size.',
+        ...(originals && { strategy: true }),
+        memory: { topics, ...(originals && { sources: ports }) },
+      },
       evalSpec: {
         metric: 'size',
         direction: 'minimize',
@@ -471,7 +577,23 @@ result.write_text(json.dumps({
     const concurrent = await start('concurrent');
     expect(concurrent.memory?.roles.generate?.entries).toBe(1);
     expect(JSON.stringify(concurrent.approval?.value)).toContain('size=7');
-    expect(JSON.stringify(concurrent.approval?.value)).not.toContain('verifier text');
+    const memoryPreview = concurrent.approval!.value as { memories: string[] };
+    const catalog = JSON.parse(memoryPreview.memories[0]!);
+    expect(JSON.stringify(catalog.entries)).not.toMatch(/verifier text|Try trimming|unapproved/);
+    if (originals) {
+      expect(catalog.catalog).toContain('M1.R2 report');
+      expect(catalog.catalog).not.toContain('Try trimming');
+      expect(catalog.materials).toMatchObject({
+        'M1.R1': { port: 'candidate', text: 'parsed\n' },
+        'M1.R2': { port: 'report', text: expect.any(String) },
+        'M1.R3': { port: 'strategy', text: 'Try trimming a newline.' },
+      });
+      expect(JSON.parse(catalog.materials['M1.R2'].text)).toMatchObject({ metrics: { size: 7 } });
+      expect(catalog.materials['M1.R2'].digest).toBe(catalog.entries[0].sources[0].reportDigest);
+    } else {
+      expect(catalog.materials).toBeUndefined();
+      expect(JSON.stringify(concurrent.approval?.value)).not.toContain('verifier text');
+    }
     const done = await approve(midway.approval!.id!);
     expect(done.status).toBe('budget_exhausted');
     expect(done.memory).toEqual(initial.memory);
@@ -483,7 +605,7 @@ result.write_text(json.dumps({
     const next = await start('next');
     expect(next.memory?.roles.generate?.entries).toBe(2);
     expect(JSON.stringify(next.approval?.value)).toContain('trim-newline');
-    expect(JSON.stringify(next.approval?.value)).not.toContain('unapproved');
+    if (!originals) expect(JSON.stringify(next.approval?.value)).not.toContain('unapproved');
     const project = MemoryHost.open(memory);
     try {
       const facts = project.exportDevelopment({
@@ -496,6 +618,7 @@ result.write_text(json.dumps({
         measurement: { hardPassed: true, metric: 'size', direction: 'minimize', value: 6 },
         evalSpecDigest: steps.evalSpec.digest,
       });
+      expect(JSON.stringify(facts)).not.toMatch(/verifier text|Try trimming|unapproved/);
       expect(facts.documents[1]?.document.implementation).toBeUndefined();
       expect(project.inspect(facts.documents[1]!.id).evalSpecDigest).toBe(steps.evalSpec.digest);
     } finally {
@@ -510,4 +633,4 @@ result.write_text(json.dumps({
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 45000);
+}

@@ -30,6 +30,8 @@ describe('durable receipts', () => {
   it('persists claim, completion and revision-bound decisions across fresh processes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-receipts-'));
     const path = join(dir, 'rx.sqlite');
+    // Six separate processes exercise durability. Only load storage in each child.
+    const moduleUrl = new URL('../dist/storage/receipt-store.js', import.meta.url).href;
     const run = (code: string) => {
       const result = spawnSync(
         process.execPath,
@@ -37,7 +39,7 @@ describe('durable receipts', () => {
           '--input-type=module',
           '-e',
           `
-        import { ReceiptStore } from ${JSON.stringify(new URL('../src/storage/receipt-store.ts', import.meta.url).href)};
+        import { ReceiptStore } from ${JSON.stringify(moduleUrl)};
         import assert from 'node:assert/strict';
         const db = new ReceiptStore(${JSON.stringify(path)});
         const b = ${JSON.stringify(binding)};
@@ -70,6 +72,17 @@ describe('durable receipts', () => {
           truncated:false, entries:['not_confirmed'],
         });
       `);
+      run(`
+        const inbox = db.guidance('target', ['generate'], true);
+        inbox.send({key:'issue',text:'Try the other order'});
+        assert.equal(inbox.claim('generate', 'target20').length, 1);
+      `);
+      run(`
+        const inbox = db.guidance('target', ['generate']);
+        assert.equal(inbox.claim('generate', 'target20')[0].text, 'Try the other order');
+        assert.equal(inbox.read().messages[0].state, 'uncertain');
+        assert.deepEqual(inbox.claim('generate', 'next'), []);
+      `);
       run("assert.equal(db.claimTask(b).state, 'new');");
       run(`
         assert.equal(db.claimTask(b).state, 'pending');
@@ -82,6 +95,10 @@ describe('durable receipts', () => {
       `);
       run(`
         assert.deepEqual(db.claimTask(b), {state:'completed',id:b.key,result:{a:2,b:1}});
+        assert.deepEqual(db.taskKeys().slice(-3), ['target20','other0',b.key]);
+        assert.deepEqual(db.completedResult(b.key), {a:2,b:1});
+        assert.equal(db.completedResult('target20'), undefined);
+        assert.deepEqual(db.launches('target'), []);
         db.finishTask(b, {a:2,b:1});
         assert.throws(() => db.finishTask(b, 4), /conflict/);
         assert.equal(db.readDecision(b, 'r1'), 'accept');
