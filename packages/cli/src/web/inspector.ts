@@ -18,17 +18,13 @@ import { Workbench } from './workbench.js';
 const page = readFileSync(new URL('./static/inspector.html', import.meta.url));
 const stylesheet = readFileSync(new URL('./static/style.css', import.meta.url));
 function asset(path: string) {
-  if (path === '/analysis/model.js')
-    return {
-      content: readFileSync(new URL('../analysis/model.js', import.meta.url)),
-      type: 'text/javascript; charset=utf-8',
-    };
   if (path === '/') return { content: page, type: 'text/html; charset=utf-8' };
   if (path === '/style.css') return { content: stylesheet, type: 'text/css; charset=utf-8' };
-  if (!/^\/ui\/[a-z-]+\.js$/.test(path)) return;
+  const shared = path === '/analysis/model.js' || path === '/templates/presentation.js';
+  if (!shared && !/^\/ui\/[a-z-]+\.js$/.test(path)) return;
   try {
     return {
-      content: readFileSync(new URL(`.${path}`, import.meta.url)),
+      content: readFileSync(new URL(shared ? `..${path}` : `.${path}`, import.meta.url)),
       type: 'text/javascript; charset=utf-8',
     };
   } catch {

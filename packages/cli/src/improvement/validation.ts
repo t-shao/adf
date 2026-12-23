@@ -100,14 +100,6 @@ export function journal(rsi: RsiReader, { target }: Source) {
   return rsi.history(target).map(({ id, at }) => ({ ...rsi.inspect(id), at }));
 }
 
-export interface Approval {
-  scope: string;
-  action: 'publish' | 'revoke' | 'rollback';
-  id: string;
-  reason: string;
-  blockStable?: string;
-}
-
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 

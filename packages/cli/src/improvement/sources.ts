@@ -8,20 +8,12 @@ import {
   loadHostPolicy,
   type MemoryHost,
   type MemoryPolicy,
-  type MemorySelection,
   type RsiTarget,
 } from '@adf/runtime/host';
-import type { ReportLink, RunCatalog } from '../analysis/catalog.js';
+import type { RunCatalog } from '../analysis/catalog.js';
 import { readWorkflow } from '../workflow-definition.js';
 import { profileFiles, type Workspace } from '../workspace.js';
-
-export interface Scope extends MemorySelection {
-  sources?: readonly string[];
-  id: string;
-  profile: string;
-  title: string;
-  external: boolean;
-}
+import type { Origin, Scope } from './model.js';
 
 export interface Source {
   scope: Scope;
@@ -108,12 +100,6 @@ export function feedbackSource(
     previous ??= source.summary;
   }
   throw new RpcFault('stale_conflict');
-}
-
-export interface Origin {
-  origin?: string;
-  reportDigest: string;
-  evidence?: ReportLink;
 }
 
 /** Batch by visible run. Keep private attempt IDs out of public Memory and RSI views. */

@@ -1,6 +1,4 @@
-import type { AssetDetails, Releases } from '../../improvement/releases.js';
-import type { Approval } from '../../improvement/validation.js';
-import type { Dashboard } from '../contracts.js';
+import type { Approval, AssetDetails, Dashboard, Releases } from '../contracts.js';
 import { explain } from './client.js';
 import { confirmText, dismiss, show } from './dialogs.js';
 import { button, el, empty, fold, link, writeButton } from './elements.js';
@@ -151,7 +149,7 @@ function proof(data: Dashboard, details: AssetDetails) {
         evidence.kind === 'correction' && el('span', 'muted', '人工纠正 · '),
         originLink(data, origin?.id, evidence.evidence),
         origin && ' · ',
-        feedbackSummary(evidence.summary, origin?.labels),
+        feedbackSummary(evidence.summary, origin),
       ),
     );
   }

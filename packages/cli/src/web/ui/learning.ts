@@ -1,5 +1,5 @@
-import type { FeedbackChange, Learning, LearningPage } from '../../improvement/memory.js';
-import type { Dashboard } from '../contracts.js';
+import { roleName } from '../../templates/presentation.js';
+import type { Dashboard, FeedbackChange, Learning, LearningPage } from '../contracts.js';
 import { confirmText } from './dialogs.js';
 import { el, empty, fold, icon, link, writeButton } from './elements.js';
 import {
@@ -12,7 +12,7 @@ import {
   sourceName,
   usage,
 } from './experience.js';
-import { number, steps } from './language.js';
+import { number } from './language.js';
 import { feedbackSummary, materialName, scenarioLabel } from './memory-text.js';
 import { type ReleaseActions, releasePage, reviewStatus } from './releases.js';
 import { strategyNote } from './rounds.js';
@@ -128,6 +128,7 @@ function storage(page: LearningPage, rows: RecordRow[], id: string) {
 function sharedDetails(
   item: RecordRow,
   labels: Dashboard['runs'][number]['labels'],
+  workflow: string,
   features?: string[],
 ) {
   if (item.kind !== 'fact') return;
@@ -136,7 +137,9 @@ function sharedDetails(
   const strategy = proposal
     ? { source: 'agent' as const, text: proposal }
     : item.evidence?.strategy;
-  const originals = item.materialPorts?.map(port => labels?.[port]?.label ?? materialName(port));
+  const originals = item.materialPorts?.map(
+    port => labels?.[port]?.label ?? materialName(port, workflow),
+  );
   const shared = [
     '评测结果',
     features?.length && '特征',
@@ -209,7 +212,7 @@ function feedback(
   const context = el('div', 'inline', originLink(data, item.origin, item.evidence, target));
   const summary = correction
     ? item.fact
-    : [name, result ?? feedbackSummary(item.summary, run?.labels), strategies?.join('、')]
+    : [name, result ?? feedbackSummary(item.summary, run), strategies?.join('、')]
         .filter(Boolean)
         .join(' · ');
   if (data.grants.feedback && data.access === 'write')
@@ -239,13 +242,13 @@ function feedback(
         el(
           'strong',
           '',
-          standalone ? feedbackSummary(item.summary) : name,
+          standalone ? feedbackSummary(item.summary, page.scope) : name,
           item.state === 'unknown' && el('small', 'warning', status.label),
         ),
         !standalone &&
           (result
             ? el('span', verified ? 'outcome-good' : 'outcome-bad', result)
-            : el('span', 'muted', feedbackSummary(item.summary, run?.labels))),
+            : el('span', 'muted', feedbackSummary(item.summary, run))),
         !standalone && el('span', 'feedback-source', note || '本轮未附说明'),
         page.recent &&
           page.recent.runs > 0 &&
@@ -254,10 +257,9 @@ function feedback(
   const details = fold(
     header,
     `feedback-${item.id}`,
-    sharedDetails(item, run?.labels, strategies),
+    sharedDetails(item, run?.labels, page.scope.workflow, strategies),
     appearances && usage(data, page.scope.id, item.id, appearances),
-    item.previous &&
-      el('p', 'muted', '被纠正的记录 · ', feedbackSummary(item.previous, run?.labels)),
+    item.previous && el('p', 'muted', '被纠正的记录 · ', feedbackSummary(item.previous, run)),
     item.state === 'unknown' && el('p', 'warning', status.detail),
     developer && el('p', 'source-note', '记录指纹 · ', el('code', '', item.id)),
     context,
@@ -277,14 +279,10 @@ function path(page: LearningPage, offset = 0) {
 
 type Tab = 'all' | 'reviews' | 'versions';
 
-function roleName(role: string) {
-  return steps[role as keyof typeof steps] ?? role;
-}
-
 function chooseScope(view: LearningPage, tab: Tab) {
   const { scope } = view;
   const options = view.options.map(
-    source => [source.id, `${source.title} · ${roleName(source.role)}`] as const,
+    source => [source.id, `${source.title} · ${roleName(source.role, source.workflow)}`] as const,
   );
   const choose = select('工作流和角色', options, scope.id);
   choose.title = scope.topics.join(' · ');
@@ -303,7 +301,7 @@ function historyRoles(view: LearningPage, history: NonNullable<LearningPage['his
     const anchor = link(
       via(`learning/${id}/${history.run}`, returnPath(location.hash)),
       'role-link',
-      roleName(role),
+      roleName(role, view.scope.workflow),
       count !== undefined && el('span', 'muted', `查阅 ${count} 次`),
     );
     if (id === view.scope.id) anchor.setAttribute('aria-current', 'page');

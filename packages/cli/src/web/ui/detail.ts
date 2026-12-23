@@ -3,7 +3,7 @@ import type { Dashboard, Output, RoundEvidence, RunDetail, Stage } from '../cont
 import { agentPreview } from './approval.js';
 import { trend } from './chart.js';
 import { badge, button, el, fold, icon, link, writeButton } from './elements.js';
-import { finalGeneration, type SendSuggestion, suggest, suggestionHistory } from './guidance.js';
+import { type SendSuggestion, suggest, suggestionHistory } from './guidance.js';
 import {
   baselineComparison,
   currentRound,
@@ -118,7 +118,7 @@ function review(run: RunDetail, operations: Operations, data: Dashboard, preview
     panel.append(el('div', 'diagnosis', preview?.text ?? '正在读取诊断内容…'));
   } else {
     panel.append(agentPreview(item.agent, run));
-    if (finalGeneration(run)) {
+    if (run.guidance?.finalCall) {
       panel.append(
         el(
           'p',
@@ -278,13 +278,15 @@ export function runPage(
   if (
     inbox &&
     !inbox.closed &&
-    !finalGeneration(run) &&
+    !inbox.finalCall &&
     data.access === 'write' &&
     data.grants.guidance
   ) {
     const label =
       run.phase === 'waiting_approval' && run.stage !== 'review' ? '给后续调用建议' : '提供建议';
-    menu.append(writeButton(label, () => suggest(inbox, ops.suggest), 'button small', 'plus'));
+    menu.append(
+      writeButton(label, () => suggest(inbox, run.workflow, ops.suggest), 'button small', 'plus'),
+    );
   }
   if (run.canCancel && !run.phase.startsWith('cancel_'))
     menu.append(
@@ -364,6 +366,6 @@ export function runPage(
         '查看经验内容与查阅记录',
       ),
     );
-  if (inbox?.messages.length) page.append(suggestionHistory(inbox));
+  if (inbox?.messages.length) page.append(suggestionHistory(inbox, run.workflow));
   return page;
 }

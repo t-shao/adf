@@ -2,7 +2,7 @@ import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { commandRunner, generatorIds, reviewAgent } from '@adf/runtime/host';
 import { outcome } from '../analysis/model.js';
 import { templateInput } from '../templates/assets.js';
-import { parseWorkflowTemplate } from '../templates/registry.js';
+import { finalGeneration, parseWorkflowTemplate } from '../templates/registry.js';
 import { choice, object } from '../templates/validation.js';
 import {
   type WorkflowHostStatus,
@@ -147,6 +147,7 @@ export function detail(run: ViewedRun, grants: Grants): RunDetail {
       ? {
           guidance: {
             ...status.guidance,
+            ...(finalGeneration(summary, status.guidance.roles) && { finalCall: true }),
             messages: status.guidance.messages.map(({ text, ...item }) =>
               grants.guidance ? { text, ...item } : item,
             ),

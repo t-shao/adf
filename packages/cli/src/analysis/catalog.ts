@@ -8,7 +8,7 @@ import { type WorkflowOwner as Owner, WorkflowInspector } from '../workflow-host
 import { Workspace } from '../workspace.js';
 import { analyze, type Observation } from './ability.js';
 import { query, type View } from './model.js';
-import type { Phase, RunSummary } from './run.js';
+import type { Phase, ReportLink, RunSummary } from './run.js';
 
 type Inspected = Awaited<ReturnType<WorkflowInspector['read']>>;
 type ViewedRun = Inspected & { summary: RunSummary };
@@ -16,14 +16,6 @@ interface Binding {
   runId?: string;
   owner: Owner;
   base: Pick<RunSummary, 'id' | 'title' | 'profile' | 'updated' | 'registered' | 'rerunOf'>;
-}
-
-export interface ReportLink {
-  round: number;
-  passed: boolean;
-  delivered?: true;
-  score?: number;
-  strategy?: NonNullable<RoundEvidence['strategy']>;
 }
 
 /** Match exact verification attempts. Digest-only legacy sources must be unique. */

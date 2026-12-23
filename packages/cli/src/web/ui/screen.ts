@@ -1,6 +1,5 @@
-import type { Analysis } from '../../analysis/ability.js';
 import { baseView, type Scalar, type View } from '../../analysis/model.js';
-import type { Comparison, Dashboard, RunDetail } from '../contracts.js';
+import type { Analysis, Comparison, Dashboard, RunDetail } from '../contracts.js';
 import { type client, explain, RequestError } from './client.js';
 import { pair } from './compare.js';
 import { decode } from './files.js';

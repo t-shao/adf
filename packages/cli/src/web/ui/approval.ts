@@ -1,3 +1,4 @@
+import { inputName } from '../../templates/presentation.js';
 import type { AgentPreview, RunSummary } from '../contracts.js';
 import { el, fold, icon } from './elements.js';
 import {
@@ -10,17 +11,6 @@ import {
   sourceLabel,
   uncertaintyLabel,
 } from './memory-text.js';
-
-const inputNames: Record<string, string> = {
-  baseline: '基线文件',
-  source: '原始输入',
-  reproduction: '复现记录',
-  diagnosis: '诊断',
-  previous: '上轮修复',
-  incumbent: '当前最佳方案',
-  adfGuidance: '本次建议',
-  adfMemory: '经验目录',
-};
 
 const kinds = { fact: '评测事实', correction: '人工纠正', suggestion: '模型归纳' };
 interface Advice {
@@ -127,7 +117,7 @@ function catalogDetails(
       ? readingText(advice.text, run.labels)
       : entry.kind === 'correction'
         ? entry.text
-        : feedbackSummary(source, run.labels);
+        : feedbackSummary(source, run);
     const scenario = scenarioLabel(entry.context?.metrics, run.labels);
     const parts = advice && guidance(summary);
     const heading = el(
@@ -170,7 +160,7 @@ function catalogDetails(
         );
       item.append(
         fold(
-          `可查阅原件 · ${materialName(material.port)}`,
+          `可查阅原件 · ${materialName(material.port, run.workflow)}`,
           `approval-${id}`,
           el('pre', '', material.text),
         ),
@@ -190,7 +180,7 @@ function catalogDetails(
 }
 
 export function agentPreview(agent: AgentPreview, run: RunSummary) {
-  const inputs = agent.inputs.map(port => inputNames[port] ?? port);
+  const inputs = agent.inputs.map(port => inputName(port, run.workflow));
   const permission =
     agent.permissions === 'workspace-write'
       ? '可修改工作区文件'

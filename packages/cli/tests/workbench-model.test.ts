@@ -1,13 +1,14 @@
 import type { StateSnapshot } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
+import { inputName, materialName, roleName } from '../src/templates/presentation.js';
+import { finalGeneration } from '../src/templates/registry.js';
 import type { Experience, RunDetail, StepEvidence } from '../src/web/contracts.js';
 import { compare, detail, summarize, type ViewedRun } from '../src/web/projection.js';
 import { rounds, tickIndexes, tickLabels } from '../src/web/ui/chart.js';
 import { insights, pair } from '../src/web/ui/compare.js';
 import { stepState } from '../src/web/ui/detail.js';
-import { broaderComparisons, inRoundOrder, readCount } from '../src/web/ui/experience.js';
+import { inRoundOrder, primaryInsights, readCount } from '../src/web/ui/experience.js';
 import { decode, downloadName, tableData } from '../src/web/ui/files.js';
-import { finalGeneration } from '../src/web/ui/guidance.js';
 import {
   baselineComparison,
   description,
@@ -394,6 +395,12 @@ it('keeps custom identifiers and metrics without guessing a repair workflow or a
   expect(
     description({ id: 'generic', title: '', phase: 'verified', workflow: 'artifact-check' }),
   ).toBe('结果已通过验证。');
+  expect(roleName('generate', summary.workflow)).toBe('generate');
+  expect(inputName('previous', summary.workflow)).toBe('previous');
+  expect(materialName('candidate', summary.workflow)).toBe('candidate');
+  expect(inputName('constructor', 'compiler-opt')).toBe('constructor');
+  expect(roleName('diagnose', 'bug-triage')).toBe('分析原因');
+  expect(materialName('report', 'compiler-opt')).toBe('评测原文');
   expect(workflowInfo('toString').name).toBe('toString');
   expect(description(summary)).toContain('图集占用减少 50 KiB（100%）');
   expect(filterRuns([summary], { query: 'asset-validation', status: 'all' })).toEqual([summary]);
@@ -443,15 +450,11 @@ it('keeps advice available to other roles and suppresses only a prepared final g
     canCancel: false,
     canResume: false,
   };
-  expect(finalGeneration(current)).toBe(true);
-  expect(finalGeneration({ ...current, limit: 3 })).toBe(false);
-  expect(finalGeneration({ ...current, workflow: 'custom' })).toBe(false);
-  expect(
-    finalGeneration({
-      ...current,
-      guidance: { ...current.guidance!, roles: ['generate', 'review'] },
-    }),
-  ).toBe(false);
+  const roles = current.guidance!.roles;
+  expect(finalGeneration(current, roles)).toBe(true);
+  expect(finalGeneration({ ...current, limit: 3 }, roles)).toBe(false);
+  expect(finalGeneration({ ...current, workflow: 'custom' }, roles)).toBe(false);
+  expect(finalGeneration(current, ['generate', 'review'])).toBe(false);
 });
 
 it('pairs only explicit readings in one report and preserves a measured zero', () => {
@@ -497,22 +500,25 @@ it('keeps owner text intact while making standard assessment summaries and multi
     rate: { label: '吞吐量', unit: '次' },
     'adf.strategy.tiling': { label: '分块' },
   };
-  expect(feedbackSummary('passed. rate=0 (maximize). tiling', labels)).toBe(
-    '验证通过 · 吞吐量 0次 · 分块',
-  );
-  expect(feedbackSummary('Repair 0123456789ab verification result was reject.')).toBe(
-    '修复未通过验证',
-  );
-  expect(feedbackSummary('Candidate abcdef012345 passed. rate=3.142857 (maximize).', labels)).toBe(
-    '验证通过 · 吞吐量 3.14次',
-  );
+  const compiler = { workflow: 'compiler-opt', labels };
+  const summary = 'passed. rate=0 (maximize). tiling';
+  expect(feedbackSummary(summary, { workflow: 'other', labels })).toBe(summary);
+  expect(feedbackSummary(summary, compiler)).toBe('验证通过 · 吞吐量 0次 · 分块');
+  expect(
+    feedbackSummary('Repair 0123456789ab verification result was reject.', {
+      workflow: 'bug-triage',
+    }),
+  ).toBe('修复未通过验证');
+  expect(
+    feedbackSummary('Candidate abcdef012345 passed. rate=3.142857 (maximize).', compiler),
+  ).toBe('验证通过 · 吞吐量 3.14次');
   for (const text of [
     'Trial passed. Keep all checks.',
     'passed. custom',
     'rate=3.142857',
     '说明 <script>',
   ]) {
-    expect(feedbackSummary(text, labels)).toBe(text);
+    expect(feedbackSummary(text, compiler)).toBe(text);
   }
   expect(readingText('tiling 2.3456789x · size=2.333333', labels)).toBe(
     '分块 ≈2.35x · size=2.333333',
@@ -558,8 +564,11 @@ it('surfaces broader comparisons without discarding independent or conflicting e
   const independent = comparison('different test', 'other', 'small');
   const conflict = comparison('alternative', 'small', 'medium', 'large');
   const input = [earlier, independent, broader, conflict];
-  expect(broaderComparisons(input)).toEqual([independent, broader, conflict]);
+  expect(primaryInsights(input)).toEqual([independent, broader, conflict]);
   expect(input[0]).toBe(earlier);
+  const note = comparison('【适用场景】甲【优先尝试】乙【需要谨慎】丙【如何验证】丁', 'one');
+  expect(primaryInsights([note, independent])).toEqual([independent]);
+  expect(primaryInsights([note])).toEqual([note]);
 });
 
 it('presents a complete strategy comparison without treating an old score or incomplete text as advice', () => {

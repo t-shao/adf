@@ -1,35 +1,16 @@
-import type { Guidance, RunDetail } from '../contracts.js';
+import { roleName as recipient } from '../../templates/presentation.js';
+import type { Guidance } from '../contracts.js';
 import { RequestError } from './client.js';
 import { dismiss, show } from './dialogs.js';
 import { button, el, fold } from './elements.js';
-import { currentRound, time } from './language.js';
+import { time } from './language.js';
 import { select } from './view-editor.js';
 
 export type SendSuggestion = (role: string, text: string, key: string) => Promise<void>;
 
-export function recipient(role: string) {
-  if (role === 'generate') return '生成方案';
-  if (role === 'diagnose') return '分析原因';
-  if (role === 'fix') return '生成修复';
-  return role;
-}
-
-/** A prepared final generation has no further recipient in the built-in optimization loop. */
-export function finalGeneration(run: RunDetail) {
-  const roles = run.guidance?.roles;
-  return (
-    run.workflow === 'compiler-opt' &&
-    run.phase === 'waiting_approval' &&
-    run.stage === 'generate' &&
-    roles?.length === 1 &&
-    roles[0] === 'generate' &&
-    Boolean(run.limit && currentRound(run) === run.limit)
-  );
-}
-
-export function suggest(inbox: Guidance, send: SendSuggestion) {
+export function suggest(inbox: Guidance, workflow: string | undefined, send: SendSuggestion) {
   const roles = inbox.roles.map(
-    (role, index) => [role, recipient(role) + (index ? '' : '（默认）')] as const,
+    (role, index) => [role, recipient(role, workflow) + (index ? '' : '（默认）')] as const,
   );
   const role = select('接收角色', roles, inbox.roles[0]!);
   const input = el('textarea');
@@ -46,7 +27,7 @@ export function suggest(inbox: Guidance, send: SendSuggestion) {
     el('p', 'muted', '仅用于下一次尚未准备输入的调用。已在执行或等待审批的调用不会改变。'),
     roles.length > 1
       ? el('label', '', '接收角色', role)
-      : el('p', '', '接收角色　', recipient(role.value)),
+      : el('p', '', '接收角色　', recipient(role.value, workflow)),
     el('label', '', '建议内容', input),
     error,
     el('div', 'view-actions', cancel, commit),
@@ -97,7 +78,7 @@ const names = {
   uncertain: '待核实',
 };
 
-export function suggestionHistory(inbox: Guidance) {
+export function suggestionHistory(inbox: Guidance, workflow: string | undefined) {
   const rows = inbox.messages.map(item =>
     el(
       'li',
@@ -105,7 +86,7 @@ export function suggestionHistory(inbox: Guidance) {
       el(
         'div',
         'inline',
-        el('strong', '', recipient(item.role)),
+        el('strong', '', recipient(item.role, workflow)),
         item.call ? `第 ${item.call} 次调用 · ` : undefined,
         names[item.state],
         el('small', 'muted', time(item.created, 'full')),

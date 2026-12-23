@@ -1,5 +1,9 @@
 import { outcome as deliveryOutcome } from '../../analysis/model.js';
-import type { Phase, RunDetail, RunSummary, Stage } from '../contracts.js';
+import { generates, steps, workflowInfo } from '../../templates/presentation.js';
+
+export { steps, workflowInfo } from '../../templates/presentation.js';
+
+import type { Phase, RunDetail, RunSummary } from '../contracts.js';
 
 export const percent = new Intl.NumberFormat('zh-CN', {
   style: 'percent',
@@ -9,42 +13,6 @@ export function averageChange(gain: number) {
   if (gain === 0) return '平均持平';
   return `平均${gain > 0 ? '改善' : '下降'} ${percent.format(Math.abs(gain))}`;
 }
-
-// Localized display hints only. Unknown workflows keep their owner-supplied identity.
-export function workflowInfo(id?: string): {
-  name: string;
-  icon: 'opt' | 'fix' | 'file';
-  stages: Stage[];
-  diagnosis?: boolean;
-} {
-  if (id === 'compiler-opt')
-    return {
-      name: '程序优化',
-      icon: 'opt',
-      stages: ['prepare', 'generate', 'evaluate', 'select', 'consume'],
-    };
-  if (id === 'bug-triage')
-    return {
-      name: '问题修复',
-      icon: 'fix',
-      stages: ['reproduce', 'diagnose', 'review', 'fix', 'verify'],
-      diagnosis: true,
-    };
-  return { name: id || '任务详情', icon: 'file', stages: [] };
-}
-
-export const steps = {
-  reproduce: '复现问题',
-  diagnose: '分析原因',
-  review: '确认诊断',
-  fix: '生成修复',
-  verify: '验证修复',
-  prepare: '准备基线',
-  generate: '生成方案',
-  evaluate: '评测方案',
-  select: '选择最优',
-  consume: '交付结果',
-} satisfies Record<Stage, string>;
 
 export const phases = {
   waiting_approval: ['待确认', 'wait'],
@@ -177,8 +145,7 @@ export function inProgress(run: RunSummary) {
 
 /** Generation and repair increment the completed round count only when the node returns. */
 export function currentRound(run: RunSummary) {
-  const generating = run.stage === 'fix' || run.stage === 'generate';
-  if (generating && inProgress(run)) return (run.iteration ?? 0) + 1;
+  if (generates(run.stage) && inProgress(run)) return (run.iteration ?? 0) + 1;
   return run.iteration;
 }
 

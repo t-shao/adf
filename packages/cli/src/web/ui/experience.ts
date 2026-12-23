@@ -1,5 +1,4 @@
-import type { Appearance, Insight, LearningPage } from '../../improvement/memory.js';
-import type { Dashboard, RunSummary } from '../contracts.js';
+import type { Appearance, Dashboard, Insight, LearningPage, RunSummary } from '../contracts.js';
 import { button, el, fold, icon, link } from './elements.js';
 import { help } from './help.js';
 import { measure, metricName, title } from './language.js';
@@ -106,7 +105,7 @@ function references(data: Dashboard, sources: Reference[]) {
     const run = data.runs.find(row => row.id === source.origin);
     const result = resultLabel(run, source.evidence);
     if (!run) {
-      const summary = feedbackSummary(source.summary);
+      const summary = source.summary;
       const id = source.recordId;
       list.append(
         el(
@@ -132,7 +131,7 @@ function references(data: Dashboard, sources: Reference[]) {
         'li',
         '',
         destination,
-        el('span', 'source-result', result ?? feedbackSummary(source.summary, run?.labels)),
+        el('span', 'source-result', result ?? feedbackSummary(source.summary, run)),
       ),
     );
   }
@@ -234,8 +233,10 @@ function insight(data: Dashboard, scope: string, item: Insight) {
 
 // Prefer comparisons that incorporate more of the same evidence. A different set of
 // sources stays visible. The other readings remain available in their original form.
-export function broaderComparisons(lessons: Insight[]) {
-  const conditional = lessons.filter(item => item.crossInput);
+export function primaryInsights(insights: Insight[]) {
+  const comparisons = insights.filter(item => item.sources.length > 1);
+  const conditional = comparisons.filter(item => item.crossInput);
+  if (!conditional.length) return comparisons.length ? comparisons : insights;
   const reports = conditional.map(item => new Set(item.sources.map(source => source.reportDigest)));
   return conditional.filter(
     (item, index) =>
@@ -249,26 +250,18 @@ export function broaderComparisons(lessons: Insight[]) {
 
 export function insights(data: Dashboard, page: LearningPage, recent: Recent) {
   const { insights, runs, incomplete } = recent;
-  const lessons = insights.filter(item => guidance(item.text));
-  const comparisons = lessons.filter(item => item.sources.length > 1);
-  const conditional = broaderComparisons(comparisons);
-  const primary = [conditional, comparisons, lessons].find(group => group.length) ?? insights;
+  const primary = primaryInsights(insights);
   const section = el(
     'section',
     'experience-section model-notes',
-    memoryHeading(
-      'insights',
-      lessons.length ? '下一次可以怎么试' : '模型归纳',
-      `${primary.length} 条`,
+    memoryHeading('insights', '下一次可以怎么试', `${primary.length} 条`, [
       [
-        [
-          '建议来源',
-          `模型根据历史方案和实测结果归纳。这里只列出最近 ${runs} 次运行中能核对来源的建议。`,
-        ],
-        ['适用范围', '建议的可信度默认未评估。换了输入，需要重新验证。'],
-        ['如何核对', '从来源查看原方案。点「助手查阅」查看哪些任务读过建议。'],
+        '建议来源',
+        `模型根据历史方案和实测结果归纳。这里只列出最近 ${runs} 次运行中能核对来源的建议。`,
       ],
-    ),
+      ['适用范围', '建议的可信度默认未评估。换了输入，需要重新验证。'],
+      ['如何核对', '从来源查看原方案。点「助手查阅」查看哪些任务读过建议。'],
+    ]),
     incomplete && el('p', 'warning', '部分历史资料无法核对，仅显示能追溯到当前记录的归纳。'),
   );
   const more = fold(`再看 ${primary.length - 2} 条`, 'more-insights');
@@ -279,7 +272,7 @@ export function insights(data: Dashboard, page: LearningPage, recent: Recent) {
   if (primary.length > 2) section.append(more);
   const secondary = insights.filter(item => !primary.includes(item));
   if (secondary.length) {
-    const title = secondary.every(item => item.sources.length === 1 && guidance(item.text))
+    const title = secondary.every(item => item.sources.length === 1)
       ? '仅有单一来源的建议'
       : '其他历史建议';
     const other = fold(`${title} · ${secondary.length} 条`, 'other-insights');
@@ -305,7 +298,7 @@ function catalogEntry(data: Dashboard, history: History, item: History['entries'
     ? (parts?.scenario ?? reading)
     : item.kind === 'correction'
       ? item.text
-      : feedbackSummary(first?.summary ?? item.summary, run?.labels);
+      : feedbackSummary(first?.summary ?? item.summary, run);
   const header = el(
     'span',
     'round-heading',
@@ -355,7 +348,11 @@ function catalogEntry(data: Dashboard, history: History, item: History['entries'
         el(
           'span',
           'material-heading',
-          el('strong', '', run?.labels?.[material.port]?.label ?? materialName(material.port)),
+          el(
+            'strong',
+            '',
+            run?.labels?.[material.port]?.label ?? materialName(material.port, run?.workflow),
+          ),
           el(
             'span',
             material.reads ? 'round-win' : 'muted',

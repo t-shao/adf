@@ -1,6 +1,7 @@
 import { computeCanonicalDigest as digest, type ExecStepNode } from '@adf/kernel';
 import { type BoundWorkflow, compilerSpec, type RoundReader } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
+import type { RunSummary } from '../analysis/run.js';
 import type { TemplateAssets } from './assets.js';
 import { bugTriageExecutionNodes } from './bug-triage.js';
 import { compilerOptExecution } from './compiler-opt.js';
@@ -123,4 +124,16 @@ export function roundInspector(workflow: BoundWorkflow, reader: RoundReader, run
     verify: (values: unknown) => reader.compiler(values, spec, steps),
     seed: (values: StateSnapshot['values']) => reader.seed(values.baseline),
   };
+}
+
+/** A prepared last generation cannot receive another message in this template. */
+export function finalGeneration(run: RunSummary, roles: readonly string[]) {
+  return (
+    run.workflow === 'compiler-opt' &&
+    run.phase === 'waiting_approval' &&
+    run.stage === 'generate' &&
+    roles.length === 1 &&
+    roles[0] === 'generate' &&
+    (run.iteration ?? 0) + 1 === run.limit
+  );
 }

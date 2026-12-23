@@ -97,10 +97,10 @@ function fixture(barrier = false) {
   return { root, registry, workspace, policy, config };
 }
 
-async function serve(app: Workbench) {
+async function serve(app: Workbench, dispatch = inspectorRequest) {
   const token = randomUUID();
   const server = createServer((request, response) => {
-    void inspectorRequest(request, response, { hosts: [host], token, workbench: app });
+    void dispatch(request, response, { hosts: [host], token, workbench: app });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -126,6 +126,28 @@ async function serve(app: Workbench) {
   const dashboard = async (): Promise<Dashboard> => (await get()).json();
   return { origin, url, get, post, dashboard };
 }
+
+it('serves the compiled browser dependency graph without exposing host modules', async () => {
+  const url = new URL('../dist/web/inspector.js', import.meta.url);
+  const built: typeof import('../src/web/inspector.js') = await import(url.href);
+  const { workspace, registry } = fixture();
+  const { origin } = await serve(
+    new Workbench(new Workspace(workspace, registry, true), readonly),
+    built.inspectorRequest,
+  );
+  const files = new Set(['/ui/app.js']);
+  for (const path of files) {
+    const response = await fetch(origin + path);
+    expect(response.status, path).toBe(200);
+    const script = await response.text();
+    for (const [, specifier] of script.matchAll(/from ['"]([^'"]+)['"]/g)) {
+      expect(specifier).toMatch(/^\./);
+      files.add(new URL(specifier!, response.url).pathname);
+    }
+  }
+  expect(files.has('/templates/presentation.js')).toBe(true);
+  expect((await fetch(`${origin}/templates/registry.js`)).status).toBe(404);
+});
 
 it('does not initialize a read-only directory or dispatch invalid, stale or unauthorized work', async () => {
   const { root, workspace, registry, policy, config } = fixture();

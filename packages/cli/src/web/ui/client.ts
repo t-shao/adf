@@ -1,9 +1,17 @@
-import type { Analysis } from '../../analysis/ability.js';
 import type { SavedView, Scalar, View } from '../../analysis/model.js';
-import type { FeedbackChange, Learning, LearningQuery } from '../../improvement/memory.js';
-import type { AssetDetails } from '../../improvement/releases.js';
-import type { Approval } from '../../improvement/validation.js';
-import type { Comparison, Dashboard, Exploration, Preset, RunDetail } from '../contracts.js';
+import type {
+  Analysis,
+  Approval,
+  AssetDetails,
+  Comparison,
+  Dashboard,
+  Exploration,
+  FeedbackChange,
+  Learning,
+  LearningQuery,
+  Preset,
+  RunDetail,
+} from '../contracts.js';
 
 export class RequestError extends Error {
   constructor(

@@ -5,13 +5,13 @@ import { RpcFault } from '@adf/protocol';
 import { type FeedbackDocument, MemoryHost, type readMemoryCatalog } from '@adf/runtime/host';
 import type { RunCatalog } from '../analysis/catalog.js';
 import type { Workspace } from '../workspace.js';
+import type { Appearance, Insight, Learning, LearningQuery, Scope } from './model.js';
 import { releases } from './releases.js';
 import {
   feedbackSource,
   matches,
   ReportLinks,
   resolveScope,
-  type Scope,
   type Source,
   sources,
 } from './sources.js';
@@ -123,22 +123,6 @@ async function snapshot(catalog: RunCatalog, selection: Source, run: string, lin
   };
 }
 
-export interface Appearance {
-  run: string;
-  entry: string;
-  reads: number;
-  partial: boolean;
-}
-
-export interface Insight {
-  crossInput?: true | undefined;
-  key: string;
-  text: string;
-  uncertainty: Entry['uncertainty'];
-  sources: ReturnType<typeof sourceLinks>;
-  appearances: Appearance[];
-}
-
 // A snapshot is historical. On the current page an inference must still have
 // all its sources, in the same scope, with a confirmed write for each of them.
 function sourceVerifier(project: Reader, scope: Scope) {
@@ -247,19 +231,13 @@ async function recentActivity(
   return { runs: recent.length, incomplete, uses, insights: [...insights.values()] };
 }
 
-export interface LearningQuery {
-  scope?: string;
-  run?: string;
-  offset?: number;
-}
-
 export const pageSize = 25;
 export async function readLearning(
   workspace: Workspace,
   catalog: RunCatalog,
   query: LearningQuery,
   validations?: Validations,
-) {
+): Promise<Learning> {
   const { scope: id, run, offset = 0 } = query;
   if (
     Object.keys(query).some(key => !['scope', 'run', 'offset'].includes(key)) ||
@@ -315,15 +293,6 @@ export async function readLearning(
     project?.close();
   }
 }
-export type Learning = Awaited<ReturnType<typeof readLearning>>;
-export type LearningPage = Extract<Learning, { scope: Scope }>;
-export interface FeedbackChange {
-  scope: string;
-  id: string;
-  action: 'correct' | 'retract';
-  text: string;
-}
-
 /** A correction inherits its original scope. No caller can write an evaluation or strategy. */
 export async function reviseFeedback(workspace: Workspace, body: Record<string, unknown>) {
   const { action, scope: requested, id, text } = body;

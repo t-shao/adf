@@ -1,5 +1,8 @@
-import type { LearningPage } from '../../improvement/memory.js';
-import type { RunSummary } from '../contracts.js';
+import { legacyFeedback } from '../../templates/presentation.js';
+import type { LearningPage, RunSummary } from '../contracts.js';
+
+export { materialName } from '../../templates/presentation.js';
+
 import { number } from './language.js';
 
 const uncertainty = { low: '低', medium: '中', high: '高', unknown: '未知' };
@@ -28,19 +31,13 @@ function strategyName(key: string, labels: Labels) {
   return labels?.[`adf.strategy.${key}`]?.label ?? key;
 }
 
-// A display aid for the compact summaries produced by workflow/feedback.ts.
-// Never infer a verdict from arbitrary prose, or use the preview as evidence.
-export function feedbackSummary(summary: string, labels?: Labels) {
-  const repair = /^Repair [0-9a-f]{12} verification result was (pass|reject)\.$/.exec(summary);
-  if (repair) return repair[1] === 'pass' ? '修复通过验证' : '修复未通过验证';
-  const fact =
-    /^(?:Candidate [0-9a-f]{12} )?(passed|rejected|[a-z_]+_failed)\.(?: ([\w.-]{1,64})=([+\-\d.eE]+) \((?:maximize|minimize)\)\.)?(?: ([a-z][a-z0-9-]*(?:, [a-z][a-z0-9-]*)*))?$/.exec(
-      summary,
-    );
-  if (!fact || (!summary.startsWith('Candidate ') && !fact[2])) return summary;
-  const [, verdict, key, value, tags] = fact;
+export function feedbackSummary(summary: string, run?: Pick<RunSummary, 'workflow' | 'labels'>) {
+  const fact = legacyFeedback(run?.workflow, summary);
+  if (!fact) return summary;
+  const { label, key, value, tags } = fact;
+  const labels = run?.labels;
   const metric = key ? labels?.[key] : undefined;
-  const parts = [verdict === 'passed' ? '验证通过' : '未通过验证'];
+  const parts = [label];
   if (key && value) {
     if (!Number.isFinite(Number(value))) return summary;
     parts.push(`${metric?.label ?? key} ${number(Number(value))}${metric?.unit ?? ''}`);
@@ -106,17 +103,4 @@ export function scenarioLabel(metrics?: Context['metrics'], labels?: Labels) {
       return `${field?.label ?? name} ${number(value)}${field?.unit ?? ''}`;
     })
     .join(' · ');
-}
-
-const materialNames: Record<string, string> = {
-  candidate: '候选方案',
-  strategy: '方案说明',
-  report: '评测原文',
-  reproduction: '复现记录',
-  diagnosis: '诊断原文',
-  regression: '回归测试记录',
-};
-
-export function materialName(port: string) {
-  return Object.hasOwn(materialNames, port) ? materialNames[port]! : port;
 }

@@ -1,8 +1,8 @@
+import { roleName as recipient } from '../../templates/presentation.js';
 import type { Exploration, RoundEvidence, RunDetail } from '../contracts.js';
 import { RequestError } from './client.js';
 import { dismiss, show } from './dialogs.js';
 import { button, el } from './elements.js';
-import { recipient } from './guidance.js';
 import { fromHere } from './routes.js';
 import { select } from './view-editor.js';
 
@@ -33,7 +33,7 @@ export function explore(
   const role = roles
     ? select(
         '接收角色',
-        roles.map(id => [id, recipient(id)] as const),
+        roles.map(id => [id, recipient(id, run.workflow)] as const),
         roles[0]!,
       )
     : undefined;

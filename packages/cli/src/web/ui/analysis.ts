@@ -1,6 +1,5 @@
-import type { Analysis } from '../../analysis/ability.js';
 import { group, type Scalar, type View } from '../../analysis/model.js';
-import type { RunSummary } from '../contracts.js';
+import type { Analysis, RunSummary } from '../contracts.js';
 import { button, el, fact, fold, heading, link } from './elements.js';
 import { averageChange, measure, percent } from './language.js';
 import { fromHere } from './routes.js';

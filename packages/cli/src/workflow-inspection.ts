@@ -7,42 +7,11 @@ import {
   type RoundSource,
 } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
+import { type History, type Stage, type StepEvidence, stages } from './analysis/run.js';
 import type { ForkPoint } from './exploration.js';
 import { roundInspector, templateBindings } from './templates/registry.js';
 import type { Descriptor, Fingerprints } from './workflow-definition.js';
 import type { WorkflowManifest } from './workflow-directory.js';
-
-const stages = [
-  'reproduce',
-  'diagnose',
-  'review',
-  'fix',
-  'verify',
-  'prepare',
-  'generate',
-  'evaluate',
-  'select',
-  'consume',
-] as const;
-export type Stage = (typeof stages)[number];
-
-export interface StepEvidence {
-  stage: Stage;
-  at?: string;
-  /** Wall time between adjacent checkpoints, including any wait for a decision. */
-  intervalMs?: number;
-  round?: number;
-  result: 'completed' | 'declined' | 'aborted' | 'failed' | 'passed' | 'approved' | 'invalid';
-  reviewed?: boolean;
-  score?: number;
-  best?: number;
-}
-
-export interface History {
-  events: StepEvidence[];
-  partial: boolean;
-  rounds?: RoundEvidence[];
-}
 
 export function publishedRound(history: History | undefined, sha: string) {
   return (

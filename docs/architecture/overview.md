@@ -104,6 +104,12 @@ Python 和 CLI 按配置名提交输入、元数据与预算。首次初始化�
 
 旧 Driver、IR 和检查点的复现方法见[固定归档](../engineering/legacy-archive.md)。
 
+### 工作台与工作流的边界
+
+浏览器通过 [工作台契约](../../packages/cli/src/web/contracts.ts) 和 [经验与版本视图](../../packages/cli/src/improvement/model.ts) 读取宿主投影。共用的[分析计算](../../packages/cli/src/analysis/model.ts)和[模板展示信息](../../packages/cli/src/templates/presentation.ts)只处理数据。具体工作流的阶段说明、端口名称和历史摘要格式集中在模板侧。未识别的工作流保留原始名称和正文。宿主判断当前调用是否还能收到指导，实际执行始终重新核验授权。
+
+新增本机模板还需注册受信节点及图适配。展示信息不会创建执行入口，也不会修改已冻结的运行清单。
+
 ## Goal 与 HyperAgent
 
 **演进规划，尚未开放。** 用户可以继续直接执行指定的 Workflow。对于有明确验收条件、但需要根据中间结果选择下一步的任务，计划提供可选的目标驱动入口。指定 Goal 不会默认生成新图。

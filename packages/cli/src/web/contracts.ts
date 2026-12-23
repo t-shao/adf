@@ -1,10 +1,9 @@
 import type { SavedView } from '../analysis/model.js';
-import type { RunSummary } from '../analysis/run.js';
+import type { History, RunSummary } from '../analysis/run.js';
 /** JSON boundary. Browser modules import only these types, never host runtime objects. */
 import type { ForkMode, ForkRequest } from '../exploration.js';
-import type { History } from '../workflow-inspection.js';
 
-export type { History, Stage, StepEvidence } from '../workflow-inspection.js';
+export type { History, Stage, StepEvidence } from '../analysis/run.js';
 export type RoundEvidence = NonNullable<History['rounds']>[number];
 export type { Phase, RunSummary } from '../analysis/run.js';
 export type Action = 'run' | 'decide' | 'cancel' | 'resume';
@@ -93,6 +92,7 @@ export interface Output {
 }
 
 export interface Guidance {
+  finalCall?: true;
   closed: boolean;
   roles: readonly string[];
   messages: {
@@ -133,3 +133,16 @@ export interface Comparison {
   };
   delta?: number;
 }
+
+export type { Analysis } from '../analysis/ability.js';
+export type {
+  Appearance,
+  Approval,
+  AssetDetails,
+  FeedbackChange,
+  Insight,
+  Learning,
+  LearningPage,
+  LearningQuery,
+  Releases,
+} from '../improvement/model.js';

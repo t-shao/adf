@@ -1,3 +1,4 @@
+import { explanations, generates } from '../../templates/presentation.js';
 import type { History, RunDetail, StepEvidence } from '../contracts.js';
 import { trend } from './chart.js';
 import { button, el, fact, icon, iconButton } from './elements.js';
@@ -12,19 +13,6 @@ const results = {
   declined: '已拒绝',
   invalid: '无有效成绩',
 };
-const explanations = {
-  reproduce: '按照预设重现问题，记录可复查的输入。',
-  diagnose: '分析复现结果，生成诊断建议。',
-  review: '由使用者确认诊断，再决定是否继续修复。',
-  fix: '根据诊断和已有修复记录生成候选文件。',
-  verify: '使用预设的验证规则检查本轮文件。',
-  prepare: '固定本次运行的输入，作为后续各轮的起点。',
-  generate: '根据原始输入和已有最佳方案生成候选文件。',
-  evaluate: '先核对候选结果是否正确，只有通过验证的成绩才能参与选择。',
-  select: '按目标方向选取最佳有效方案。成绩相同时保留较早的方案。',
-  consume: '核对交付文件与最佳方案的内容一致。',
-};
-
 export function groups(history: History) {
   const result: { round?: number; indexes: number[] }[] = [];
   for (const [index, event] of history.events.entries()) {
@@ -120,13 +108,7 @@ export function initialStep(events: StepEvidence[], saved?: StepEvidence) {
     if (index >= 0) return index;
   }
   const last = events.at(-1);
-  if (
-    last &&
-    (last.result === 'declined' ||
-      last.result === 'aborted' ||
-      last.stage === 'fix' ||
-      last.stage === 'generate')
-  )
+  if (last && (last.result === 'declined' || last.result === 'aborted' || generates(last.stage)))
     return events.length - 1;
   const assessment = events.findLastIndex(
     event => event.stage === 'evaluate' || event.stage === 'verify',

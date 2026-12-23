@@ -3,6 +3,7 @@ import { RpcFault } from '@adf/protocol';
 import { MemoryHost, type RsiProposal } from '@adf/runtime/host';
 import type { RunCatalog } from '../analysis/catalog.js';
 import type { Workspace } from '../workspace.js';
+import type { AssetDetails, Releases } from './model.js';
 import { feedbackSource, ReportLinks, resolveScope, type Source } from './sources.js';
 import {
   journal,
@@ -65,7 +66,7 @@ function summary(log: Log, proposal: Draft, rsi: RsiReader, source: Source, head
 }
 
 /** Small read model. Detailed text and provenance are loaded only on request. */
-export function releases(rsi: RsiReader, source: Source, validations: Validations) {
+export function releases(rsi: RsiReader, source: Source, validations: Validations): Releases {
   const log = journal(rsi, source);
   const versions = log.flatMap(row => {
     if (row.kind !== 'publish' && row.kind !== 'rollback') return [];
@@ -138,7 +139,7 @@ export async function readChange(
   validations: Validations,
   catalog: RunCatalog,
   query: Record<string, unknown>,
-) {
+): Promise<AssetDetails> {
   const { scope, id } = query;
   if (Object.keys(query).length !== 2 || typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id))
     throw new RpcFault('invalid_params');
@@ -194,6 +195,3 @@ export async function readChange(
     project.close();
   }
 }
-
-export type AssetDetails = Awaited<ReturnType<typeof readChange>>;
-export type Releases = ReturnType<typeof releases>;
