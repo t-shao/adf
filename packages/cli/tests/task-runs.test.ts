@@ -18,6 +18,13 @@ import { ownerProfiles, Workspace } from '../src/workspace.js';
 const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 const demo = fileURLToPath(new URL('../../../examples/autonomous-runs/run.py', import.meta.url));
 
+it('preserves only reproducible counterexamples in the example verifiers', () => {
+  const checks = fileURLToPath(
+    new URL('../../../examples/test_counterexamples.py', import.meta.url),
+  );
+  execFileSync(hostPython(), ['-I', checks], { stdio: 'pipe' });
+});
+
 function directory() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'adf-submission-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));

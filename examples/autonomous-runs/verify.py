@@ -27,14 +27,20 @@ baseline = (entry if entry.exists() else reference).read_text().split()
 program = candidate.read_text().split()
 total = int(tests.read_text())
 matched = 0
+example = None
 for value in range(total):
     try:
-        if evaluate(baseline, value) == evaluate(program, value):
+        expected = evaluate(baseline, value)
+        observed = evaluate(program, value)
+        if expected == observed:
             matched += 1
+        elif example is None:
+            example = f"Counterexample: x={value} expected={expected} observed={observed}"
     except ValueError:
         break
 passed = matched == total
 report.with_name("equivalence.txt").write_text(
+    (f"{example}\n" if example else "") +
     f"Equivalent results: {matched}/{total}\nOriginal: {len(baseline)} instructions\n"
     f"Candidate: {len(program)} instructions\n")
 metrics = {"instructions": len(program), "baseline": len(baseline),
@@ -49,5 +55,5 @@ report.write_text(json.dumps({
     "hardGatePassed": passed,
     "metrics": metrics,
     "diagnosticsRelativePath": "handoff/equivalence.txt",
-    "summary": "Exhaustive 8-bit equivalence",
+    "summary": example or "Exhaustive 8-bit equivalence",
 }))

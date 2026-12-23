@@ -11,12 +11,17 @@ FIXED = "[A-Za-z][A-Za-z0-9_]*"
 
 def counterexample(pattern):
     if pattern not in (BROKEN, LETTERS, FIXED):
-        return "未知规则"
-    for char in [chr(code) for code in range(128)] + ["é", "字", "𝟙"]:
-        letter = char.isascii() and char.isalpha()
-        for token, valid in ((char, letter), ("a" + char, letter or char in "_0123456789")):
-            if bool(re.fullmatch(pattern, token)) != valid:
-                return token
+        raise ValueError("Unknown rule")
+    alphabet = [chr(code) for code in range(128)] + ["é", "字", "𝟙"]
+    # Shortest token first. A single leading letter isolates the suffix rule.
+    for prefix in ("", "a"):
+        for char in alphabet:
+            letter = char.isascii() and char.isalpha()
+            valid = letter or (prefix == "a" and char in "_0123456789")
+            token = prefix + char
+            accepted = bool(re.fullmatch(pattern, token))
+            if accepted != valid:
+                return token, valid, accepted
     return None
 
 
@@ -25,7 +30,17 @@ def reproduce():
     failing = counterexample(pattern)
     if not failing or pattern not in (BROKEN, LETTERS):
         raise ValueError("Expected a reproducible tokenizer defect")
-    Path("reproduction").write_text(f"规则 {pattern} 错误地接受了 {failing!r}。")
+    Path("reproduction").write_text(f"规则 {pattern} 错误地接受了 {failing[0]!r}。")
+
+
+def verify(pattern):
+    if pattern not in (BROKEN, LETTERS, FIXED):
+        return False, "未知规则，无法核对。"
+    failure = counterexample(pattern)
+    if not failure:
+        return True, "已检查首字符和后续字符，未发现反例。"
+    token, valid, accepted = failure
+    return False, f"Counterexample: token={token!r} expected={valid} observed={accepted}"
 
 
 def simulate():
@@ -47,7 +62,9 @@ if __name__ == "__main__":
     if sys.argv[1] == "reproduce":
         reproduce()
     elif sys.argv[1] == "verify":
-        failure = counterexample(Path("candidate").read_text().strip())
-        sys.exit(0 if failure is None else 1)
+        passed, report = verify(Path("candidate").read_text().strip())
+        if len(sys.argv) == 3:
+            Path(sys.argv[2]).write_text(report)
+        sys.exit(0 if passed else 1)
     else:
         simulate()
