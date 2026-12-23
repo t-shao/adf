@@ -39,7 +39,9 @@ pnpm typecheck   # 严格 TypeScript 类型检查
 python3 examples/autonomous-runs/run.py --demo --open
 ```
 
-在“成果”里展开两个输入的历史交付，在“运行”里给解析器修复补充建议，在“改进”里检查经验、独立验证和版本变更。示例使用确定性生成器，无需登录或 API 密钥。关闭工作台后可以按终端提示重新打开已有记录。
+在“成果”里展开两个输入的历史交付，在“运行”里给解析器修复补充建议，在“经验与改进”里查看历史方案与实测结果、对照验证和版本变更。示例使用确定性生成器，无需登录或 API 密钥。关闭工作台后可以按终端提示重新打开已有记录。
+
+在 Apple Silicon 上可运行[真实 Codex 和 Hindsight 编译优化示例](examples/native-compiler/README.md)。它用 Clang 编译三类 C++ 内核，在独立进程中校验结果并交替计时，支持无记忆对照、经验追溯、分支探索和独立留出验证。需要已有的 Codex 登录和本机 Hindsight，运行会消耗模型额度。
 
 ### 1. 运行原生 LangGraph 工单示例
 
@@ -123,6 +125,7 @@ Workflow Host 只接受 `standard`。Agent 与 Candidate 分别核验所需 OS �
 - 当前架构与边界：[工作流架构](docs/architecture/overview.md)
 - 架构演进规划：[Goal 与 HyperAgent](docs/architecture/overview.md#goal-与-hyperagent) 将支持按目标选择和组合受信工作流，保留直接运行 Workflow 的入口。
 - 本机 CLI、配置与恢复：[本机运行指南](docs/design/workflow-host.md#workflow-host-cli)
+- 运行证据与投影见 [Run Archive](docs/design/run-archive.md) 和 [按需查阅原件](docs/design/workflow-memory.md#按需查阅归档原件)。
 - 可观测性：[工作流 OTel 指南](docs/engineering/tracing.md)
 - 历史 Driver / IR / RPC：[固定归档与复现方法](docs/engineering/legacy-archive.md)
 - 编码与可读性规范：[docs/engineering/coding-standards.md](docs/engineering/coding-standards.md)
