@@ -8,13 +8,46 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDigest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
+import { taskNode, withGuidance } from '@adf/runtime/host';
 import { expect, it } from 'vitest';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
+import { generatorNode } from '../src/templates/workflow.js';
 import { parseRunnerFlags } from '../src/workflow-cli.js';
 import { runnerBindings } from '../src/workflow-definition.js';
 
 const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+
+it('keeps inline mode read-only and includes all generation inputs before the guidance port', () => {
+  const generate = (options: Record<string, unknown>) =>
+    generatorNode(
+      { runner: 'codex', prompt: 'Improve', strategy: true, inline: true, ...options },
+      'generate',
+      'baseline',
+      'candidate',
+      new TemplateAssets({}),
+      { incumbent: { kind: 'file', required: false } },
+    );
+  const node = generate({});
+  expect(withGuidance(node).config).toMatchObject({
+    inline: true,
+    sandbox: 'read-only',
+    stdinInputs: ['baseline', 'incumbent', 'adfGuidance'],
+    outputSpecs: {
+      candidate: { fromLastMessage: true },
+      strategy: { fromLastMessage: true },
+    },
+  });
+  expect(node.config.inputFiles).toBeUndefined();
+  expect(() => withGuidance(withGuidance(node))).toThrow(/unused guidance/);
+  expect(() => generate({ permissions: 'workspace-write' })).toThrow(/read-only Codex/);
+  expect(() => generate({ inline: 'true' })).toThrow(/boolean/);
+  const files = {
+    source: { roles: ['generate'], kind: 'text', entry: true, mode: 'snapshot' },
+  } as const;
+  expect(() => taskNode(node, 'generate', files)).toThrow(/mount/);
+  expect(taskNode(node, 'evaluate', files)).toBe(node);
+});
 
 async function approveInInspector(state: string, executable: string, policy: string, gate: string) {
   const viewer = spawn(

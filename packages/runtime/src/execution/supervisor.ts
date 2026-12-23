@@ -179,6 +179,8 @@ export interface SupervisorCommand {
   readonly env: Readonly<Record<string, string>>;
   readonly stdoutPath?: string;
   readonly stdoutByteLimit?: number;
+  /** Bound and return an optional observation in memory, without a durable raw log. */
+  readonly transientStdout?: true;
   readonly stderrPath?: string;
   readonly timeoutMs?: number;
   readonly graceMs?: number;

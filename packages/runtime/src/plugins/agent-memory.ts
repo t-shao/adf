@@ -2,6 +2,10 @@ import type { Binding, CompiledEnvelope, ExecStepNode } from '@adf/kernel';
 
 export const memoryPort = 'adfMemory';
 
+export function memoryPointer(role: string, digest: string) {
+  return { id: `adf-memory-${role}`, version: 1, digest };
+}
+
 export interface MemoryLimits {
   readonly entries: number;
   readonly catalogBytes: number;
