@@ -1,6 +1,20 @@
+import { baseView, type View } from '../../analysis/model.js';
 import type { Dashboard, Preset, RunSummary } from '../contracts.js';
-import { badge, button, el, empty, heading, icon, link, symbol, writeButton } from './elements.js';
+import {
+  badge,
+  button,
+  el,
+  empty,
+  heading,
+  icon,
+  link,
+  setFoldOpen,
+  symbol,
+  writeButton,
+} from './elements.js';
 import { needsAttention, outcome, phaseName, time, title, tone, workflowInfo } from './language.js';
+import { families, numberedRun, relationLabel } from './lineage.js';
+import { layoutSwitch, treeHelp, treeList } from './tree.js';
 
 export interface Filter {
   query: string;
@@ -27,10 +41,10 @@ function taskRow(run: RunSummary, selected?: string) {
     el('strong', '', title(run)),
     badge(run),
     el('span', 'muted', outcome(run)),
-    el('time', 'muted', time(run.updated, 'full')),
+    el('time', 'muted', time(run.registered ?? run.updated, 'full')),
   );
   item.id = `task-${run.id}`;
-  item.title = `${title(run)} · ${time(run.updated, 'full')}`;
+  item.title = `${title(run)} · ${time(run.updated, 'full')} 更新`;
   if (run.id === selected) item.setAttribute('aria-current', 'page');
   return el('li', '', item);
 }
@@ -47,19 +61,23 @@ const filters: Record<string, string> = {
 
 export function filterRuns(runs: RunSummary[], filter: Filter) {
   const query = filter.query.trim().toLowerCase();
+  const id = numberedRun(runs, query);
   return runs.filter(
     run =>
       (filter.status === 'all' ||
         (filter.status === 'wait' ? needsAttention(run) : tone(run) === filter.status)) &&
-      [
-        title(run),
-        run.workflow ? workflowInfo(run.workflow).name : '',
-        phaseName(run),
-        outcome(run),
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(query),
+      (id !== undefined
+        ? run.id === id
+        : [
+            title(run),
+            relationLabel(run),
+            run.workflow ? workflowInfo(run.workflow).name : '',
+            phaseName(run),
+            outcome(run),
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(query)),
   );
 }
 
@@ -93,13 +111,19 @@ function taskGroups(
 /** Keep the actual input nodes mounted while polling or switching tasks. */
 export function taskQueue(filter: Filter) {
   let runs: RunSummary[] = [];
+  let named: RunSummary[] = [];
   let selected: string | undefined;
   let waiting = '待处理';
+  let view = baseView;
+  let tree = false;
+  let pickedLayout = false;
+  const opened = new Map<string, boolean>();
+  const filteredGroups = new Map<string, boolean>();
   let openPreset: OpenPreset;
   const panel = el('aside', 'queue');
   panel.id = 'tasks';
   panel.setAttribute('aria-label', '任务列表');
-  const { input: search, label } = searchBox('搜索任务');
+  const { input: search, label } = searchBox('搜索任务', '任务名或 #编号');
   search.id = 'search';
   search.value = filter.query;
   const select = el('select');
@@ -114,6 +138,27 @@ export function taskQueue(filter: Filter) {
   const start = writeButton('新建任务', () => openPreset(), 'button primary', 'plus', 'start');
   const title = el('div', 'section-heading');
   const controls = el('div', 'toolbar', label, select);
+  const guide = el('div', 'queue-help', treeHelp(tree, true));
+  const layout = layoutSwitch('按状态', tree, active => {
+    if (tree === active) return;
+    pickedLayout = true;
+    tree = active;
+    layout.update(tree);
+    guide.replaceChildren(treeHelp(tree, true));
+    render();
+    content.scrollTop = 0;
+    if (selected) revealSelection();
+  });
+  function revealSelection() {
+    const family = content.querySelector<HTMLDetailsElement>('details[data-current]');
+    if (family) setFoldOpen(family, true);
+    const current = content.querySelector<HTMLElement>('[aria-current]');
+    if (!current || content.scrollHeight <= content.clientHeight) return;
+    const frame = content.getBoundingClientRect();
+    const item = current.getBoundingClientRect();
+    if (item.top < frame.top) content.scrollTop += item.top - frame.top;
+    else if (item.bottom > frame.bottom) content.scrollTop += item.bottom - frame.bottom;
+  }
   function clear() {
     search.value = '';
     select.value = 'all';
@@ -121,12 +166,17 @@ export function taskQueue(filter: Filter) {
     search.focus();
   }
   function render() {
-    const results = filterRuns(runs, filter);
+    const results = filterRuns(named, filter);
     count.textContent =
       results.length === runs.length ? String(runs.length) : `${results.length} / ${runs.length}`;
     content.replaceChildren();
-    const current = runs.find(item => item.id === selected);
-    if (current && !results.includes(current)) {
+    const current = named.find(item => item.id === selected);
+    const groups = tree ? families(runs, view, results) : undefined;
+    if (
+      current &&
+      !results.includes(current) &&
+      !groups?.some(group => group.rows.some(row => row.run.id === current.id))
+    ) {
       content.append(
         el('h3', 'queue-section', '当前任务 · 不在筛选结果中'),
         el('ul', '', taskRow(current, selected)),
@@ -144,11 +194,15 @@ export function taskQueue(filter: Filter) {
       );
       return;
     }
-    taskGroups(content, results, waiting, selected);
+    if (groups) {
+      const state = filter.query.trim() || filter.status !== 'all' ? filteredGroups : opened;
+      content.append(treeList(groups, 'queue', state, selected).panel);
+    } else taskGroups(content, results, waiting, selected);
   }
   function change() {
     filter.query = search.value;
     filter.status = select.value;
+    filteredGroups.clear();
     render();
     content.scrollTop = 0;
   }
@@ -157,16 +211,34 @@ export function taskQueue(filter: Filter) {
   search.onkeydown = event => {
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
-      const next = preferred(runs, filter);
+      const next = preferred(named, filter);
       if (next) location.hash = `/run/${next.id}`;
     }
   };
-  panel.append(title, controls, content);
+  panel.append(title, el('div', 'layout-setting', layout.group, guide), controls, content);
   return {
     panel,
-    update(data: Dashboard, open: OpenPreset, id?: string) {
+    revealSelection,
+    update(
+      data: Dashboard,
+      open: OpenPreset,
+      options: {
+        id: string | undefined;
+        view: View;
+        named: RunSummary[];
+        fromGraph: boolean | undefined;
+      },
+    ) {
+      const { id } = options;
+      if (!pickedLayout && options.fromGraph && !tree) {
+        tree = true;
+        layout.update(tree);
+        guide.replaceChildren(treeHelp(tree, true));
+      }
+      view = options.view;
       openPreset = open;
       runs = data.runs;
+      named = options.named;
       selected = id;
       const heading = el(id ? 'h2' : 'h1', '', '任务列表', count);
       title.replaceChildren(heading);
@@ -258,6 +330,13 @@ export function presetList(presets: Preset[], open: OpenPreset, enabled: boolean
 export function presetsPage(data: Dashboard, open: OpenPreset, firstRun = false) {
   const enabled = data.grants.run && data.access === 'write';
   const ready = enabled && data.presets.some(item => item.revision);
+  if (!data.presets.length) {
+    return empty(
+      firstRun ? '等待第一次运行' : '还没有任务预设',
+      '在本机从工作流启动任务，进展和结果会自动出现在这里。',
+      !firstRun && link('overview', 'button', '查看运行'),
+    );
+  }
   const headline = firstRun ? (ready ? '开始第一个任务' : '还没有任务') : '任务预设';
   return el(
     'div',
@@ -267,10 +346,12 @@ export function presetsPage(data: Dashboard, open: OpenPreset, firstRun = false)
       ready &&
       el('p', 'muted preset-hint', '选择一项预设，确认后开始运行。进展和结果会显示在这里。'),
 
-    !data.grants.run &&
+    !enabled &&
+      data.access !== 'busy' &&
       el('p', 'muted preset-hint', '本次会话仅可浏览预设。启动任务需要本机授权。'),
-    data.presets.length
-      ? presetList(data.presets, open, enabled)
-      : empty('还没有可用预设', '请在本机登记任务配置和执行规则，再打开工作台。'),
+    enabled &&
+      !ready &&
+      el('p', 'muted preset-hint', '预设暂时无法启动，请按下方提示检查本机配置。'),
+    presetList(data.presets, open, enabled),
   );
 }

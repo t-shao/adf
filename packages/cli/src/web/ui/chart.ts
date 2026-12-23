@@ -1,6 +1,6 @@
 import type { RunDetail, StepEvidence } from '../contracts.js';
 import { button, el, svg } from './elements.js';
-import { goal, inheritedWinner, measure, metricName, number } from './language.js';
+import { goal, inheritedWinner, measure, metricName, number, selectedRound } from './language.js';
 
 export function rounds(events: StepEvidence[]) {
   return events.flatMap((item, index) =>
@@ -19,6 +19,18 @@ export function rounds(events: StepEvidence[]) {
 type Point = ReturnType<typeof rounds>[number];
 const start = 61;
 const end = 384;
+
+/** Increase precision only when rounding would give two different gridlines the same label. */
+export function tickLabels(values: number[]) {
+  let labels = values.map(value => {
+    const text = number(value);
+    return text.length < 8 ? text : value.toExponential(1);
+  });
+  for (let digits = 3; digits <= 17 && new Set(labels).size < values.length; digits++) {
+    labels = values.map(value => value.toPrecision(digits));
+  }
+  return labels;
+}
 
 function axes(run: RunDetail, values: number[], failures: boolean) {
   const target = run.objective?.target;
@@ -46,11 +58,12 @@ function axes(run: RunDetail, values: number[], failures: boolean) {
   };
   const line = (tick: number, css: string) =>
     graph.append(svg('line', { x1: start, x2: end, y1: tick, y2: tick, class: css }));
-  for (const value of new Set([high, middle, low])) {
+  const grid = [...new Set([high, middle, low])];
+  const labels = tickLabels(grid);
+  for (const [index, value] of grid.entries()) {
     const tick = y(value);
     line(tick, 'gridline');
-    const display = number(value);
-    label(start - 9, tick + 4, display.length < 8 ? display : value.toExponential(1));
+    label(start - 9, tick + 4, labels[index]!);
   }
   if (target !== undefined) line(y(target), 'target');
   if (failures) label(start - 9, 149, '无效');
@@ -170,14 +183,19 @@ export function trend(run: RunDetail, choose?: (index: number) => void) {
     const details = document.getElementById(`evidence-${round}`);
     if (details instanceof HTMLDetailsElement) {
       details.open = true;
-      details.scrollIntoView({ block: 'nearest' });
+      const bounds = details.getBoundingClientRect();
+      const coversScreen = bounds.height > innerHeight * 0.65;
+      details.scrollIntoView({ block: coversScreen ? 'start' : 'nearest' });
     }
   }
   const chart = series(run, points, values, readout, activate);
-  const best =
-    run.history?.partial || inheritedWinner(run)
-      ? undefined
-      : points.find(point => point.value === run.score && point.value !== undefined);
+  const winner = selectedRound(run);
+  const best = points.find(
+    point =>
+      point.value !== undefined &&
+      point.value === run.score &&
+      (run.history?.rounds?.length ? point.round === winner?.round : !run.history?.partial),
+  );
   const caption = el(
     'div',
     'chart-caption',
@@ -192,5 +210,9 @@ export function trend(run: RunDetail, choose?: (index: number) => void) {
   }
   panel.append(chart.graph, caption);
   chart.select(best?.index ?? points.at(-1)!.index);
-  return { panel, select: chart.select };
+  function selectRound(round: number) {
+    const point = points.find(item => item.round === round);
+    if (point) chart.select(point.index);
+  }
+  return { panel, select: chart.select, selectRound };
 }

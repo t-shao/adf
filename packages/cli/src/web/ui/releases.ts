@@ -2,16 +2,17 @@ import type { AssetDetails, Releases } from '../../improvement/releases.js';
 import type { Approval } from '../../improvement/validation.js';
 import type { Dashboard } from '../contracts.js';
 import { explain } from './client.js';
-import { dismiss, show } from './dialogs.js';
+import { confirmText, dismiss, show } from './dialogs.js';
 import { button, el, empty, fold, link, writeButton } from './elements.js';
-import { averageChange, time, title } from './language.js';
-import { displayName } from './results.js';
+import { originLink } from './experience.js';
+import { averageChange, time } from './language.js';
+import { feedbackSummary } from './memory-text.js';
 import { changeContent } from './rounds.js';
 
 export interface ReleaseActions {
   details(scope: string, id: string): Promise<AssetDetails>;
   validate(scope: string, id: string): void;
-  decide(approval: Approval): void;
+  decide(approval: Approval): Promise<string | undefined>;
 }
 
 type Proposal = Releases['proposals'][number];
@@ -51,20 +52,7 @@ function confirmation(
       : '将永久撤销这个版本及其别名，不能再次指定使用。',
     rollback: '稳定版本将回到上一份可用内容。已发布的历史版本仍可单独指定。',
   };
-  const confirm = button(
-    request.blockStable ? '撤销并阻止启动' : `确认${label}`,
-    () => {
-      if (!reason.value.trim()) return;
-      dismiss();
-      decide({ ...request, reason: reason.value.trim() });
-    },
-    action === 'revoke' ? 'button danger' : 'button primary',
-  );
-  confirm.disabled = true;
-  reason.oninput = () => {
-    confirm.disabled = !reason.value.trim();
-  };
-  show(
+  confirmText(
     `${label}版本`,
     el(
       'div',
@@ -73,9 +61,13 @@ function confirmation(
       el('p', action === 'revoke' ? 'warning' : '', warning[action], ' 已启动的任务保持原版本。'),
       el('label', '', `${label}原因`, reason),
     ),
-    el('div', 'dialog-actions', button('取消', dismiss), confirm),
+    reason,
+    {
+      label: request.blockStable ? '撤销并阻止启动' : `确认${label}`,
+      destructive: action === 'revoke',
+    },
+    text => decide({ ...request, reason: text }),
   );
-  reason.focus();
 }
 
 function impactSummary(impact: NonNullable<AssetDetails['impact']>, count: number) {
@@ -88,9 +80,25 @@ function impactSummary(impact: NonNullable<AssetDetails['impact']>, count: numbe
 }
 
 function proof(data: Dashboard, details: AssetDetails) {
-  const area = el('div', 'change-body', changeContent(details.before, details.after));
+  const { before, after } = details;
+  const kind = details.kind === 'prompt' ? '提示词' : '技能';
+  const addition = after.startsWith(before) && after.slice(before.length).trim();
+  const changes = changeContent(before, after);
+  const area = el(
+    'div',
+    'change-body',
+    addition
+      ? el(
+          'section',
+          'asset-addition',
+          el('h3', '', before ? `追加到${kind}末尾` : `新增${kind}`),
+          el('p', 'suggestion-text', addition),
+        )
+      : changes,
+  );
   if (details.impact)
     area.prepend(el('p', 'comparison-impact', impactSummary(details.impact, details.gates.length)));
+  if (addition && before) area.append(fold('逐行对比', 'asset-diff', changes));
   area.append(
     fold(
       '查看完整文本',
@@ -102,7 +110,8 @@ function proof(data: Dashboard, details: AssetDetails) {
     ),
   );
   if (details.gates.length) {
-    const rules = fold('验收条件', 'acceptance-rules');
+    const rules = fold(`验收条件 · ${details.gates.length} 组独立测试`, 'acceptance-rules');
+    rules.open = details.gates.length <= 3;
     for (const [index, gate] of details.gates.entries()) {
       if ('rule' in gate) {
         rules.append(el('p', '', '整组使用工作流规则 · ', gate.rule ?? '当前未登记'));
@@ -127,7 +136,11 @@ function proof(data: Dashboard, details: AssetDetails) {
     }
     area.append(rules);
   }
-  const sources = fold(`开发依据 · ${details.total} 条`, 'development-sources');
+  const sources = fold(
+    `提案参考的记录 · ${details.total} 条`,
+    'development-sources',
+    el('p', 'muted', '这些历史记录用于提出改动。是否通过验收要看独立测试的结果。'),
+  );
   for (const evidence of details.evidence) {
     const origin = data.runs.find(run => run.id === evidence.origin);
     sources.append(
@@ -135,14 +148,10 @@ function proof(data: Dashboard, details: AssetDetails) {
         'p',
         'source-note',
         evidence.retired && el('span', 'warning', '已停用 · '),
-        origin &&
-          link(
-            `run/${origin.id}`,
-            'text-link source-run',
-            displayName(data, origin) ?? title(origin),
-          ),
+        evidence.kind === 'correction' && el('span', 'muted', '人工纠正 · '),
+        originLink(data, origin?.id, evidence.evidence),
         origin && ' · ',
-        evidence.summary,
+        feedbackSummary(evidence.summary, origin?.labels),
       ),
     );
   }
@@ -188,6 +197,17 @@ function verdict(row: Proposal) {
   return rejection ? `未通过 · ${reasons[rejection]}` : '未通过工作流验收';
 }
 
+export function reviewStatus(log: Releases) {
+  const ready = log.proposals.filter(row => row.review?.accepted && !row.published && !row.stale);
+  if (ready.length) return `${ready.length} 项待审核`;
+  if (log.candidates.some(plan => 'id' in plan && plan.running)) return '正在验证';
+  if (log.candidates.some(plan => 'id' in plan && plan.resume)) return '验证未完成';
+  const pending = log.candidates.filter(plan => 'id' in plan);
+  if (pending.length) return `${pending.length} 项待验证`;
+  if (log.candidates.length) return '条件未满足';
+  return log.proposals.length ? `${log.proposals.length} 项记录` : '暂无计划';
+}
+
 function planRow(name: string, description: string, status: string, control?: HTMLElement) {
   return el(
     'article',
@@ -216,7 +236,11 @@ export function releasePage(
   const panel = el('section', 'experience-section');
   if (versions) {
     if (!log.versions.length)
-      return empty('尚未发布版本', '完成独立对照并经人工确认后，将在这里记录版本变化。');
+      return empty(
+        '尚未发布版本',
+        '完成对照验证并人工确认发布后，新启动的任务就可以使用新版本。',
+        link(`learning/${scope}/reviews`, 'button small', '查看对照验证'),
+      );
     const head = log.versions[0]!;
     panel.append(
       el('h2', '', head.revoked ? '已暂停跟随稳定版本' : `当前稳定版本 · v${head.revision}`),
@@ -270,13 +294,22 @@ export function releasePage(
     return panel;
   }
   if (!log.proposals.length && !log.candidates.length)
-    return empty('暂无验证计划', '工作流可以登记一项提示词或技能变更，用独立样本检验效果。');
+    return empty(
+      '暂无验证计划',
+      '工作流登记提示词或技能改动后，就可以在这里用独立样本检验效果。',
+      link(`learning/${scope}`, 'button small', '查看经验库'),
+    );
   panel.append(
-    el('h2', '', '独立对照'),
-    el('p', 'muted', '基线与候选使用相同输入、工具、预算和经验。通过验证后仍需人工确认发布。'),
+    el('h2', '', '改动能带来提升吗？'),
+    el(
+      'p',
+      'muted',
+      '用新旧版本分别运行独立测试，保持输入、工具、预算和经验一致。通过验收后仍需人工确认发布。',
+    ),
   );
   for (const plan of log.candidates) {
-    const source = plan.basis === 'observations' ? '观察假设' : `策略 · ${plan.basis.strategy}`;
+    const source =
+      plan.basis === 'observations' ? '根据历史结果提出' : `策略 · ${plan.basis.strategy}`;
     const description = `${plan.kind === 'prompt' ? '提示词' : '技能'} · ${source}`;
     if ('reason' in plan) {
       panel.append(
@@ -293,8 +326,8 @@ export function releasePage(
         execute ? { label, proceed: () => actions.validate(scope, plan.id) } : undefined,
       );
     const control = execute
-      ? writeButton('查看并验证', open, 'button primary small')
-      : button('查看变化', open, 'button small');
+      ? writeButton('查看提案', open, 'button primary small')
+      : button('查看提案', open, 'button small');
     panel.append(
       planRow(
         plan.summary,

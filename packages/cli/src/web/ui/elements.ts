@@ -22,6 +22,8 @@ export function svg<K extends keyof SVGElementTagNameMap>(
 }
 
 const paths = {
+  branch:
+    'M5 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6M5 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6M19 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6M5 9v6M5 9c0 5 14 0 14 6',
   collapse: 'M3 4h18v16H3zM10 4v16m7-11-3 3 3 3',
   expand: 'M3 4h18v16H3zM10 4v16m4-11 3 3-3 3',
   inbox: 'M3 13 6 4h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z M3 13h5l2 3h4l2-3h5',
@@ -45,7 +47,8 @@ const paths = {
   alert: 'M12 8v5m0 3v.1M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
   daily: 'M4 6h16M4 12h16M4 18h10',
-  monitor: 'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1zM12 16v4m-5 0h10',
+  more: 'M5 12h.3m6.5 0h.3m6.6 0h.3',
+  tune: 'M3 6h6m4 0h8M3 18h10m4 0h4M9 4v4h4V4ZM13 16v4h4v-4Z',
   preview: 'M2 12S6 5 12 5s10 7 10 7-4 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   file: 'M5 3h9l5 5v13H5z M14 3v5h5m-10 5h6m-6 4h5',
@@ -61,7 +64,7 @@ export function icon(name: Icon, size = 18) {
     fill: 'none',
     stroke: 'currentColor',
     'aria-hidden': 'true',
-    'stroke-width': 1.85,
+    'stroke-width': name === 'more' ? 3.5 : 1.85,
     'stroke-linecap': 'round',
     'stroke-linejoin': 'round',
   });
@@ -69,7 +72,7 @@ export function icon(name: Icon, size = 18) {
   return node;
 }
 
-export function button(label: string, handler: () => void, css = 'button', glyph?: Icon) {
+export function button(label: string, handler: (() => void) | null, css = 'button', glyph?: Icon) {
   const node = el('button', css, glyph && icon(glyph, 17), label);
   node.type = 'button';
   node.onclick = handler;
@@ -92,7 +95,7 @@ export function fact(label: string, text: string) {
   return el('div', 'facts', el('span', 'muted', label), el('strong', '', text));
 }
 
-export function iconButton(label: string, glyph: Icon, handler: () => void) {
+export function iconButton(label: string, glyph: Icon, handler: (() => void) | null) {
   const node = button('', handler, 'icon-button', glyph);
   node.title = label;
   node.setAttribute('aria-label', label);
@@ -118,6 +121,30 @@ export function fold(title: string | HTMLElement, key: string, ...items: Child[]
   const node = el('details', 'fold', el('summary', '', title, icon('down', 16)), ...items);
   node.id = key;
   return node;
+}
+
+// The browser queues toggle events. Restoring a page needs the open section's
+// content immediately so the saved scroll position fits before the next paint.
+const pending = new WeakMap<HTMLDetailsElement, () => HTMLElement>();
+export function lazyFold(title: HTMLElement, key: string, content: () => HTMLElement) {
+  const section = fold(title, key);
+  pending.set(section, content);
+  section.addEventListener('toggle', () => {
+    if (section.isConnected && section.open) populate(section);
+  });
+  return section;
+}
+
+function populate(section: HTMLDetailsElement) {
+  const content = pending.get(section);
+  if (!content) return;
+  pending.delete(section);
+  section.append(content());
+}
+
+export function setFoldOpen(section: HTMLDetailsElement, open: boolean) {
+  section.open = open;
+  if (open) populate(section);
 }
 
 export function heading(text: string, action?: HTMLElement | false) {

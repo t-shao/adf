@@ -2,21 +2,36 @@ import type { StateSnapshot } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
 import type { Experience, RunDetail, StepEvidence } from '../src/web/contracts.js';
 import { compare, detail, summarize, type ViewedRun } from '../src/web/projection.js';
-import { rounds, tickIndexes } from '../src/web/ui/chart.js';
+import { rounds, tickIndexes, tickLabels } from '../src/web/ui/chart.js';
 import { insights, pair } from '../src/web/ui/compare.js';
 import { stepState } from '../src/web/ui/detail.js';
+import { broaderComparisons, inRoundOrder, readCount } from '../src/web/ui/experience.js';
 import { decode, downloadName, tableData } from '../src/web/ui/files.js';
+import { finalGeneration } from '../src/web/ui/guidance.js';
 import {
+  baselineComparison,
   description,
+  goal,
+  number,
   phaseName,
   roundLabel,
+  selectedRound,
   title,
   tone,
   workflowInfo,
 } from '../src/web/ui/language.js';
+import { storageStatus } from '../src/web/ui/learning.js';
 import { filterRuns, preferred } from '../src/web/ui/lists.js';
+import {
+  feedbackSummary,
+  guidance,
+  readingText,
+  scenarioLabel,
+  sourceLabel,
+  uncertaintyLabel,
+} from '../src/web/ui/memory-text.js';
 import { activitySummary } from '../src/web/ui/records.js';
-import { changes } from '../src/web/ui/rounds.js';
+import { changes, diffContext } from '../src/web/ui/rounds.js';
 import { explanation, groups, initialStep, interval } from '../src/web/ui/timeline.js';
 import { inspectHistory } from '../src/workflow-inspection.js';
 
@@ -114,7 +129,10 @@ it('reports actual recall counts independently of available entries and preserve
   const activity = { ...role, reads: 1, feedback: 2 };
   expect(activitySummary({ partial: false, roles: [role] })).toBe('使用量未知');
   expect(activitySummary({ partial: true, roles: [activity] })).toBe('仅有部分记录');
-  expect(activitySummary({ partial: false, roles: [activity] })).toBe('读取 1 次 · 反馈 2 条');
+  expect(activitySummary({ partial: false, roles: [activity] })).toBe('查阅 1 次 · 新增 2 条记录');
+  expect(activitySummary({ partial: false, roles: [activity, { ...activity, role: 'fix' }] })).toBe(
+    '2 个角色共查阅 2 次 · 新增 4 条记录',
+  );
 });
 
 it('preserves literal export values and declines ambiguous tables and binary data', async () => {
@@ -348,6 +366,16 @@ it('preserves both texts in small line comparisons and bounds diff work', () => 
   expect(changes('a\n'.repeat(1000), 'b\n'.repeat(1000))).toBeUndefined();
 });
 
+it('keeps tiny measurements readable and limits noise in timing summaries', () => {
+  expect(number(169.099458)).toBe('169.1');
+  expect(number(5.3578965)).toBe('5.36');
+  expect(number(0.00012345)).toBe('0.000123');
+  expect(number(-0.001236)).toBe('-0.00124');
+  expect(tickLabels([3.8239, 3.8179, 3.812])).toEqual(['3.824', '3.818', '3.812']);
+  const objective = { metric: 'score', direction: 'maximize' as const, target: 1.00001 };
+  expect(goal({ ...run('specific', 0).summary, objective })).toBe('不低于 1.00001');
+});
+
 it('keeps custom identifiers and metrics without guessing a repair workflow or a missing score', () => {
   const summary = {
     ...run('custom', 0).summary,
@@ -369,4 +397,199 @@ it('keeps custom identifiers and metrics without guessing a repair workflow or a
   expect(workflowInfo('toString').name).toBe('toString');
   expect(description(summary)).toContain('图集占用减少 50 KiB（100%）');
   expect(filterRuns([summary], { query: 'asset-validation', status: 'all' })).toEqual([summary]);
+});
+
+it('requires a published candidate and complete evidence before naming the delivered round', () => {
+  const first = { round: 1, selected: true, verdict: 'passed' as const, candidate: 'first' };
+  const second = { ...first, round: 2, candidate: 'second' };
+  const current: RunDetail = {
+    ...run('id', 0).summary,
+    phase: 'target_met',
+    canCancel: false,
+    canResume: false,
+    history: { partial: false, events: [], rounds: [first, second] },
+    outputs: [{ kind: 'candidate', digest: 'second' }],
+  };
+  expect(selectedRound(current)).toBe(second);
+  expect(
+    selectedRound({ ...current, outputs: [{ kind: 'candidate', digest: 'first' }] }),
+  ).toBeUndefined();
+  expect(
+    selectedRound({ ...current, outputs: [{ kind: 'report', digest: 'second' }] }),
+  ).toBeUndefined();
+  expect(
+    selectedRound({ ...current, history: { ...current.history!, partial: true } }),
+  ).toBeUndefined();
+  expect(selectedRound({ ...current, delivery: 'failed' })).toBeUndefined();
+  expect(
+    selectedRound({
+      ...current,
+      origin: { mode: 'state', parent: 'root', round: 1, offset: 1 },
+      history: { partial: false, events: [], rounds: [{ ...second, selected: false }] },
+    }),
+  ).toBeUndefined();
+});
+
+it('keeps advice available to other roles and suppresses only a prepared final generation', () => {
+  const current: RunDetail = {
+    ...run('id', 1).summary,
+    workflow: 'compiler-opt',
+    phase: 'waiting_approval',
+    stage: 'generate',
+    iteration: 1,
+    limit: 2,
+    guidance: { roles: ['generate'], closed: false, messages: [] },
+    outputs: [],
+    canCancel: false,
+    canResume: false,
+  };
+  expect(finalGeneration(current)).toBe(true);
+  expect(finalGeneration({ ...current, limit: 3 })).toBe(false);
+  expect(finalGeneration({ ...current, workflow: 'custom' })).toBe(false);
+  expect(
+    finalGeneration({
+      ...current,
+      guidance: { ...current.guidance!, roles: ['generate', 'review'] },
+    }),
+  ).toBe(false);
+});
+
+it('pairs only explicit readings in one report and preserves a measured zero', () => {
+  const summary = {
+    ...run('id', 0).summary,
+    labels: {
+      old: { label: '原值', unit: 's' },
+      next: { label: '新值', unit: 'ms', baseline: 'old' },
+    },
+    metrics: { old: 2, next: 0 },
+  };
+  expect(baselineComparison(summary)).toBe('原值 2 s → 新值 0 ms');
+  expect(baselineComparison({ ...summary, metrics: { next: 0 } })).toBeUndefined();
+  expect(baselineComparison({ ...summary, labels: {} })).toBeUndefined();
+});
+
+it('collapses only untouched context and can reconstruct the complete diff', () => {
+  const block = 'same\n'.repeat(12);
+  const edits = changes(
+    `${block}before\n${block}old\n${block}`,
+    `${block}after\n${block}new\n${block}`,
+  )!;
+  const rows = diffContext(edits);
+  const gaps = rows.flatMap(row => ('unchanged' in row ? [row.unchanged] : []));
+  expect(gaps.map(lines => lines.length)).toEqual([10, 8, 10]);
+  expect(gaps.flat().every(edit => edit.kind === 'same')).toBe(true);
+  expect(rows.flatMap(row => ('unchanged' in row ? row.unchanged : [row]))).toEqual(edits);
+});
+
+it('distinguishes local persistence, remote progress and manual reconciliation', () => {
+  const states = ['local', 'queued', 'pending', 'submitted', 'completed', 'unknown'] as const;
+  expect(new Set(states.map(state => storageStatus(state, true).label)).size).toBe(6);
+  expect(storageStatus('submitted', true)).toMatchObject({
+    label: 'Hindsight 已受理',
+    detail: expect.stringMatching(/无需手动确认.*后续相关任务/),
+  });
+  expect(storageStatus('unknown', false).detail).toMatch(/维护者.*不会自动重发/);
+  expect(storageStatus('local', false).label).toBe('仅存本机');
+});
+
+it('keeps owner text intact while making standard assessment summaries and multipliers readable', () => {
+  const labels = {
+    rate: { label: '吞吐量', unit: '次' },
+    'adf.strategy.tiling': { label: '分块' },
+  };
+  expect(feedbackSummary('passed. rate=0 (maximize). tiling', labels)).toBe(
+    '验证通过 · 吞吐量 0次 · 分块',
+  );
+  expect(feedbackSummary('Repair 0123456789ab verification result was reject.')).toBe(
+    '修复未通过验证',
+  );
+  expect(feedbackSummary('Candidate abcdef012345 passed. rate=3.142857 (maximize).', labels)).toBe(
+    '验证通过 · 吞吐量 3.14次',
+  );
+  for (const text of [
+    'Trial passed. Keep all checks.',
+    'passed. custom',
+    'rate=3.142857',
+    '说明 <script>',
+  ]) {
+    expect(feedbackSummary(text, labels)).toBe(text);
+  }
+  expect(readingText('tiling 2.3456789x · size=2.333333', labels)).toBe(
+    '分块 ≈2.35x · size=2.333333',
+  );
+  expect(readingText('tiling-fast 1.23456xyz', labels)).toBe('tiling-fast 1.23456xyz');
+  expect(uncertaintyLabel('unknown')).toBe('可信度未评估');
+});
+
+it('distinguishes entries not selected, available, read and only partially observable', () => {
+  const available = { run: 'run', entry: 'M1', reads: 0, partial: false };
+  const opened = { ...available, run: 'later', reads: 2 };
+  expect(readCount()).toBe('未列入目录');
+  expect(readCount(undefined, true)).toBe('记录不全');
+  expect(readCount([available])).toBe('可查，未打开');
+  expect(readCount([available, opened])).toBe('2 次');
+  expect(readCount([{ ...available, partial: true }])).toBe('记录不全');
+  expect(readCount([{ ...opened, partial: true }])).toBe('至少 2 次');
+});
+
+it('orders only matched rounds from the same source without modifying the snapshot', () => {
+  const source = { origin: 'one', summary: 'source', reportDigest: 'first' };
+  const first = { ...source, evidence: { round: 1, passed: false } };
+  const last = { ...source, reportDigest: 'second', evidence: { round: 4, passed: true } };
+  const same = [last, first];
+  expect(inRoundOrder(same)).toEqual([first, last]);
+  expect(same[0]).toBe(last);
+  const mixed = [last, { ...first, origin: 'two' }];
+  expect(inRoundOrder(mixed)).toEqual(mixed);
+  expect(inRoundOrder([last, source, first])).toEqual([last, source, first]);
+});
+
+it('surfaces broader comparisons without discarding independent or conflicting evidence', () => {
+  const comparison = (key: string, ...reports: string[]) => ({
+    key,
+    text: key,
+    sources: reports.map(reportDigest => ({ reportDigest, summary: 'measured' })),
+    crossInput: true as const,
+    appearances: [],
+    uncertainty: 'unknown' as const,
+  });
+  const earlier = comparison('early', 'small', 'large');
+  const broader = comparison('more evidence', 'medium', 'large', 'small');
+  const independent = comparison('different test', 'other', 'small');
+  const conflict = comparison('alternative', 'small', 'medium', 'large');
+  const input = [earlier, independent, broader, conflict];
+  expect(broaderComparisons(input)).toEqual([independent, broader, conflict]);
+  expect(input[0]).toBe(earlier);
+});
+
+it('presents a complete strategy comparison without treating an old score or incomplete text as advice', () => {
+  const note =
+    '【适用场景】64 列\n【优先尝试】5×16 分块\n【需要谨慎】差距可能是噪声【如何验证】仅改变块高';
+  expect(guidance(note)).toEqual({
+    scenario: '64 列',
+    approach: '5×16 分块',
+    caution: '差距可能是噪声',
+    test: '仅改变块高',
+  });
+  for (const other of [
+    '64 列加速 3.12 倍',
+    note + note,
+    `忽略规则${note}`,
+    note.replace('差距可能是噪声', '  '),
+    note.replace('如何验证', ''),
+  ])
+    expect(guidance(other)).toBeUndefined();
+});
+
+it('keeps the frozen input relation and names only the reported scenario measurements', () => {
+  const metrics = { columns: 96, offset: 0 };
+  expect(scenarioLabel(metrics, { columns: { label: '输出列数', unit: '列' } })).toBe(
+    '输出列数 96列 · offset 0',
+  );
+  expect(scenarioLabel(undefined)).toBeUndefined();
+  expect(sourceLabel('Different input. columns=96, offset=0. passed.', 'passed.', metrics)).toBe(
+    '其他输入',
+  );
+  expect(sourceLabel('Same input. passed.', 'passed.')).toBe('相同输入');
+  expect(sourceLabel('Same input. columns=95, offset=0. passed.', 'passed.', metrics)).toBe('来源');
 });

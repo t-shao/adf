@@ -1,5 +1,15 @@
-import type { AgentPreview } from '../contracts.js';
+import type { AgentPreview, RunSummary } from '../contracts.js';
 import { el, fold, icon } from './elements.js';
+import {
+  type Context,
+  feedbackSummary,
+  guidance,
+  materialName,
+  readingText,
+  scenarioLabel,
+  sourceLabel,
+  uncertaintyLabel,
+} from './memory-text.js';
 
 const inputNames: Record<string, string> = {
   baseline: '基线文件',
@@ -12,23 +22,39 @@ const inputNames: Record<string, string> = {
   adfMemory: '经验目录',
 };
 
-const kinds = { fact: '历史事实', correction: '用户纠正', suggestion: '模型建议' };
-export const uncertainty = { low: '低', medium: '中', high: '高', unknown: '未知' };
+const kinds = { fact: '评测事实', correction: '人工纠正', suggestion: '模型归纳' };
 interface Advice {
   text: string;
-  uncertainty: keyof typeof uncertainty;
+  uncertainty: NonNullable<Parameters<typeof uncertaintyLabel>[0]>;
 }
 interface CatalogEntry {
   kind: keyof typeof kinds;
   summary: string;
+  context?: Context;
   text: string;
   sources: { summary: string }[];
   suggestion?: Advice;
   uncertainty?: Advice['uncertainty'];
 }
 interface Catalog {
+  materials?: Record<string, { port: string; text: string; counterexample?: string }>;
   entries: CatalogEntry[];
   limits: { recallCalls: number; recallBytes: number };
+}
+
+function validContext(context: Context | undefined) {
+  if (context === undefined) return true;
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return false;
+  const { proposal, metrics } = context;
+  return (
+    Object.keys(context).every(key => key === 'proposal' || key === 'metrics') &&
+    (proposal === undefined || typeof proposal === 'string') &&
+    (metrics === undefined ||
+      (metrics !== null &&
+        typeof metrics === 'object' &&
+        !Array.isArray(metrics) &&
+        Object.values(metrics).every(Number.isFinite)))
+  );
 }
 
 /** Only the bound memory port adds a final catalog. Static references are always shown verbatim. */
@@ -36,7 +62,7 @@ export function readCatalog(agent: AgentPreview) {
   const raw = agent.memories.at(-1);
   if (!raw || !agent.inputs.includes('adfMemory')) return;
   try {
-    const { entries, limits }: Catalog = JSON.parse(raw);
+    const { entries, limits, materials }: Catalog = JSON.parse(raw);
     if (!Number.isSafeInteger(limits.recallCalls) || !Number.isSafeInteger(limits.recallBytes))
       return;
     if (
@@ -46,6 +72,7 @@ export function readCatalog(agent: AgentPreview) {
           !Object.hasOwn(kinds, entry.kind) ||
           typeof entry.summary !== 'string' ||
           typeof entry.text !== 'string' ||
+          !validContext(entry.context) ||
           !Array.isArray(entry.sources) ||
           !entry.sources.length ||
           entry.sources.some(source => typeof source.summary !== 'string') ||
@@ -53,53 +80,116 @@ export function readCatalog(agent: AgentPreview) {
       )
     )
       return;
-    return { entries, limits, raw };
+    if (
+      materials !== undefined &&
+      (!materials ||
+        typeof materials !== 'object' ||
+        Array.isArray(materials) ||
+        Object.entries(materials).some(([id, item]) => {
+          const match = /^M([1-9]\d*)\.R[1-8]$/.exec(id);
+          return (
+            !match ||
+            !entries[Number(match[1]) - 1] ||
+            typeof item.port !== 'string' ||
+            (item.counterexample !== undefined && typeof item.counterexample !== 'string') ||
+            typeof item.text !== 'string'
+          );
+        }))
+    )
+      return;
+    return { entries, limits, raw, ...(materials && { materials }) };
   } catch {
     // Other versions remain readable as the original, exact approval text.
     return;
   }
 }
 
-function advice(text: string, level?: Advice['uncertainty']) {
-  const label = level && Object.hasOwn(uncertainty, level) ? uncertainty[level] : '未知';
-  return el('div', '', el('strong', 'warning', `模型建议 · 不确定性${label}`), el('p', '', text));
-}
-
-export function sourceLabel(summary: string, source: string) {
-  if (summary === `Same input. ${source}`) return '相同输入';
-  if (summary === `Different input. ${source}`) return '其他输入';
-  return '来源';
-}
-
-function catalogDetails({ entries, limits, raw }: Catalog & { raw: string }) {
-  const count = entries.length;
+function catalogDetails(
+  { entries, limits, raw, materials }: Catalog & { raw: string },
+  run: RunSummary,
+) {
   const list = fold(
-    `可查经验（${count} 条）`,
+    `助手可查的资料（${entries.length} 条）`,
     'catalog',
     el(
       'p',
       'muted',
-      count
-        ? `助手先收到摘要，按需查询详情。每次会话最多查询 ${limits.recallCalls} 次，总计 ${limits.recallBytes} 字节。`
-        : '本次没有可供查询的经验。',
+      entries.length
+        ? `助手先看到摘要，每次会话最多查阅 ${limits.recallCalls} 次。展开每条可核对完整内容。`
+        : '本次没有可供查阅的资料。',
     ),
   );
-  for (const entry of entries) {
-    const item = el('article', 'reference');
-    if (entry.kind === 'suggestion') item.append(advice(entry.text, entry.uncertainty));
-    else item.append(el('strong', '', kinds[entry.kind]), el('p', '', entry.text));
-    if (entry.suggestion) item.append(advice(entry.suggestion.text, entry.suggestion.uncertainty));
-    for (const source of entry.sources) {
-      const label = sourceLabel(entry.summary, source.summary);
-      item.append(el('p', 'muted', label, ' · ', source.summary));
+  for (const [index, entry] of entries.entries()) {
+    const source = entry.sources[0]!.summary;
+    const relation = sourceLabel(entry.summary, source, entry.context?.metrics);
+    const advice = entry.kind === 'suggestion' ? entry : entry.suggestion;
+    const summary = advice
+      ? readingText(advice.text, run.labels)
+      : entry.kind === 'correction'
+        ? entry.text
+        : feedbackSummary(source, run.labels);
+    const scenario = scenarioLabel(entry.context?.metrics, run.labels);
+    const parts = advice && guidance(summary);
+    const heading = el(
+      'span',
+      'approval-summary',
+      el(
+        'span',
+        'muted',
+        parts ? '策略建议' : advice ? kinds.suggestion : kinds[entry.kind],
+        relation !== '来源' && ` · ${relation}`,
+        advice && ` · ${uncertaintyLabel(advice.uncertainty)}`,
+      ),
+      el('span', '', parts?.scenario ?? summary),
+    );
+    const item = fold(
+      heading,
+      `reference-${index}`,
+      scenario && el('p', 'source-note', scenario),
+      entry.context?.proposal &&
+        el('p', 'strategy', el('span', 'muted', '助手提交的方案说明'), entry.context.proposal),
+      el('p', 'suggestion-text', entry.text),
+    );
+    item.classList.add('reference');
+    if (entry.suggestion) item.append(el('p', 'suggestion-text', entry.suggestion.text));
+    for (const point of entry.sources)
+      item.append(
+        el(
+          'p',
+          'muted',
+          sourceLabel(entry.summary, point.summary, entry.context?.metrics),
+          ' · ',
+          point.summary,
+        ),
+      );
+    for (const [id, material] of Object.entries(materials ?? {})) {
+      if (!id.startsWith(`M${index + 1}.R`)) continue;
+      if (material.counterexample)
+        item.append(
+          el('p', 'strategy', el('span', 'muted', '启动时可见的反例'), material.counterexample),
+        );
+      item.append(
+        fold(
+          `可查阅原件 · ${materialName(material.port)}`,
+          `approval-${id}`,
+          el('pre', '', material.text),
+        ),
+      );
     }
     list.append(item);
   }
-  list.append(fold('查看目录与来源原文', 'catalog-source', el('pre', '', raw)));
+  list.append(
+    fold(
+      '查看目录与来源原文',
+      'catalog-source',
+      el('p', 'muted', `本次会话最多读取 ${limits.recallBytes} 字节。`),
+      el('pre', '', raw),
+    ),
+  );
   return list;
 }
 
-export function agentPreview(agent: AgentPreview) {
+export function agentPreview(agent: AgentPreview, run: RunSummary) {
   const inputs = agent.inputs.map(port => inputNames[port] ?? port);
   const permission =
     agent.permissions === 'workspace-write'
@@ -121,7 +211,10 @@ export function agentPreview(agent: AgentPreview) {
       el('span', '', permission),
     ),
     el('p', 'muted', `将使用${inputs.join('、') || '预设任务资料'}。授权仅对本次调用有效。`),
-    agent.guidance?.length &&
+    agent.archiveSession &&
+      el('p', 'muted', '本次将保留助手公开的消息和工具执行状态，供本机复盘。'),
+    agent.guidance &&
+      agent.guidance.length > 0 &&
       fold(
         '本次调用将收到的建议',
         'suggestions-approval',
@@ -156,6 +249,6 @@ export function agentPreview(agent: AgentPreview) {
         ...references.map(text => el('pre', '', text)),
       ),
     );
-  if (catalog) section.append(catalogDetails(catalog));
+  if (catalog) section.append(catalogDetails(catalog, run));
   return section;
 }

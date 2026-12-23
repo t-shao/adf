@@ -40,6 +40,54 @@ export function show(title: string, ...content: HTMLElement[]) {
   return dialog;
 }
 
+/** Keep the draft in this dialog until the host acknowledges it or the user closes it. */
+export function confirmText(
+  title: string,
+  panel: HTMLElement,
+  input: HTMLTextAreaElement,
+  action: { label: string; destructive: boolean; maxBytes?: number },
+  save: (text: string) => Promise<string | undefined>,
+) {
+  const error = el('p', 'form-error');
+  error.setAttribute('role', 'alert');
+  panel.append(error);
+  input.oninput = () => {
+    error.textContent = '';
+  };
+  const submit = button(
+    action.label,
+    send,
+    action.destructive ? 'button danger' : 'button primary',
+  );
+  const cancel = button('取消', dismiss);
+  const dialog = show(title, panel, el('div', 'dialog-actions', cancel, submit));
+  input.focus();
+
+  async function send() {
+    const text = input.value.trim();
+    if (!text) error.textContent = '请先填写内容。';
+    else if (action.maxBytes && new TextEncoder().encode(text).length > action.maxBytes)
+      error.textContent = `内容超过 ${action.maxBytes} 字节，请缩短后重试。`;
+    else if (text.includes('\0')) error.textContent = '内容包含无效字符，请检查后重试。';
+    else {
+      error.textContent = '';
+      submit.disabled = true;
+      submit.textContent = '正在提交…';
+      cancel.textContent = '关闭';
+      input.readOnly = true;
+      const problem = await save(text);
+      if (!dialog.isConnected) return;
+      if (!problem) return dismiss();
+      input.readOnly = false;
+      submit.disabled = false;
+      submit.textContent = action.label;
+      cancel.textContent = '取消';
+      error.textContent = problem;
+    }
+    input.focus();
+  }
+}
+
 export function choosePreset(
   data: Dashboard,
   run: (preset: Preset) => void,
@@ -100,7 +148,9 @@ export function choosePreset(
     el(
       'p',
       'muted',
-      retry ? '将用当前预设和输入独立运行，原有结果会保留。' : '启动后，已获授权的步骤会直接执行。',
+      retry
+        ? '从当前预设的输入重新开始，不继承原方案或进度。原运行会保留，并与新运行关联。'
+        : '启动后，已获授权的步骤会直接执行。',
     ),
   );
   show(retry ? '再运行一次' : '确认任务', panel, el('div', 'dialog-actions', back, start));
@@ -204,22 +254,44 @@ export function help(data: Dashboard) {
     grants.decide && '审批',
     grants.resume && '继续',
     grants.cancel && '停止',
+    grants.feedback && '维护经验',
+    grants.validate && '启动验证',
+    grants.publish && '管理发布',
   ].filter(Boolean);
   show(
     '使用工作台',
     el(
       'div',
       'help-text',
-      el('h3', '', '跟进任务'),
+      el('h3', '', data.single ? '查看本次运行' : '先看成果'),
       el(
         'p',
         '',
         data.single
-          ? '当前只打开了一次运行。请使用本机工作区入口浏览预设和历史。'
-          : '从预设启动任务，在「待我处理」核对请求。结果通过验证后，可从任务详情预览和下载。',
+          ? '这里只显示一次运行。通过本机工作区入口可以浏览其他任务。'
+          : '「成果」优先显示需处理的任务。点开一行查看每轮成绩，在「自主表现」里比较不同组的首次运行。',
       ),
-      el('h3', '', '排查与对比'),
-      el('p', '', '切换至开发模式可查看每一步的记录。选择图上的成绩点可定位到评测步骤。'),
+      !data.single && el('h3', '', '跟进运行'),
+      !data.single &&
+        el(
+          'p',
+          '',
+          data.presets.length && grants.run
+            ? '可从「任务预设」选择并启动任务。'
+            : '本机工作流启动后会出现在「运行」。',
+          '切到「关系图」追溯分支和重跑。打开运行，点「关联运行」可与来源对比。',
+        ),
+      !data.single && grants.memory && el('h3', '', '持续改进'),
+      !data.single &&
+        grants.memory &&
+        el(
+          'p',
+          '',
+          '到「经验与改进」查看策略建议，展开历史方案核对实测结果。任务里的「经验使用」会列出助手可查和实际打开过的内容。',
+          grants.rsi && '新版本需要通过对照验证，再由人确认发布。',
+        ),
+      el('h3', '', '检查细节'),
+      el('p', '', '打开右上角的工作台选项，切换到开发视图可查看执行记录。'),
       el('h3', '', '当前权限'),
       el(
         'p',

@@ -1,49 +1,10 @@
-import type { Dashboard, Exploration, RoundEvidence, RunDetail, RunSummary } from '../contracts.js';
+import type { Exploration, RoundEvidence, RunDetail } from '../contracts.js';
 import { RequestError } from './client.js';
 import { dismiss, show } from './dialogs.js';
-import { button, el, fold, link } from './elements.js';
+import { button, el } from './elements.js';
 import { recipient } from './guidance.js';
-import { measure, time } from './language.js';
+import { fromHere } from './routes.js';
 import { select } from './view-editor.js';
-
-export function originLabel(origin: NonNullable<RunSummary['origin']>) {
-  return `第 ${origin.round} 轮 · ${origin.mode === 'state' ? '延续状态' : '从方案开始'}`;
-}
-
-export function relatives(run: RunDetail, data: Dashboard) {
-  const parent = run.origin;
-  const children = data.runs.filter(item => item.origin?.parent === run.id);
-  if (!parent && !children.length) return;
-  const block = el('div', 'lineage');
-  if (parent) {
-    const label = originLabel(parent);
-    block.append(
-      el(
-        'div',
-        'inline',
-        el('span', 'muted', '探索起点'),
-        label,
-        data.runs.some(item => item.id === parent.parent) &&
-          link(`run/${parent.parent}`, 'text-link', '查看原运行'),
-      ),
-    );
-    if (parent.mode === 'state')
-      block.append(el('small', 'muted', `已继承 ${parent.offset} 轮历史，以下只统计新增轮次。`));
-  }
-  if (children.length) {
-    const items = children.map(item =>
-      link(
-        `run/${item.id}`,
-        'inline branch-link',
-        el('span', 'text-link', originLabel(item.origin!)),
-        item.score !== undefined && measure(item),
-        item.registered && el('small', 'muted', time(item.registered, 'full')),
-      ),
-    );
-    block.append(fold(`后续探索 · ${children.length}`, 'children', ...items));
-  }
-  return block;
-}
 
 type Launch = (draft: Exploration) => Promise<{ id: string } | { queued: true }>;
 
@@ -66,9 +27,9 @@ export function explore(
   budget.min = '1';
   budget.step = '1';
   budget.max = String(maxRounds);
-  budget.value = String(run.limit ?? 1);
+  budget.value = String(Math.min(run.limit ?? 1, maxRounds));
   budget.setAttribute('aria-label', '新增轮数');
-  const roles = advice && run.guidance?.roles;
+  const roles = advice && run.guidance?.roles.length && run.guidance.roles;
   const role = roles
     ? select(
         '接收角色',
@@ -145,7 +106,7 @@ export function explore(
       const result = await launch(draft);
       if (!dialog.isConnected) return;
       dismiss();
-      if ('id' in result) location.hash = `/run/${result.id}`;
+      if ('id' in result) location.hash = `/${fromHere(`run/${result.id}`)}`;
       else onQueued();
     } catch (cause) {
       lock(false);
@@ -154,7 +115,7 @@ export function explore(
           ? '该起点的版本或证据已变化。请刷新，或选择从方案重新开始。'
           : cause instanceof RequestError && cause.status === 400
             ? '当前配置不支持这次探索，请核对预算和接收角色。'
-            : '提交结果还未确认。请查看后续探索，或保留当前内容重试。';
+            : '提交结果还未确认。请查看「关联运行」，或保留当前内容重试。';
     }
   }
 }

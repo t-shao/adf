@@ -1,6 +1,6 @@
 import { field, fields, type Scalar, type View } from '../../analysis/model.js';
 import type { RunSummary } from '../contracts.js';
-import { button, el } from './elements.js';
+import { button, el, fold } from './elements.js';
 
 const names: Record<string, string> = {
   outcome: '交付状态',
@@ -36,20 +36,53 @@ export function select(name: string, items: readonly (readonly [string, string])
   return control;
 }
 
-function choices(runs: RunSummary[], keys: string[], chosen: string[], limit: number) {
-  const area = el('div', 'choices');
+function choices(
+  runs: RunSummary[],
+  keys: string[],
+  chosen: string[],
+  limit: number,
+  name: string,
+  changed?: (selected: string[], removed?: string) => void,
+) {
+  const area = el('div', 'choices chosen-fields');
   const selected = [...chosen];
-  for (const key of new Set([...chosen, ...keys])) {
-    const check = el('input');
-    check.type = 'checkbox';
-    check.checked = selected.includes(key);
-    check.onchange = () => {
-      if (!check.checked) selected.splice(selected.indexOf(key), 1);
-      else if (selected.length < limit) selected.push(key);
-      else check.checked = false;
-    };
-    area.append(el('label', '', check, label(key, runs)));
+  const options = [...new Set([...chosen, ...keys])];
+  const add = select(name, [], '');
+  function update(removed?: string) {
+    const full = selected.length >= limit;
+    const available = options.filter(key => !selected.includes(key));
+    add.replaceChildren(
+      new Option(full ? `最多 ${limit} 项` : name, ''),
+      ...available.map(key => new Option(label(key, runs), key)),
+    );
+    add.disabled = full || !available.length;
+    area.replaceChildren();
+    for (const key of selected) {
+      const caption = label(key, runs);
+      const remove = button(
+        caption,
+        () => {
+          selected.splice(selected.indexOf(key), 1);
+          update(key);
+          add.focus();
+        },
+        'plain field-choice',
+        'close',
+      );
+      remove.setAttribute('aria-label', `移除${caption}`);
+      area.append(remove);
+    }
+    area.append(add);
+    changed?.(selected, removed);
   }
+  add.onchange = () => {
+    if (!add.value) return;
+    selected.push(add.value);
+    update();
+    if (add.disabled) area.querySelector('button')?.focus();
+    else add.focus();
+  };
+  update();
   return { area, selected };
 }
 
@@ -65,16 +98,12 @@ export function editor(
   const available = keys.filter(
     key => key.startsWith('metadata.') || ['workflow', 'profile', 'revision'].includes(key),
   );
-  const groups = choices(runs, available, view.groupBy, 6);
   const best = el('input');
   best.type = 'checkbox';
   best.checked = Boolean(view.bestPerTask);
-  const allowRanking = () => {
-    best.disabled = groups.selected.length === 0;
-  };
-  groups.area.addEventListener('change', allowRanking);
-  allowRanking();
-  const columns = choices(runs, keys, view.columns, 12);
+  const groups = choices(runs, available, view.groupBy, 6, '添加分组字段', selected => {
+    best.disabled = selected.length === 0;
+  });
   const compare = select(
     '比较字段',
     [['', '不比较'], ...available.map(key => [key, label(key, runs)] as const)],
@@ -98,6 +127,16 @@ export function editor(
     ],
     view.chart?.type ?? 'bar',
   );
+  type.disabled = !metric.value;
+  metric.onchange = () => {
+    type.disabled = !metric.value;
+  };
+  const columns = choices(runs, keys, view.columns, 12, '添加列', (_, removed) => {
+    if (removed === metric.value) {
+      metric.value = '';
+      type.disabled = true;
+    }
+  });
   const order = select('排序字段', pairs, view.sort?.field ?? 'updated');
   const direction = select(
     '排序方向',
@@ -145,7 +184,16 @@ export function editor(
   const feedback = el('p', 'form-error');
   feedback.setAttribute('role', 'alert');
   const preview = button('应用', () => void commit(false), 'button primary');
-  const persist = button('保存为个人视图', () => void commit(true));
+  const persist = button('另存为个人视图', () => {
+    if (copy.hidden) {
+      copy.hidden = false;
+      persist.textContent = '保存并应用';
+      name.focus();
+      name.select();
+    } else void commit(true);
+  });
+  const copy = el('div', 'view-row', el('strong', '', '副本名称'), name);
+  copy.hidden = true;
   async function commit(personal: boolean) {
     if (!columns.selected.length || (personal && !name.value.trim())) {
       feedback.textContent = '请选择至少一列，保存时需填写视图名称。';
@@ -179,36 +227,33 @@ export function editor(
       persist.disabled = false;
     }
   }
-  return el(
-    'section',
-    'view-editor',
-    el('h2', '', '调整视图'),
+  const advanced = fold(
+    '任务分组与对比',
+    'view-groups',
     el('div', 'view-row', el('strong', '', '任务标识'), groups.area),
     el(
       'div',
       'view-row',
       el('strong', '', '多次交付'),
-      el(
-        'div',
-        'choices',
-        el('label', '', best, '每项优先展示最佳结果，仅合并输入和评测相同的成绩'),
-      ),
+      el('div', 'choices', el('label', '', best, '每项展示最佳交付，仅合并输入和评测相同的成绩')),
     ),
+    el('div', 'view-row', el('strong', '', '对比组'), compare),
+  );
+  return el(
+    'section',
+    'view-editor',
+    el('h2', '', '调整视图'),
     el('div', 'view-row', el('strong', '', '显示列'), columns.area),
-    el(
-      'div',
-      'view-row',
-      el('strong', '', '对比与图表'),
-      el('div', 'choices', compare, metric, type),
-    ),
+    el('div', 'view-row', el('strong', '', '图表指标'), el('div', 'choices', metric, type)),
+    el('div', 'view-row', el('strong', '', '排序方式'), el('div', 'choices', order, direction)),
     el(
       'div',
       'view-row',
       el('strong', '', '筛选条件'),
       el('div', 'choices', filter, criterion, selected),
     ),
-    el('div', 'view-row', el('strong', '', '排序方式'), el('div', 'choices', order, direction)),
-    save && el('div', 'view-row', el('strong', '', '副本名称'), name),
+    advanced,
+    save && copy,
     el('div', 'view-actions', feedback, button('取消', close, 'plain'), save && persist, preview),
   );
 }

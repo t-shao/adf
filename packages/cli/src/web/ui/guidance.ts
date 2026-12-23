@@ -1,8 +1,8 @@
-import type { Guidance } from '../contracts.js';
+import type { Guidance, RunDetail } from '../contracts.js';
 import { RequestError } from './client.js';
 import { dismiss, show } from './dialogs.js';
 import { button, el, fold } from './elements.js';
-import { time } from './language.js';
+import { currentRound, time } from './language.js';
 import { select } from './view-editor.js';
 
 export type SendSuggestion = (role: string, text: string, key: string) => Promise<void>;
@@ -12,6 +12,19 @@ export function recipient(role: string) {
   if (role === 'diagnose') return '分析原因';
   if (role === 'fix') return '生成修复';
   return role;
+}
+
+/** A prepared final generation has no further recipient in the built-in optimization loop. */
+export function finalGeneration(run: RunDetail) {
+  const roles = run.guidance?.roles;
+  return (
+    run.workflow === 'compiler-opt' &&
+    run.phase === 'waiting_approval' &&
+    run.stage === 'generate' &&
+    roles?.length === 1 &&
+    roles[0] === 'generate' &&
+    Boolean(run.limit && currentRound(run) === run.limit)
+  );
 }
 
 export function suggest(inbox: Guidance, send: SendSuggestion) {
@@ -31,7 +44,9 @@ export function suggest(inbox: Guidance, send: SendSuggestion) {
     'div',
     'suggestion-form',
     el('p', 'muted', '仅用于下一次尚未准备输入的调用。已在执行或等待审批的调用不会改变。'),
-    el('label', '', '接收角色', role),
+    roles.length > 1
+      ? el('label', '', '接收角色', role)
+      : el('p', '', '接收角色　', recipient(role.value)),
     el('label', '', '建议内容', input),
     error,
     el('div', 'view-actions', cancel, commit),
@@ -101,7 +116,7 @@ export function suggestionHistory(inbox: Guidance) {
   const block = fold(
     `人工建议 · ${rows.length}`,
     'suggestions',
-    el('p', 'muted', '“已送达”表示这次调用包含了建议。是否采用请核对方案差异和验证记录。'),
+    el('p', 'muted', '“已送达”表示这次调用包含了建议。是否采用可对比每轮方案和评测结果。'),
     el('ol', 'suggestion-history', ...rows),
   );
   block.classList.add('guidance');

@@ -126,6 +126,16 @@ esac
         expect.objectContaining({ text: expect.stringContaining('details-only') }),
       ]);
       expect(catalog?.raw).toBe(agent.memories.at(-1));
+      const approvalWithContext = (context: object) => {
+        const view = JSON.parse(catalog!.raw);
+        view.entries[0].context = context;
+        return readCatalog({ ...agent, memories: [JSON.stringify(view)] });
+      };
+      const context = { proposal: 'Compare tiles', metrics: { columns: 96 } };
+      expect(approvalWithContext(context)?.entries[0]?.context).toEqual(context);
+      expect(approvalWithContext({ proposal: {} })).toBeUndefined();
+      expect(approvalWithContext({ metrics: { columns: 'private text' } })).toBeUndefined();
+      expect(approvalWithContext({ prompt: 'unexpected' })).toBeUndefined();
       expect(readCatalog({ ...agent, inputs: [] })).toBeUndefined();
       expect(
         readCatalog({ ...agent, memories: [...agent.memories, 'other format'] }),
@@ -468,17 +478,25 @@ it.each([
   45000,
 );
 
-it('[os-agent] [os-candidate] freezes compiler inputs across iterations and shares each verified result with new runs', async () => {
+it.each([false, true])(
+  '[os-agent] [os-candidate] freezes compiler inputs and shares verified results with new runs (originals %s)',
+  compilerArchive,
+  45000,
+);
+
+async function compilerArchive(originals: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'adf-memory-compiler-'));
   try {
     const executable = join(root, 'codex-fixture');
     const config = join(root, 'workflow.yaml');
     const policyPath = join(root, 'owner.json');
+    const ports = ['candidate', 'report', 'strategy'];
     const memory = {
       project: 'parser',
       directory: join(root, 'project'),
       topics,
       strategyMetrics: ['trim-newline'],
+      ...(originals && { sources: [{ workflow: 'compiler-opt', role: 'generate', ports }] }),
     };
     writeFileSync(
       executable,
@@ -488,6 +506,7 @@ if cat "${memory.directory}/memory.sqlite" >/dev/null 2>&1; then exit 1; fi
 case "$*" in
   *"mcp_servers.memory="*|*"Development memory"*) exit 2 ;;
 esac
+printf 'Try trimming a newline.' > codex-last-message.txt
 if test -f incumbent; then
   printf 'parsed' > candidate
 else
@@ -510,7 +529,13 @@ result.write_text(json.dumps({
       template: 'compiler-opt',
       input: { text: 'parsed  ' },
       budget: { maxIterations: 2 },
-      generator: { runner: 'codex', executable, prompt: 'Minimize size.', memory: { topics } },
+      generator: {
+        runner: 'codex',
+        executable,
+        prompt: 'Minimize size.',
+        ...(originals && { strategy: true }),
+        memory: { topics, ...(originals && { sources: ports }) },
+      },
       evalSpec: {
         metric: 'size',
         direction: 'minimize',
@@ -552,7 +577,23 @@ result.write_text(json.dumps({
     const concurrent = await start('concurrent');
     expect(concurrent.memory?.roles.generate?.entries).toBe(1);
     expect(JSON.stringify(concurrent.approval?.value)).toContain('size=7');
-    expect(JSON.stringify(concurrent.approval?.value)).not.toContain('verifier text');
+    const memoryPreview = concurrent.approval!.value as { memories: string[] };
+    const catalog = JSON.parse(memoryPreview.memories[0]!);
+    expect(JSON.stringify(catalog.entries)).not.toMatch(/verifier text|Try trimming|unapproved/);
+    if (originals) {
+      expect(catalog.catalog).toContain('M1.R2 report');
+      expect(catalog.catalog).not.toContain('Try trimming');
+      expect(catalog.materials).toMatchObject({
+        'M1.R1': { port: 'candidate', text: 'parsed\n' },
+        'M1.R2': { port: 'report', text: expect.any(String) },
+        'M1.R3': { port: 'strategy', text: 'Try trimming a newline.' },
+      });
+      expect(JSON.parse(catalog.materials['M1.R2'].text)).toMatchObject({ metrics: { size: 7 } });
+      expect(catalog.materials['M1.R2'].digest).toBe(catalog.entries[0].sources[0].reportDigest);
+    } else {
+      expect(catalog.materials).toBeUndefined();
+      expect(JSON.stringify(concurrent.approval?.value)).not.toContain('verifier text');
+    }
     const done = await approve(midway.approval!.id!);
     expect(done.status).toBe('budget_exhausted');
     expect(done.memory).toEqual(initial.memory);
@@ -564,7 +605,7 @@ result.write_text(json.dumps({
     const next = await start('next');
     expect(next.memory?.roles.generate?.entries).toBe(2);
     expect(JSON.stringify(next.approval?.value)).toContain('trim-newline');
-    expect(JSON.stringify(next.approval?.value)).not.toContain('unapproved');
+    if (!originals) expect(JSON.stringify(next.approval?.value)).not.toContain('unapproved');
     const project = MemoryHost.open(memory);
     try {
       const facts = project.exportDevelopment({
@@ -577,6 +618,7 @@ result.write_text(json.dumps({
         measurement: { hardPassed: true, metric: 'size', direction: 'minimize', value: 6 },
         evalSpecDigest: steps.evalSpec.digest,
       });
+      expect(JSON.stringify(facts)).not.toMatch(/verifier text|Try trimming|unapproved/);
       expect(facts.documents[1]?.document.implementation).toBeUndefined();
       expect(project.inspect(facts.documents[1]!.id).evalSpecDigest).toBe(steps.evalSpec.digest);
     } finally {
@@ -591,4 +633,4 @@ result.write_text(json.dumps({
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 45000);
+}

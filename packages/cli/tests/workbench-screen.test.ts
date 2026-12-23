@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
+import { baseView } from '../src/analysis/model.js';
 import type { Dashboard, RunDetail, RunSummary } from '../src/web/contracts.js';
-import { RequestError } from '../src/web/ui/client.js';
+import { RequestError, startSession } from '../src/web/ui/client.js';
+import { overview } from '../src/web/ui/orientation.js';
 import { displayName } from '../src/web/ui/results.js';
 import { readScreen, screenKeys } from '../src/web/ui/screen.js';
 
@@ -65,6 +67,95 @@ it('opens the queue on mobile and resolves the desktop priority task without fol
   expect(api.read).toHaveBeenLastCalledWith('current', true, signal);
 });
 
+it('opens the requested evidence only for a round published by this run', async () => {
+  const api = reader();
+  api.run.history = {
+    events: [],
+    partial: false,
+    rounds: [{ round: 2, candidate: 'code', selected: true, verdict: 'passed' }],
+  };
+  const hash = '#/run/second/round/2';
+  const linked = await readScreen(api, signal, { ...target, hash });
+  expect(linked.canonical).toBe(hash);
+  expect(linked.focusRound).toBe(2);
+  const missing = await readScreen(api, signal, { ...target, hash: '#/run/second/round/7' });
+  expect(missing.canonical).toBe('#/run/second');
+  expect(missing.focusRound).toBeUndefined();
+});
+
+it('only preserves an internal learning return path for authorized source links', async () => {
+  const api = reader();
+  const back = `learning/${'b'.repeat(64)}/${'a'.repeat(24)}/0/M2`;
+  const hash = `#/results/second?back=${back}`;
+  const read = (hash: string) => readScreen(api, signal, { ...target, hash });
+  expect((await read(hash)).back).toBeUndefined();
+  api.data.grants = { ...api.data.grants, memory: true };
+  expect(await read(hash)).toMatchObject({
+    canonical: hash,
+    back,
+    fromResults: true,
+  });
+  expect((await read('#/results/second?back=other')).back).toBeUndefined();
+  expect((await read('#/results/second?back=learning/../run')).back).toBeUndefined();
+});
+
+it('keeps daily comparisons and round links anchored to the originating relationship view', async () => {
+  const api = reader();
+  const read = (hash: string) => readScreen(api, signal, { ...target, hash });
+  const graph = await read('#/relations');
+  expect(graph).toMatchObject({ page: 'results', tree: true, canonical: '#/relations' });
+  expect(api.read).not.toHaveBeenCalled();
+  expect(screenKeys(graph, false).frame).not.toEqual(
+    screenKeys(await read('#/results'), false).frame,
+  );
+  const back = 'compare/second/first?back=relations';
+  expect(await read(`#/${back}`)).toMatchObject({
+    page: 'compare',
+    back: 'relations',
+    canonical: `#/${back}`,
+  });
+  const address = `#/run/second?back=${back}`;
+  expect(await read(address)).toMatchObject({ page: 'run', back, canonical: address });
+  for (const suffix of ['https://example.org', 'run/../first', 'learning/all', 'run/a#token=bad']) {
+    expect((await read(`${address}?back=${suffix}`)).back).toBeUndefined();
+  }
+  api.data.single = true;
+  expect((await read('#/relations')).page).toBe('run');
+});
+
+it('preserves the selected analysis pair within one view and keeps authorization errors visible', async () => {
+  const report = {
+    version: 'adf.analysis/v1' as const,
+    groups: [],
+    ignoredFilters: [],
+    tasks: 0,
+    unidentified: 0,
+  };
+  const api = { ...reader(), analyze: vi.fn(async () => report) };
+  const location = {
+    ...target,
+    hash: '#/performance?back=relations',
+    choice: { view: baseView, pair: ['B', 'A'] },
+  };
+  const page = await readScreen(api, signal, location);
+  expect(page).toMatchObject({
+    page: 'performance',
+    canonical: location.hash,
+    back: 'relations',
+    report,
+  });
+  expect(api.analyze).toHaveBeenCalledWith(baseView, ['B', 'A'], signal);
+  const other = { ...baseView, groupBy: ['metadata.task'] };
+  api.data.views = [{ id: 'main', view: other, personal: false }];
+  await readScreen(api, signal, location);
+  expect(api.analyze).toHaveBeenLastCalledWith(other, undefined, signal);
+  api.analyze
+    .mockRejectedValueOnce(new RequestError(400))
+    .mockRejectedValueOnce(new RequestError(403));
+  expect((await readScreen(api, signal, location)).report).toBeUndefined();
+  await expect(readScreen(api, signal, location)).rejects.toMatchObject({ status: 403 });
+});
+
 it('keeps comparison choices pinned, including when a selected run disappears', async () => {
   const api = reader();
   const hash = '#/compare/second/first';
@@ -119,6 +210,68 @@ it('opens results without fetching history or an approval and keeps the queue av
   expect((await readScreen(api, signal, { ...target, hash: '#/overview' })).page).toBe('run');
 });
 
+it('distinguishes a focused result from the run queue and rechecks grants on a deep link', async () => {
+  const api = reader();
+  api.run.explore = { modes: ['state'], maxRounds: 2 };
+  api.run.history = {
+    partial: false,
+    events: [],
+    rounds: [{ round: 1, verdict: 'passed', selected: true, candidate: 'code' }],
+  };
+  const hash = '#/results/second/round/1';
+  const focused = await readScreen(api, signal, { ...target, hash });
+  expect(focused).toMatchObject({ canonical: hash, page: 'run', fromResults: true, focusRound: 1 });
+  expect(focused.run?.explore).toBeUndefined();
+  const queue = await readScreen(api, signal, { ...target, hash: '#/run/second' });
+  expect(screenKeys(focused, false).frame).not.toEqual(screenKeys(queue, false).frame);
+  api.data.access = 'busy';
+  api.data.grants = { ...api.data.grants, explore: true };
+  const busy = await readScreen(api, signal, { ...target, hash });
+  expect(busy.run?.review).toBeUndefined();
+  expect(busy.run?.explore).toBeUndefined();
+  api.data.runs = [];
+  expect((await readScreen(api, signal, { ...target, hash: '#/results' })).page).toBe('firstRun');
+});
+
+it('prioritizes a permitted request, then active work and the latest delivery within the view', () => {
+  const { data } = reader();
+  const running = { ...completed, id: 'live', phase: 'pending' as const };
+  const interrupted = { ...completed, id: 'paused', phase: 'uncertain' as const };
+  data.runs = [interrupted, completed, running, waiting];
+  const focus = overview(data, baseView).focus;
+  expect(focus).toMatchObject({ run: waiting, outside: false, action: '查看请求' });
+  const view = { ...baseView, filters: { phase: 'verified' } };
+  expect(overview(data, view).focus).toMatchObject({ run: waiting, outside: true });
+  data.access = 'read';
+  data.runs = [waiting];
+  expect(overview(data, baseView).focus?.action).toBe('查看详情');
+  data.runs = [completed, running];
+  expect(overview(data, baseView).focus?.run).toBe(running);
+  expect(overview(data, view).focus?.run).toBe(completed);
+  data.runs = [
+    { ...running, phase: 'starting' },
+    { ...waiting, missingState: true },
+  ];
+  expect(overview(data, baseView)).toMatchObject({ focus: undefined, total: 0 });
+});
+
+it('uses task progress only with complete group identities, including zero-valued metadata', () => {
+  const { data } = reader();
+  const view = { ...baseView, groupBy: ['metadata.key'] };
+  data.runs = [
+    { ...completed, metadata: { key: 0 } },
+    { ...waiting, metadata: { key: 0 } },
+  ];
+  expect(overview(data, view)).toMatchObject({
+    total: 1,
+    delivered: 1,
+    grouped: true,
+    summary: { runs: 2, attention: 1 },
+  });
+  data.runs.push({ ...completed, id: 'ungrouped' });
+  expect(overview(data, view)).toMatchObject({ total: 3, delivered: 2, grouped: false });
+});
+
 it('chooses a matching shared identity across views and refreshes only a related branch', async () => {
   const api = reader();
   const base = { version: 'adf.view/v1' as const, title: 'main', columns: ['outcome'] };
@@ -148,4 +301,43 @@ it('chooses a matching shared identity across views and refreshes only a related
     origin: { parent: waiting.id, mode: 'artifact', round: 1, offset: 0 },
   });
   expect(screenKeys(page, false).content).not.toBe(before.content);
+});
+
+it('opens only whitelisted dashboard views and strips the credential before the first screen', async () => {
+  const replaceState = vi.fn();
+  const setItem = vi.fn();
+  vi.stubGlobal('window', { sessionStorage: { setItem } });
+  vi.stubGlobal('history', { replaceState });
+  try {
+    for (const [page, expected] of [
+      ['learning', '/#/learning'],
+      ['relations', '/#/relations'],
+      ['', '/'],
+      ['/results/other', '/'],
+      ['//fake.invalid', '/'],
+    ]) {
+      vi.stubGlobal('location', { pathname: '/', hash: `#token=example&page=${page}` });
+      expect(startSession()).toBe('example');
+      expect(replaceState).toHaveBeenLastCalledWith(null, '', expected);
+      expect(setItem).toHaveBeenLastCalledWith('adfInspectorToken', 'example');
+    }
+    const api = { ...reader(), learning: vi.fn() };
+    const refused = await readScreen(api, signal, { ...target, hash: '#/learning' });
+    expect(refused.page).not.toBe('learning');
+    expect(api.learning).not.toHaveBeenCalled();
+    api.data.grants = { ...api.data.grants, memory: true };
+    const id = 'b'.repeat(64);
+    api.learning.mockResolvedValue({ scope: { id } });
+    for (const hash of ['#/learning', `#/learning/${id}`, `#/learning/${id}/all/0`]) {
+      expect(await readScreen(api, signal, { ...target, hash })).toMatchObject({
+        page: 'learning',
+        canonical: `#/learning/${id}/all`,
+      });
+    }
+    expect(
+      (await readScreen(api, signal, { ...target, hash: `#/learning/${id}/all/25` })).canonical,
+    ).toBe(`#/learning/${id}/all/25`);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

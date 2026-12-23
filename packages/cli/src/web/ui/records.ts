@@ -1,6 +1,7 @@
 import type { Experience, RunDetail } from '../contracts.js';
-import { el, fold } from './elements.js';
+import { el, fold, icon, link } from './elements.js';
 import { steps } from './language.js';
+import { fromHere } from './routes.js';
 
 type Activity = Experience['roles'][number];
 
@@ -15,13 +16,14 @@ export function activitySummary(memory: Experience) {
     return '使用量未知';
   const reads = roles.reduce((total, role) => total + role.reads!, 0);
   const feedback = roles.reduce((total, role) => total + role.feedback!, 0);
-  return `读取 ${reads} 次 · 反馈 ${feedback} 条`;
+  const prefix = roles.length > 1 ? `${roles.length} 个角色共` : '';
+  return `${prefix}查阅 ${reads} 次 · 新增 ${feedback} 条记录`;
 }
 
 const labels = {
-  local: '本地检索',
-  provider: '扩展检索',
-  fallback: '扩展检索不可用，已使用本地记录',
+  local: '从本机查找',
+  provider: '结合外部服务查找',
+  fallback: '外部服务暂不可用，已使用本机资料',
 };
 
 function activityReport(activity: Activity, developer: boolean) {
@@ -29,28 +31,39 @@ function activityReport(activity: Activity, developer: boolean) {
   const detail = el(
     'div',
     'activity',
-    el('h3', '', stage, el('span', 'muted', labels[activity.retrieval])),
+    el(
+      'h3',
+      '',
+      stage,
+      el('span', 'muted', activity.inherited ? '沿用原运行的经验目录' : labels[activity.retrieval]),
+    ),
     el(
       'dl',
       'activity-counts',
-      el('div', '', el('dt', '', '可查经验'), el('dd', '', count(activity.entries, '条'))),
-      el('div', '', el('dt', '', '读取详情'), el('dd', '', count(activity.reads, '次'))),
-      el('div', '', el('dt', '', '记录反馈'), el('dd', '', count(activity.feedback, '条'))),
+      el('div', '', el('dt', '', '可查资料'), el('dd', '', count(activity.entries, '条'))),
+      el('div', '', el('dt', '', '查阅详情'), el('dd', '', count(activity.reads, '次'))),
+      el('div', '', el('dt', '', '新增记录'), el('dd', '', count(activity.feedback, '条'))),
     ),
   );
-  if (activity.uncertain)
-    detail.append(el('p', 'warning', `其中 ${activity.uncertain} 条反馈在写入时尚未确认同步。`));
-  if (activity.refused)
-    detail.append(el('p', 'warning', `另有 ${activity.refused} 次查询未获允许。`));
-  if (!developer) return detail;
-  if (activity.entries)
+  if (activity.uncertain && developer)
     detail.append(
       el(
         'p',
         'muted',
-        `经验中包含 ${activity.suggestions} 条建议、${activity.corrections} 条用户纠正。`,
+        `写入时有 ${activity.uncertain} 条记录尚未核实外部写入结果。当前进度见经验库。`,
       ),
     );
+  if (activity.refused)
+    detail.append(el('p', 'warning', `另有 ${activity.refused} 次查询未获允许。`));
+  if (activity.suggestions || activity.corrections)
+    detail.append(
+      el(
+        'p',
+        'muted',
+        `可查资料包含 ${activity.suggestions} 条模型归纳、${activity.corrections} 条人工纠正。`,
+      ),
+    );
+  if (!developer) return detail;
   if (activity.sessions && activity.queried !== undefined)
     detail.append(
       el(
@@ -69,6 +82,16 @@ function activityReport(activity: Activity, developer: boolean) {
       ),
     );
   return detail;
+}
+
+export function experienceLink(memory: Experience, run: string) {
+  return link(
+    fromHere(`learning/all/${run}`),
+    'experience-link',
+    el('strong', '', '经验使用'),
+    el('span', 'muted', activitySummary(memory)),
+    el('span', 'text-link', '查看内容', icon('arrow', 16)),
+  );
 }
 
 export function experience(memory: Experience, developer = false) {

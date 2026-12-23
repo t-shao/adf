@@ -99,16 +99,42 @@ export function metricName(run: RunSummary) {
   return metric === 'bytes' ? '文件大小' : (metric ?? '评测值');
 }
 
-const decimal = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 7 });
+const decimal = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+const small = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 3 });
 export function number(value: number) {
-  return decimal.format(value);
+  return (Math.abs(value) < 1 ? small : decimal).format(value);
+}
+
+function withUnit(run: RunSummary, text: string, metric = run.objective?.metric) {
+  const unit = run.labels?.[metric ?? '']?.unit;
+  if (unit) return text + (unit === '%' ? '%' : ` ${unit}`);
+  return text + (metric === 'bytes' ? ' 字节' : '');
 }
 
 export function measure(run: RunSummary, value = run.score) {
-  if (value === undefined) return '暂无成绩';
-  const unit = run.labels?.[run.objective?.metric ?? '']?.unit;
-  if (unit) return number(value) + (unit === '%' ? '%' : ` ${unit}`);
-  return number(value) + (run.objective?.metric === 'bytes' ? ' 字节' : '');
+  return value === undefined ? '暂无成绩' : withUnit(run, number(value));
+}
+
+/** Pair only metrics explicitly related by the workflow in the same report. */
+export function baselineComparison(run: RunSummary) {
+  const labels = run.labels;
+  const values = run.metrics;
+  if (!labels || !values) return;
+  const pairs = Object.entries(labels).filter(
+    ([name, field]) =>
+      field.baseline &&
+      field.baseline !== name &&
+      Number.isFinite(values[name]) &&
+      Number.isFinite(values[field.baseline]),
+  );
+  const pair =
+    pairs.find(([name]) => name === run.objective?.metric) ??
+    (pairs.length === 1 ? pairs[0] : undefined);
+  if (!pair) return;
+  function reading(key: string) {
+    return `${labels?.[key]?.label ?? key} ${withUnit(run, number(values![key]!), key)}`;
+  }
+  return `${reading(pair[1].baseline!)} → ${reading(pair[0])}`;
 }
 
 export function goal(run: RunSummary) {
@@ -116,7 +142,7 @@ export function goal(run: RunSummary) {
   if (!objective) return '';
   const lower = objective.direction === 'minimize';
   if (objective.target === undefined) return lower ? '越低越好' : '越高越好';
-  return (lower ? '不超过 ' : '不低于 ') + measure(run, objective.target);
+  return (lower ? '不超过 ' : '不低于 ') + withUnit(run, String(objective.target));
 }
 
 const clockFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -173,6 +199,17 @@ export function changeInScore(run: RunSummary, delta: number, baseline?: number)
       ? `（${relative.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: run.labels ? 2 : 1 })}）`
       : '';
   return `${metricName(run)}${delta < 0 ? '减少' : '增加'} ${measure(run, Math.abs(delta))}${percent}`;
+}
+
+/** Only identify a winning round when the published file confirms it. */
+export function selectedRound(run: RunDetail) {
+  if (run.history?.partial) return;
+  const last = run.history?.rounds?.findLast(round => round.selected);
+  if (last?.verdict !== 'passed') return;
+  if (!run.outputs.length) return inProgress(run) ? last : undefined;
+  if (deliveryOutcome(run) !== 'delivered') return;
+  if (run.outputs.some(output => output.kind === 'candidate' && output.digest === last.candidate))
+    return last;
 }
 
 export function inheritedWinner(run: RunSummary & Pick<RunDetail, 'history'>) {

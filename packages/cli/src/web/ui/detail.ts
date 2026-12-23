@@ -2,10 +2,10 @@ import { outcome as deliveryOutcome } from '../../analysis/model.js';
 import type { Dashboard, Output, RoundEvidence, RunDetail, Stage } from '../contracts.js';
 import { agentPreview } from './approval.js';
 import { trend } from './chart.js';
-import { badge, button, el, icon, link, writeButton } from './elements.js';
-import { relatives } from './explore.js';
-import { type SendSuggestion, suggest, suggestionHistory } from './guidance.js';
+import { badge, button, el, fold, icon, link, writeButton } from './elements.js';
+import { finalGeneration, type SendSuggestion, suggest, suggestionHistory } from './guidance.js';
 import {
+  baselineComparison,
   currentRound,
   description,
   goal,
@@ -13,16 +13,20 @@ import {
   measure,
   metricName,
   roundLabel,
+  selectedRound,
   steps,
   time,
   title,
   workflowInfo,
 } from './language.js';
+import type { Family } from './lineage.js';
 import type { OpenPreset } from './lists.js';
-import { experience, records } from './records.js';
-import { roundHistory } from './rounds.js';
+import { experience, experienceLink, records } from './records.js';
+import { roundHistory, strategyNote } from './rounds.js';
+import { fromHere } from './routes.js';
 import type { Diagnosis } from './screen.js';
 import { timeline } from './timeline.js';
+import { relations } from './tree.js';
 
 export interface Operations {
   start: OpenPreset;
@@ -86,7 +90,12 @@ function progress(run: RunDetail) {
 function review(run: RunDetail, operations: Operations, data: Dashboard, preview?: Diagnosis) {
   const item = run.review;
   const diagnosis = item && 'diagnosis' in item;
-  const caption = run.stage === 'review' ? '确认诊断结果' : '确认助手操作';
+  const stage = run.stage && steps[run.stage];
+  const caption = !item
+    ? '等待确认'
+    : diagnosis
+      ? '确认诊断结果'
+      : `允许助手${stage ?? '执行下一步'}吗？`;
   const panel = el('section', 'review', el('h2', '', caption));
   if (!item) {
     const blocked = data.access === 'busy' && data.grants.decide;
@@ -108,7 +117,18 @@ function review(run: RunDetail, operations: Operations, data: Dashboard, preview
   if (diagnosis) {
     panel.append(el('div', 'diagnosis', preview?.text ?? '正在读取诊断内容…'));
   } else {
-    panel.append(el('p', '', description(run)), agentPreview(item.agent));
+    panel.append(agentPreview(item.agent, run));
+    if (finalGeneration(run)) {
+      panel.append(
+        el(
+          'p',
+          'muted',
+          run.explore && run.history?.rounds?.length
+            ? '这是最后一轮，输入已固定。也可以从下方任一轮单独探索。'
+            : '这是最后一轮，输入已固定。',
+        ),
+      );
+    }
   }
   const actions = el(
     'div',
@@ -122,13 +142,15 @@ function review(run: RunDetail, operations: Operations, data: Dashboard, preview
   return panel;
 }
 
-function delivery(run: RunDetail, operations: Operations) {
+function delivery(run: RunDetail, operations: Operations, collapsed: boolean) {
   const unverified = deliveryOutcome(run) !== 'delivered';
-  const section = el(
-    'section',
-    'delivery',
-    el('div', 'section-heading', el('h2', '', unverified ? '排查文件' : '交付文件')),
-  );
+  const section = collapsed
+    ? fold(`交付文件 · ${run.outputs.length}`, 'files')
+    : el(
+        'section',
+        'delivery',
+        el('div', 'section-heading', el('h2', '', unverified ? '排查文件' : '交付文件')),
+      );
   for (const output of run.outputs) {
     const report = output.kind === 'report';
     const candidate = unverified
@@ -143,7 +165,7 @@ function delivery(run: RunDetail, operations: Operations) {
     const download = button(
       '下载',
       () => operations.download(output.digest, label),
-      report || unverified ? 'button small' : 'button small primary',
+      collapsed || report || unverified ? 'button small' : 'button small primary',
       'download',
     );
     preview.setAttribute('aria-label', `预览${label}`);
@@ -153,6 +175,46 @@ function delivery(run: RunDetail, operations: Operations) {
     );
   }
   return section;
+}
+
+function highlight(run: RunDetail, winner: RoundEvidence, ops: Operations) {
+  const { baseline, candidate, round } = winner;
+  const readings = baselineComparison(run);
+  const missed = run.phase === 'budget_exhausted' && run.objective?.target !== undefined;
+  const compare = baseline
+    ? button(
+        '对比基线',
+        () => ops.diff(baseline, candidate, `基线与第 ${round} 轮`),
+        'button primary',
+        'code',
+      )
+    : button(
+        '查看方案',
+        () => ops.preview({ kind: 'candidate', digest: candidate }, '最佳方案'),
+        'button primary',
+        'preview',
+      );
+  return el(
+    'section',
+    'highlight',
+    el(
+      'div',
+      'measure',
+      el('strong', '', measure(run)),
+      el('span', '', metricName(run)),
+      el('span', 'muted', `交付第 ${round} 轮方案`),
+    ),
+    run.objective?.target !== undefined && el('p', 'muted', '目标', goal(run)),
+    readings && el('p', 'highlight-comparison', readings),
+    (!readings || missed) && el('p', 'muted', description(run)),
+    strategyNote(winner),
+    el(
+      'div',
+      'inline actions',
+      compare,
+      button('下载方案', () => ops.download(candidate, '最佳方案'), 'button', 'download'),
+    ),
+  );
 }
 
 function result(run: RunDetail, ops: Operations) {
@@ -184,6 +246,8 @@ export function runPage(
   dev: boolean,
   ops: Operations,
   diagnosis?: Diagnosis,
+  fromResults = false,
+  family?: Family,
 ) {
   const menu = el('div', 'inline');
   const running = [
@@ -205,18 +269,28 @@ export function runPage(
     data.runs.length > 1 &&
     !data.single
   )
-    menu.append(link(`compare/${run.id}`, 'button small', icon('compare', 16), '对比'));
+    menu.append(link(fromHere(`compare/${run.id}`), 'button small', icon('compare', 16), '对比'));
   if (!running && data.access === 'write' && data.grants.run && preset?.revision)
     menu.append(
       writeButton('再运行一次', () => ops.start(preset), 'button small', 'refresh', 'start'),
     );
   const inbox = run.guidance;
-  if (inbox && !inbox.closed && data.access === 'write' && data.grants.guidance)
-    menu.append(button('提供建议', () => suggest(inbox, ops.suggest), 'button small', 'plus'));
+  if (
+    inbox &&
+    !inbox.closed &&
+    !finalGeneration(run) &&
+    data.access === 'write' &&
+    data.grants.guidance
+  ) {
+    const label =
+      run.phase === 'waiting_approval' && run.stage !== 'review' ? '给后续调用建议' : '提供建议';
+    menu.append(writeButton(label, () => suggest(inbox, ops.suggest), 'button small', 'plus'));
+  }
   if (run.canCancel && !run.phase.startsWith('cancel_'))
     menu.append(
       writeButton('停止任务', () => ops.act('cancel'), 'plain destructive', 'stop', 'cancel'),
     );
+  const number = family?.rows.find(row => row.run.id === run.id)?.number;
   const header = el(
     'div',
     'detail-header',
@@ -228,9 +302,13 @@ export function runPage(
         'p',
         'metadata',
         [
+          number && `运行 #${number}`,
           run.workflow && workflowInfo(run.workflow).name,
           roundLabel(run),
-          run.updated && `${time(run.updated, 'full')} 更新`,
+          run.registered
+            ? `${time(run.registered, 'full')} 启动`
+            : run.updated && `${time(run.updated, 'full')} 更新`,
+          running && run.registered && run.updated && `${time(run.updated, 'clock')} 更新`,
         ]
           .filter(Boolean)
           .join(' · '),
@@ -239,12 +317,21 @@ export function runPage(
     menu,
   );
   const page = el('div', dev ? 'run-page developer' : 'run-page', header);
-  const related = relatives(run, data);
-  if (related) page.append(related);
+  const related = relations(run, family, fromResults);
+  if (related && !data.single) page.append(related);
+  const winner =
+    !dev && run.objective && run.score !== undefined && run.outputs.length
+      ? selectedRound(run)
+      : undefined;
   const decision =
-    run.phase === 'waiting_approval' ? review(run, ops, data, diagnosis) : result(run, ops);
-  const files = run.outputs.length ? delivery(run, ops) : undefined;
-  const history = roundHistory(run, ops);
+    run.phase === 'waiting_approval'
+      ? review(run, ops, data, diagnosis)
+      : winner
+        ? highlight(run, winner, ops)
+        : result(run, ops);
+  const files = run.outputs.length ? delivery(run, ops, Boolean(winner)) : undefined;
+  const chart = dev ? undefined : trend(run);
+  const history = roundHistory(run, ops, Boolean(winner), chart?.selectRound);
   if (dev) {
     page.append(decision);
     if (run.history) page.append(timeline(run));
@@ -252,24 +339,30 @@ export function runPage(
     if (history) page.append(history);
     page.append(records(run));
   } else {
-    if (run.history && (run.history.events.length || inProgress(run))) {
+    if (run.history && inProgress(run)) {
       const steps = progress(run);
       if (steps) page.append(steps);
     }
     if (run.history?.partial) page.append(el('p', 'warning', '进展仅显示有记录的步骤。'));
-    const chart = trend(run);
-    const summary = el('div', '', decision, files);
+    const summary = el('div', '', decision, !winner && files);
     if (chart && files) page.append(el('div', 'daily-result', summary, chart.panel));
     else {
       page.append(summary);
       if (chart) page.append(chart.panel);
     }
     if (history) page.append(history);
-    if (run.memory) page.append(experience(run.memory));
+    if (files && winner) page.append(files);
+    if (run.memory)
+      page.append(data.grants.memory ? experienceLink(run.memory, run.id) : experience(run.memory));
   }
-  if (run.memory && data.grants.memory)
+  if (dev && run.memory && data.grants.memory)
     page.append(
-      link(`learning/all/${run.id}`, 'button small', icon('history', 16), '追溯经验与反馈'),
+      link(
+        fromHere(`learning/all/${run.id}`),
+        'button small',
+        icon('history', 16),
+        '查看经验内容与查阅记录',
+      ),
     );
   if (inbox?.messages.length) page.append(suggestionHistory(inbox));
   return page;
