@@ -194,7 +194,18 @@ it('does not initialize a read-only directory or dispatch invalid, stale or unau
   expect(readdirSync(join(workspace, 'runs'))).toStrictEqual([]);
 });
 
-it.each(['config', 'policy'] as const)(
+it('refreshes withdrawn presets in an open workspace before accepting a new run', async () => {
+  const { workspace, registry } = fixture();
+  const state = new Workspace(workspace, registry, true);
+  const host = new Workbench(state, grants);
+  const preset = (await host.dashboard()).presets[0]!;
+  writeFileSync(registry, '{}');
+  expect((await host.dashboard()).presets).toEqual([]);
+  await expect(host.start('repair', preset.revision!, randomUUID(), vi.fn())).rejects.toThrow();
+  expect(state.runs()).toEqual([]);
+});
+
+it.each(['config', 'policy', 'registry'] as const)(
   'refuses a %s edit between registration and dispatch',
   async field => {
     const files = fixture();
@@ -207,7 +218,7 @@ it.each(['config', 'policy'] as const)(
         revision: preset.revision!,
         accepted() {
           const file = files[field];
-          writeFileSync(file, `${readFileSync(file, 'utf8')}\n`);
+          writeFileSync(file, field === 'registry' ? '{}' : `${readFileSync(file, 'utf8')}\n`);
         },
       }),
     );
@@ -233,6 +244,56 @@ it('keeps a registered but uninitialized run visible, without duplicating it aft
   expect(JSON.stringify(dashboard)).not.toContain('missing-input');
   expect((await client.post('/runs', body)).status).toBe(409);
   expect(state.runs()).toHaveLength(1);
+});
+
+it('tracks explicit independent reruns across readers without guessing or replaying a different source', async () => {
+  const { workspace, registry } = fixture();
+  const profiles = JSON.parse(readFileSync(registry, 'utf8'));
+  writeFileSync(registry, JSON.stringify({ ...profiles, other: profiles.repair }));
+  const state = new Workspace(workspace, registry, true);
+  const app = await serve(new Workbench(state, grants));
+  const profile = (await app.dashboard()).presets.find(item => item.name === 'repair')!;
+  const original = await state.write(writer => writer.submit('repair', randomUUID()));
+  const source = handle(original.runId);
+  const body = {
+    profile: 'repair',
+    revision: profile.revision,
+    key: randomUUID(),
+    rerunOf: source,
+  };
+  expect((await app.post('/runs', { ...body, rerunOf: original.runId })).status).toBe(400);
+  expect((await app.post('/runs', { ...body, rerunOf: '1'.repeat(24) })).status).toBe(404);
+  expect((await app.post('/runs', { ...body, profile: 'other' })).status).toBe(400);
+  expect((await app.post('/runs', { ...body, round: 1 })).status).toBe(400);
+  expect(state.runs()).toHaveLength(1);
+  const response = await app.post('/runs', body);
+  expect(response.status).toBe(202);
+  const { id } = await response.json();
+  expect(id).not.toBe(source);
+  const reader = await serve(new Workbench(new Workspace(workspace, registry, false), readonly));
+  await vi.waitFor(
+    async () =>
+      expect((await reader.dashboard()).runs.find(run => run.id === id)).toMatchObject({
+        rerunOf: source,
+        phase: 'waiting_approval',
+      }),
+    { timeout: 5000 },
+  );
+  const child = await (await reader.get(`/runs/${id}`)).json();
+  expect(child.rerunOf).toBe(source);
+  expect(child.origin).toBeUndefined();
+  expect(JSON.stringify(child)).not.toContain(original.runId);
+  expect((await reader.post('/runs', body)).status).toBe(405);
+  expect(await (await app.post('/runs', body)).json()).toEqual({ id });
+  expect(
+    (await app.post('/runs', { key: body.key, profile: body.profile, revision: body.revision }))
+      .status,
+  ).toBe(409);
+  expect(state.runs()).toHaveLength(2);
+  const childId = state.runs().find(current => handle(current) === id)!;
+  writeFileSync(join(workspace, 'bindings', `${childId}.rerun`), childId);
+  expect(await (await reader.get(`/runs/${id}`)).json()).not.toHaveProperty('rerunOf');
+  expect((await reader.dashboard()).runs.every(run => !run.rerunOf)).toBe(true);
 });
 
 it('resumes a durable decision after interruption without exposing the old approval', async () => {

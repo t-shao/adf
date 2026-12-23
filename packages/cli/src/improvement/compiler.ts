@@ -1,6 +1,6 @@
 import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import {
-  declaredTopics,
+  approvedMemory,
   deploymentOf,
   type Holdout,
   loadHostPolicy,
@@ -111,7 +111,7 @@ export function compilerValidation(options: CompilerValidation) {
     summary,
     change,
     target,
-    topics: declaredTopics(target.node, owner.topics),
+    topics: approvedMemory(target.node, owner, target.workflow, target.role).topics,
   };
   function describe() {
     const view = MemoryHost.view(owner);

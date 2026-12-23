@@ -1,8 +1,9 @@
 import type { AssetRef } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import { MemoryHost, type RsiProposal } from '@adf/runtime/host';
+import type { RunCatalog } from '../analysis/catalog.js';
 import type { Workspace } from '../workspace.js';
-import { resolveScope, type Source } from './sources.js';
+import { feedbackSource, ReportLinks, resolveScope, type Source } from './sources.js';
 import {
   journal,
   preview,
@@ -91,23 +92,19 @@ export function releases(rsi: RsiReader, source: Source, validations: Validation
   const candidates = registered(validations.plans, source)
     .map(plan => {
       const description = { summary: plan.summary, basis: plan.basis, kind: plan.change.kind };
-      try {
-        const result = preview(rsi, source, plan);
-        if (!result.eligible && result.reason === 'unchanged') return undefined;
-        if (!result.eligible) return { ...description, reason: result.reason };
-        const started = proposals.find(row => row.planId === result.id);
-        if (started && log.some(row => row.kind === 'review' && row.proposalId === started.id))
-          return undefined;
-        return {
-          ...description,
-          id: result.id,
-          running: validations.running(result.id),
-          documents: result.documentIds.length,
-          resume: Boolean(started),
-        };
-      } catch {
-        return { ...description, reason: 'unavailable' };
-      }
+      const result = preview(rsi, source, plan);
+      if (!result.eligible && result.reason === 'unchanged') return undefined;
+      if (!result.eligible) return { ...description, reason: result.reason };
+      const started = proposals.find(row => row.planId === result.id);
+      if (started && log.some(row => row.kind === 'review' && row.proposalId === started.id))
+        return undefined;
+      return {
+        ...description,
+        id: result.id,
+        running: validations.running(result.id),
+        documents: result.documentIds.length,
+        resume: Boolean(started),
+      };
     })
     .filter(candidate => candidate !== undefined);
   return {
@@ -136,28 +133,32 @@ function difference(source: Source, log: Log, proposal: Pick<RsiProposal, 'paren
   return { before, after: asset.text, kind: asset.kind, asset: asset.id };
 }
 
-export function readChange(
+export async function readChange(
   workspace: Workspace,
   validations: Validations,
-  origins: Map<string, string>,
+  catalog: RunCatalog,
   query: Record<string, unknown>,
 ) {
   const { scope, id } = query;
   if (Object.keys(query).length !== 2 || typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id))
     throw new RpcFault('invalid_params');
   const source = resolveScope(workspace, scope);
+  const { origins } = await catalog.memoryIndex(source);
   const project = MemoryHost.view(source.owner);
   try {
     const log = journal(project.rsi, source);
     const selected = draft(log, id) ?? selection(project.rsi, source, validations.plans, id);
+    const links = new ReportLinks(origins);
     const evidence = selected.documentIds.slice(0, 100).map(documentId => {
       const { document, retired } = project.inspect(documentId);
-      return {
+      const origin = feedbackSource(project, source.scope, document);
+      return links.add(origin.source, {
         summary: document.summary,
         retired: Boolean(retired),
-        origin: origins.get(document.runId),
-      };
+        kind: document.kind,
+      });
     });
+    await links.resolve(catalog);
     const roster = 'tests' in selected ? selected.tests.map(test => test.plan) : selected.roster;
     const review = log.find(row => row.kind === 'review' && row.proposalId === id);
     const labels = workspace.currentProfiles().get(source.scope.profile)?.task?.labels;
@@ -194,5 +195,5 @@ export function readChange(
   }
 }
 
-export type AssetDetails = ReturnType<typeof readChange>;
+export type AssetDetails = Awaited<ReturnType<typeof readChange>>;
 export type Releases = ReturnType<typeof releases>;

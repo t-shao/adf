@@ -89,13 +89,16 @@ function restoreMemory(
     blobs,
     readOnly
       ? undefined
-      : async feedback => {
+      : async (feedback, selection) => {
           const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
           try {
             project.assertFrozen(request, pinned);
             const sourceDigest =
               task?.inputs.find(input => input.entry)?.sha256 ?? descriptor.source.digest;
-            return await project.observe(task ? { ...feedback, sourceDigest } : feedback);
+            return await project.observe(
+              task ? { ...feedback, sourceDigest } : feedback,
+              selection,
+            );
           } finally {
             project.close();
           }
@@ -113,6 +116,8 @@ export interface WorkflowHostRequest extends ReviewArgs {
   readonly expectedProfile?: string;
   readonly prepared?: ReturnType<typeof prepareTask>;
   readonly checkTask?: (task: TaskManifest) => void;
+  /** An open registry may narrow the original grant, never enlarge it. */
+  readonly publishEvidence?: boolean;
   readonly runId?: string;
   readonly runners?: RunnerGrants;
 }

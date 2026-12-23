@@ -94,7 +94,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
     }
     if (method === 'workflow.analyze') {
       only(params, ['view', 'pair']);
-      const result = await this.catalog.analyze(
+      const result = await this.catalog.clientAnalysis(
         resolveView(this.workspace.root, params.view),
         params.pair,
       );

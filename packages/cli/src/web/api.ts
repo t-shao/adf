@@ -121,11 +121,24 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, app:
     await app.act(id, action);
     return json(response, { id });
   }
-  if (length !== 3 || typeof body.key !== 'string' || !/^[0-9a-f-]{36}$/.test(body.key))
+  const rerun = action === 'run' && body.rerunOf !== undefined;
+  if (rerun && (typeof body.rerunOf !== 'string' || !/^[0-9a-f]{24}$/.test(body.rerunOf)))
+    return send(response, 400, 'Invalid rerun source');
+  if (
+    length !== (rerun ? 4 : 3) ||
+    typeof body.key !== 'string' ||
+    !/^[0-9a-f-]{36}$/.test(body.key)
+  )
     return send(response, 400, 'Invalid request');
   const key = `web/v1/${body.key}`;
   if (action === 'run' && typeof body.profile === 'string' && typeof body.revision === 'string') {
-    return app.start(body.profile, body.revision, key, run => json(response, { id: run }, 202));
+    return app.start(
+      body.profile,
+      body.revision,
+      key,
+      run => json(response, { id: run }, 202),
+      typeof body.rerunOf === 'string' ? body.rerunOf : undefined,
+    );
   }
   const choice = readChoice(body);
   if (action === 'decide' && id && choice) {

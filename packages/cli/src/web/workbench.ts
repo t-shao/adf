@@ -12,10 +12,14 @@ import {
   suggestWorkflow,
 } from '../workflow-host.js';
 import { publishedRound } from '../workflow-inspection.js';
-import { submissionId, Workspace, type WorkspaceWriter } from '../workspace.js';
+import { type Profile, submissionId, Workspace, type WorkspaceWriter } from '../workspace.js';
 import type { Action, Dashboard, Grants } from './contracts.js';
 import type { ExplorationSubmitter } from './launch.js';
 import { compare, describePreset, detail } from './projection.js';
+
+function usesPresetInput(profile: Profile) {
+  return !profile.task || Object.keys(profile.task.inputs).length === 0;
+}
 
 export class Workbench {
   private readonly active = new Set<string>();
@@ -45,7 +49,7 @@ export class Workbench {
 
   async change(query: Record<string, unknown>) {
     if (!this.workspace || !this.validations) throw new RpcFault('invalid_params');
-    return readChange(this.workspace, this.validations, await this.catalog.memoryOrigins(), query);
+    return readChange(this.workspace, this.validations, this.catalog, query);
   }
 
   validate(body: Record<string, unknown>) {
@@ -87,8 +91,8 @@ export class Workbench {
     const runs = await this.catalog.summaries();
     const views = workspace ? listViews(workspace.root) : [];
     const presets = workspace
-      ? [...workspace.profiles]
-          .filter(([, profile]) => !profile.task || Object.keys(profile.task.inputs).length === 0)
+      ? [...workspace.currentProfiles()]
+          .filter(([, profile]) => usesPresetInput(profile))
           .map(([name, profile]) => describePreset(name, profile))
       : [];
     return {
@@ -192,16 +196,27 @@ export class Workbench {
     return new BlobStore(binding.owner.dataDir, [], true).read(sha, limit);
   }
 
-  async start(name: string, revision: string, key: string, accepted: (id: string) => void) {
+  async start(
+    name: string,
+    revision: string,
+    key: string,
+    accepted: (id: string) => void,
+    source?: string,
+  ) {
     const workspace = this.workspace;
     if (!this.grants.run || !workspace) throw new RpcFault('invalid_params');
-    const current = describePreset(name, workspace.profile(name));
+    const profile = workspace.profile(name);
+    if (!usesPresetInput(profile)) throw new RpcFault('invalid_params');
+    const current = describePreset(name, profile);
     if (current.revision !== revision) throw new RpcFault('stale_conflict');
+    const rerunOf = source === undefined ? undefined : this.catalog.binding(source).runId;
+    if (source && !rerunOf) throw new RpcFault('run_not_found');
     let active: string | undefined;
     try {
       const result = await workspace.write(writer =>
         writer.submit(name, key, {
           revision,
+          ...(rerunOf ? { rerunOf } : {}),
           accepted: runId => {
             const id = handle(runId);
             active = id;

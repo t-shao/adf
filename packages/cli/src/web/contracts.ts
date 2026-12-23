@@ -45,6 +45,7 @@ export interface Dashboard {
 }
 
 export interface AgentPreview {
+  archiveSession?: true;
   step: string;
   runner: { id: string; version: number };
   permissions: string;
@@ -67,6 +68,7 @@ export interface Experience {
     suggestions: number;
     corrections: number;
     retrieval: 'local' | 'provider' | 'fallback';
+    inherited?: true;
     reads?: number;
     refused?: number;
     feedback?: number;

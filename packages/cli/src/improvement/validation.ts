@@ -48,7 +48,7 @@ export function registered(plans: readonly ValidationPlan[], source: Source) {
   );
 }
 
-export function preview(rsi: RsiReader, source: Source, plan: ValidationPlan) {
+function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
   if (!/^[0-9a-f]{64}$/.test(plan.revision)) throw new Error('An owner plan revision is required');
   const { basis, change, summary } = plan;
   const request = normalizeJsonValue({
@@ -72,6 +72,15 @@ export function preview(rsi: RsiReader, source: Source, plan: ValidationPlan) {
   if (!selection.eligible) return selection;
   const id = digest(['adf.validation/v1', source.scope.id, plan.revision, roster, selection.token]);
   return { ...selection, request, rule, id, roster };
+}
+
+/** A broken registration cannot hide other plans for the same role. */
+export function preview(rsi: RsiReader, source: Source, plan: ValidationPlan) {
+  try {
+    return freezePlan(rsi, source, plan);
+  } catch {
+    return { eligible: false, reason: 'unavailable' } as const;
+  }
 }
 
 export function selection(

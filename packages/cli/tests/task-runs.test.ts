@@ -309,7 +309,17 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
       },
     ],
   });
-  expect(ability.comparison).toEqual(analysis.comparison);
+  // Python can address a run by its stable ID. The browser sees only the corresponding handle.
+  const expected = structuredClone(analysis.comparison);
+  const registered = workspace.runs();
+  expect(expected.samples).toHaveLength(2);
+  for (const sample of expected.samples) {
+    for (const side of [sample.baseline, sample.proposed]) {
+      expect(registered).toContain(side.id);
+      side.id = handle(side.id);
+    }
+  }
+  expect(ability.comparison).toStrictEqual(expected);
   const id = handle(results[0].runId);
   const view = await app.read(id, true);
   expect(view.history).toMatchObject({

@@ -21,6 +21,8 @@ export type Phase =
 
 export interface RunSummary extends Facts {
   phase: Phase;
+  /** Explicit independent restart, never a checkpoint or an artifact parent. */
+  rerunOf?: string;
   decisionRecorded?: boolean;
   stage?: Stage;
   limit?: number;

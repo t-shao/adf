@@ -172,14 +172,14 @@ export function submission(params: Record<string, unknown>) {
   return { profile, key: idempotencyKey, ...(task ? { task } : {}) };
 }
 
-export function taskSummary(task: TaskManifest) {
+export function taskSummary(task: TaskManifest, expose = Boolean(task.evidence)) {
   return {
     profile: task.profile,
-    ...(task.explore
+    ...(expose && task.explore
       ? { explore: { modes: task.explore.modes, maxRounds: task.explore.maxRounds } }
       : {}),
     ...(task.origin ? { origin: task.origin } : {}),
-    ...(task.evidence ? { evidence: true } : {}),
+    ...(expose && task.evidence ? { evidence: true } : {}),
     ...(task.labels ? { labels: task.labels } : {}),
     revision: task.revision,
     metadata: task.metadata,

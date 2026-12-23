@@ -4,6 +4,13 @@ import { type Facts, field, group, outcome, type Scalar, type View } from './mod
 export interface Observation {
   run: Facts;
   conditions?: string;
+  factors?: {
+    input: string;
+    setup: string;
+    policy: string;
+    runners: string;
+    memory: string | null;
+  };
   objective?: { metric: string; direction: 'maximize' | 'minimize' };
   launches?: { processes: number; agents: number };
   advice?: { state: string; call?: number }[];
@@ -132,7 +139,33 @@ function gain(left: Attempt, right: Attempt) {
   if (Number.isFinite(value)) return value;
 }
 
+function firstResult({ row, assessment }: Attempt) {
+  const score = typeof assessment === 'string' ? undefined : assessment.score;
+  return { id: row.run.id, ...(score !== undefined ? { score } : {}) };
+}
+export interface ComparisonSample {
+  baseline: ReturnType<typeof firstResult>;
+  proposed: ReturnType<typeof firstResult>;
+  status: NonNullable<ReturnType<typeof exclusion>> | 'paired';
+  differences?: (keyof NonNullable<Observation['factors']> | 'objective')[];
+}
+
+// Explain exclusions without disclosing private fingerprints or changing eligibility.
+function differences(left: Observation, right: Observation) {
+  const keys: NonNullable<ComparisonSample['differences']> = [];
+  for (const key of ['input', 'setup', 'policy', 'runners', 'memory'] as const) {
+    if (left.factors && right.factors && left.factors[key] !== right.factors[key]) keys.push(key);
+  }
+  if (
+    left.objective?.metric !== right.objective?.metric ||
+    left.objective?.direction !== right.objective?.direction
+  )
+    keys.push('objective');
+  return keys.length ? { differences: keys } : {};
+}
+
 function compare(variants: Variant[], tasks: Map<string, Map<Variant, Attempt>>) {
+  const samples: ComparisonSample[] = [];
   const baseline = totals(variants[0]!);
   const proposed = totals(variants[1]!);
   const excluded = { missing: 0, unfinished: 0, unverified: 0, different: 0 };
@@ -143,6 +176,14 @@ function compare(variants: Variant[], tasks: Map<string, Map<Variant, Attempt>>)
     const right = attempts.get(proposed.variant);
     if (!left && !right) continue;
     const issue = exclusion(left, right);
+    if (left && right && samples.length < 40) {
+      samples.push({
+        baseline: firstResult(left),
+        proposed: firstResult(right),
+        status: issue ?? 'paired',
+        ...(issue === 'different' ? differences(left.row, right.row) : {}),
+      });
+    }
     if (issue) {
       excluded[issue]++;
       continue;
@@ -160,6 +201,7 @@ function compare(variants: Variant[], tasks: Map<string, Map<Variant, Attempt>>)
     baseline: rates(baseline),
     proposed: rates(proposed),
     excluded,
+    samples,
     paired: baseline.completed,
     measured,
     meanGain: measured ? mean : null,

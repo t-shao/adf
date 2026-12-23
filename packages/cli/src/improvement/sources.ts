@@ -3,16 +3,20 @@ import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import {
-  declaredTopics,
+  approvedMemory,
+  type FeedbackDocument,
   loadHostPolicy,
+  type MemoryHost,
   type MemoryPolicy,
   type MemorySelection,
   type RsiTarget,
 } from '@adf/runtime/host';
+import type { ReportLink, RunCatalog } from '../analysis/catalog.js';
 import { readWorkflow } from '../workflow-definition.js';
 import { profileFiles, type Workspace } from '../workspace.js';
 
 export interface Scope extends MemorySelection {
+  sources?: readonly string[];
   id: string;
   profile: string;
   title: string;
@@ -46,7 +50,7 @@ export function sources(workspace: Workspace) {
       const registered: Source[] = [];
       for (const [role, node] of Object.entries(roles)) {
         if (!('memory' in node.config) || !node.config.memory) continue;
-        const topics = declaredTopics(node, owner.topics);
+        const declaration = approvedMemory(node, owner, workflow, role);
         const target = { workflow, role, node };
         const id = digest([name, revision, target, owner]);
         const scope = {
@@ -55,7 +59,7 @@ export function sources(workspace: Workspace) {
           title: profile.title,
           workflow,
           role,
-          topics,
+          ...declaration,
           external: Boolean(owner.hindsight),
         };
         registered.push({ scope, target, owner, assets });
@@ -74,4 +78,72 @@ export function resolveScope(workspace: Workspace, id: unknown) {
   if (!source || !existsSync(join(source.owner.directory, 'memory.sqlite')))
     throw new RpcFault('stale_conflict');
   return source;
+}
+
+type Verification = Pick<FeedbackDocument, 'runId' | 'reportDigest' | 'attemptId'>;
+
+export function matches(scope: Scope, document: FeedbackDocument) {
+  return (
+    scope.workflow === document.workflow &&
+    scope.role === document.role &&
+    digest(scope.topics) === digest(document.topics)
+  );
+}
+
+/** Corrections have their own identities. Link back to the measured run while
+ * showing only the immediately preceding summary in the correction history. */
+export function feedbackSource(
+  project: ReturnType<typeof MemoryHost.view>,
+  scope: Scope,
+  document: FeedbackDocument,
+) {
+  let source = document;
+  let previous: string | undefined;
+  const seen = new Set<string>();
+  while (matches(scope, source)) {
+    if (!source.supersedes) return { source, previous };
+    if (seen.has(source.supersedes)) break;
+    seen.add(source.supersedes);
+    source = project.inspect(source.supersedes).document;
+    previous ??= source.summary;
+  }
+  throw new RpcFault('stale_conflict');
+}
+
+export interface Origin {
+  origin?: string;
+  reportDigest: string;
+  evidence?: ReportLink;
+}
+
+/** Batch by visible run. Keep private attempt IDs out of public Memory and RSI views. */
+export class ReportLinks {
+  private readonly pending = new Map<string, { row: Origin; source: Verification }[]>();
+
+  constructor(private readonly origins: ReadonlyMap<string, string>) {}
+
+  add<T extends object>(source: Verification, fields: T): T & Origin {
+    const origin = this.origins.get(source.runId);
+    const row: T & Origin = {
+      ...fields,
+      reportDigest: source.reportDigest,
+      ...(origin && { origin }),
+    };
+    if (origin) {
+      const group = this.pending.get(origin) ?? [];
+      group.push({ row, source });
+      this.pending.set(origin, group);
+    }
+    return row;
+  }
+
+  async resolve(catalog: Pick<RunCatalog, 'reportLinks'>) {
+    for (const [origin, group] of this.pending) {
+      const reports = await catalog.reportLinks(origin);
+      for (const { source, row } of group) {
+        const link = reports?.get(source.reportDigest, source.attemptId);
+        if (link) row.evidence = link;
+      }
+    }
+  }
 }

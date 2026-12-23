@@ -85,6 +85,22 @@ function scalar(value: unknown): value is Scalar {
   );
 }
 
+export const viewFields: readonly string[] = [
+  'title',
+  'outcome',
+  'profile',
+  'workflow',
+  'phase',
+  'score',
+  'usage.rounds',
+  'targetMet',
+  'registered',
+  'updated',
+  'revision',
+  'strategy',
+  'strategySource',
+];
+
 export function field(run: Facts, path: string): Scalar | null {
   if (path === 'outcome') return outcome(run);
   if (path === 'usage.rounds') return run.iteration ?? null;
@@ -106,39 +122,14 @@ export function field(run: Facts, path: string): Scalar | null {
     }
     return scalar(current) ? current : null;
   }
-  const allowed = [
-    'profile',
-    'title',
-    'workflow',
-    'phase',
-    'score',
-    'targetMet',
-    'updated',
-    'registered',
-    'revision',
-    'strategy',
-    'strategySource',
-  ];
-  if (!allowed.includes(path) || !Object.hasOwn(run, path)) return null;
+  if (!viewFields.includes(path) || !Object.hasOwn(run, path)) return null;
   const value = run[path as keyof Facts];
   return scalar(value) ? value : null;
 }
 
 export function fields(runs: readonly Facts[]) {
-  const names = new Set([
-    'outcome',
-    'profile',
-    'workflow',
-    'phase',
-    'score',
-    'usage.rounds',
-    'targetMet',
-    'registered',
-    'updated',
-    'revision',
-    'strategy',
-    'strategySource',
-  ]);
+  // The task title is already the fixed first column in the editor.
+  const names = new Set(viewFields.filter(key => key !== 'title'));
   function add(values: Values, path: string, depth: number) {
     if (depth > 6 || names.size >= 256) return;
     for (const [name, value] of Object.entries(values)) {
@@ -188,6 +179,8 @@ interface Member {
   run: Facts;
   group: Scalar[] | null;
   best?: { count: number; ties: number };
+  // Only the interactive expansion uses this. Its leading row can be on a previous page.
+  bestId?: string;
 }
 
 /** Ranking only selects a delivered artifact to highlight. Keep different inputs,
@@ -224,7 +217,12 @@ function highlights(members: Member[], expanded?: ReadonlySet<string>) {
     const ties = peers.filter(member => member.run.score === first.run.score).length;
     first.best = { count: peers.length, ties };
     return expanded?.has(first.run.id)
-      ? [first, ...peers.filter(member => member !== first)]
+      ? [
+          first,
+          ...peers
+            .filter(member => member !== first)
+            .map(member => ({ ...member, bestId: first.run.id })),
+        ]
       : [first];
   });
 }
@@ -268,10 +266,11 @@ export function query(
     if (limit > 0) ordered.sort((left, right) => compare(left[0]!.run, right[0]!.run));
   }
   const visible = ordered.flat();
-  const rows = visible.slice(offset, offset + limit).map(({ run, group, best }) => ({
+  const rows = visible.slice(offset, offset + limit).map(({ run, group, best, bestId }) => ({
     id: run.id,
     group,
     ...(best ? { best } : {}),
+    ...(bestId ? { bestId } : {}),
     variant: view.compareBy ? field(run, view.compareBy) : null,
     values: Object.fromEntries(view.columns.map(key => [key, field(run, key)])),
     ...(view.chart ? { point: field(run, view.chart.metric) } : {}),

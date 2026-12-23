@@ -12,29 +12,20 @@ import { join } from 'node:path';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import { choice, object, string, strings } from '../templates/validation.js';
-import { baseView, type Metric, type SavedView, type Scalar, type View } from './model.js';
+import {
+  baseView,
+  type Metric,
+  type SavedView,
+  type Scalar,
+  type View,
+  viewFields,
+} from './model.js';
 
 function path(value: unknown) {
   const key = string(value, 'field');
   if (
     key.length > 128 ||
-    !(
-      [
-        'outcome',
-        'title',
-        'profile',
-        'workflow',
-        'phase',
-        'score',
-        'targetMet',
-        'updated',
-        'registered',
-        'revision',
-        'strategy',
-        'strategySource',
-        'usage.rounds',
-      ].includes(key) || /^(?:metadata|metrics)\.[^.]+(?:\.[^.]+)*$/u.test(key)
-    )
+    !(viewFields.includes(key) || /^(?:metadata|metrics)\.[^.]+(?:\.[^.]+)*$/u.test(key))
   )
     throw new Error('Invalid view field');
   return key;

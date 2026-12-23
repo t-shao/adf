@@ -45,6 +45,7 @@ Python 和 CLI 按配置名提交输入、元数据与预算。首次初始化�
 - L1 CLI、stdio、工作台将请求交给 L2 Workflow Host。工作台与 stdio 共用[本机工作区](../../packages/cli/src/workspace.ts)中的登记表和幂等回执。工作区锁只保护首次初始化，执行锁按运行隔离。浏览器仅使用[视图数据](../../packages/cli/src/web/contracts.ts)，时间线从当前检查点的父链读取。JS/TS 嵌入方也可以通过 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 组合组件，此时由嵌入方承担宿主授权和审批责任。
 - L3 工作流通过 `WorkflowWorker` 请求任务。启用反馈时，[`WorkflowMemory`](../../packages/runtime/src/workflow/feedback.ts) 负责绑定输入、核对产物和提交验证结果。L4 的 `TaskWorker` 负责核对任务身份、调用编译器、检查回执与产物。它依赖 `ExecutionBackend` 契约，进程监管和工作区管理留在本机后端。
 - L5 共享版本化引用和持久化证据。资产存储在按内容寻址的 CAS 中，运行清单和执行信封绑定输入。流程恢复读取图检查点，外部操作核对回执，受控实验复核产物与报告。
+- [Run Archive](../design/run-archive.md) 通过宿主已有的回执与 CAS 连接一次执行的输入、输出、验证和可见活动。Workflow 组织轮次，工作台、Memory 和 RSI 分别投影已授权的证据。业务标识仍由用户定义。
 - [项目宿主](../../packages/runtime/src/host/project.ts) 组合 [Memory](../design/workflow-memory.md) 和 [RSI](../design/workflow-rsi.md)。两者共享[开发证据](../../packages/runtime/src/host/feedback/evidence.ts)，保持同一事务内的复核和发布。Memory 按角色冻结目录与详情，Agent 适配器只获得目录授权和只读 Recall 工具。状态与 Inspector 区分选入目录、实际读取、拒绝和反馈写入。
 - RSI 只读有效开发证据，单独追加提案、评审与发布记录。受控对照固定两侧输入与只读记忆，独立核验报告。通过后由所有者显式发布或回滚节点 Prompt 和 Skill。新运行按发布摘要选用，仍须授权实际节点和信封。
 - `@adf/runtime` 组合图工厂、插件和宿主执行能力。`@adf/plugin-sdk` 定义插件接口，`@adf/experiment` 定义提案与验收规则。二者依赖零运行时依赖的 `@adf/kernel`，后者保留数据、摘要、校验和证据投影。调度已交给 LangGraph。

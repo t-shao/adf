@@ -4,6 +4,7 @@ import {
   type ReceiptStore,
   type RoundEvidence,
   type RoundReader,
+  type RoundSource,
 } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import type { ForkPoint } from './exploration.js';
@@ -146,12 +147,14 @@ async function inspectGraph(
   proof?: { reader: RoundReader; runId: string; includeSource: boolean; capture?: Capture },
 ) {
   const { steps, maxIterations } = workflow;
+  const sources = new Map<number, RoundSource>();
   const inspector = proof && roundInspector(workflow, proof.reader, proof.runId);
   const verify =
     proof && inspector
       ? async (checkpoint: StateSnapshot) => {
           const { runId, includeSource } = proof;
-          const round = await inspector.verify(checkpoint.values);
+          const { source, ...round } = await inspector.verify(checkpoint.values);
+          if (source) sources.set(round.round, source);
           if (!includeSource) delete round.baseline;
           if (proof.capture?.round === round.round) {
             const id = checkpoint.config.configurable?.checkpoint_id;
@@ -179,6 +182,7 @@ async function inspectGraph(
     next: next(snapshot),
     error: snapshot.tasks.some(task => Boolean(task.error)),
     objective,
+    ...(proof && { sources }),
     history: history
       ? await inspectHistory(snapshot, history, objective?.metric, verify)
       : undefined,
@@ -207,7 +211,18 @@ function taskDetails(manifest: WorkflowManifest, receipts: ReceiptStore) {
     source: task.inputDigest,
     definition: task.revision,
     launches,
-    ...(conditions ? { conditions } : {}),
+    ...(conditions && task.conditions
+      ? {
+          conditions,
+          factors: {
+            input: task.inputDigest,
+            setup: task.conditions,
+            policy: policyDigest,
+            runners: digest(runners),
+            memory: memory ? digest(memory.snapshots) : null,
+          },
+        }
+      : {}),
   };
 }
 
@@ -218,12 +233,13 @@ export async function inspectRun(
   snapshot: StateSnapshot,
   history: () => AsyncIterable<StateSnapshot>,
   decisionRecorded: boolean,
-  options: InspectionOptions,
+  options: InspectionOptions & { expose: boolean },
+  memoryOwner?: { project: string; directory: string },
 ) {
   const { workflow, task, memory, runId } = manifest;
   const { capture } = options;
   const proof =
-    options.history && task && (task.evidence || options.analysis)
+    options.history && task && (options.expose || options.analysis)
       ? {
           reader,
           runId,
@@ -248,6 +264,8 @@ export async function inspectRun(
   return {
     ...graph,
     ...taskDetails(manifest, receipts),
+    ...(memory &&
+      memoryOwner && { memoryDomain: digest([memoryOwner.project, memoryOwner.directory]) }),
     ...(decisionRecorded ? { decisionRecorded: true } : {}),
   };
 }

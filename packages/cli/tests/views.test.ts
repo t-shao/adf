@@ -129,6 +129,8 @@ it('highlights the best comparable delivery from a whole task before sorting and
   const expanded = query(runs, compact, 0, 10, new Set(['d']));
   expect(expanded.rows.map(row => row.id)).toEqual(['d', 'b', 'e', 'c']);
   expect(expanded.summary.visible).toBe(4);
+  expect(query(runs, compact, 1, 1, new Set(['d'])).rows).toMatchObject([{ id: 'b', bestId: 'd' }]);
+  expect(report.rows[0]).not.toHaveProperty('bestId');
   expect(query(runs, view).rows).toHaveLength(5);
   expect(query(runs, { ...compact, sort: { field: 'score', direction: 'desc' } }).rows[1]?.id).toBe(
     'd',

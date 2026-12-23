@@ -77,6 +77,7 @@ export function availableApproval(status: WorkflowHostStatus): Review | undefine
       step: preview.step,
       model: preview.model,
       permissions: preview.permissions,
+      ...(preview.archiveSession === true && { archiveSession: true as const }),
       prompt: preview.prompt,
       ...(preview.skills ? { skills: preview.skills as string[] } : {}),
       inputs: preview.inputs as string[],

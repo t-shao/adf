@@ -16,7 +16,9 @@ import { RpcFault } from '@adf/protocol';
 import {
   admittedRunner,
   FileLock,
+  type MemoryManifest,
   ReceiptStore,
+  type RunArchive,
   type RunnerGrants,
   TaskBindingConflict,
 } from '@adf/runtime/host';
@@ -26,6 +28,7 @@ import {
   type TaskManifest,
   type TaskProfile,
   type TaskRequest,
+  taskSummary,
 } from './task-request.js';
 import { object, string } from './templates/validation.js';
 import {
@@ -35,7 +38,38 @@ import {
   runnerBindings,
   taskDefinition,
 } from './workflow-definition.js';
-import { executeWorkflowHost, historicalPoint } from './workflow-host.js';
+import { executeWorkflowHost, historicalPoint, WorkflowInspector } from './workflow-host.js';
+
+export interface ArchivedRun {
+  readonly workflow: string;
+  readonly task: ReturnType<typeof taskSummary>;
+  readonly rerunOf?: string;
+  readonly releases?: Readonly<Record<string, string>>;
+  readonly memory?: MemoryManifest;
+}
+
+/** Owner-only projection. The archive stays open for the duration of the callback. */
+export async function withRunArchive<T>(
+  request: { registry: string; dataDir: string; runId: string },
+  project: (archive: RunArchive, run: ArchivedRun) => T | Promise<T>,
+): Promise<T> {
+  const { registry, dataDir, runId } = request;
+  const workspace = new Workspace(dataDir, registry, false);
+  const { owner, name } = workspace.binding(runId);
+  if (!workspace.profile(name).task?.evidence) throw new RpcFault('invalid_params');
+  return new WorkflowInspector().withArchive(owner, (archive, { manifest }) => {
+    const { task, workflow, memory } = manifest;
+    if (!task?.evidence || task.profile !== name) throw new RpcFault('stale_conflict');
+    const rerunOf = workspace.rerunSource(runId, name);
+    return project(archive, {
+      workflow: workflow.steps.kind,
+      task: taskSummary(task),
+      ...(rerunOf && { rerunOf }),
+      ...(workflow.releases && { releases: workflow.releases }),
+      ...(memory && { memory }),
+    });
+  });
+}
 
 export interface Profile {
   config: string;
@@ -116,7 +150,6 @@ const runName = /^[0-9a-f]{64}$/;
 /** One registry and durable submission ledger, shared by local transports. */
 export class Workspace {
   readonly root: string;
-  readonly profiles: ReadonlyMap<string, Profile>;
   private readonly database: string;
   private readonly lockPath: string;
 
@@ -142,7 +175,7 @@ export class Workspace {
     private readonly registry: string,
     initialize: boolean,
   ) {
-    this.profiles = ownerProfiles(registry);
+    this.currentProfiles();
     const requested = resolve(directory);
     if (initialize) mkdirSync(requested, { recursive: true, mode: 0o700 });
     assertDirectory(requested);
@@ -183,8 +216,8 @@ export class Workspace {
     return ownerProfiles(this.registry);
   }
 
-  profile(name: string) {
-    const profile = this.profiles.get(name);
+  profile(name: string, profiles = this.currentProfiles()) {
+    const profile = profiles.get(name);
     if (!profile) throw new RpcFault('invalid_params', 'Unknown owner profile');
     return profile;
   }
@@ -231,7 +264,29 @@ export class Workspace {
     return readdirSync(join(this.root, 'bindings')).filter(id => runName.test(id));
   }
 
-  binding(runId: string) {
+  /** A missing display link must not hide an otherwise readable run. */
+  rerunSource(runId: string, name: string, profiles = this.currentProfiles()) {
+    if (!runName.test(runId)) return;
+    const path = join(this.root, 'bindings', `${runId}.rerun`);
+    try {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (
+        !stat?.isFile() ||
+        stat.size !== 64 ||
+        stat.nlink !== 1 ||
+        stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o077) !== 0
+      )
+        return;
+      const parent = readFileSync(path, 'utf8');
+      if (parent !== runId && runName.test(parent) && this.binding(parent, profiles).name === name)
+        return parent;
+    } catch {
+      // The reference is optional. Never use it for dispatch or recovery.
+    }
+  }
+
+  binding(runId: string, profiles = this.currentProfiles()) {
     if (!runName.test(runId)) throw new RpcFault('invalid_params', 'Invalid run ID');
     const ref = join(this.root, 'bindings', runId);
     if (!existsSync(ref)) throw new RpcFault('run_not_found');
@@ -245,13 +300,21 @@ export class Workspace {
     )
       throw new RpcFault('run_not_found');
     const name = readFileSync(ref, 'utf8');
-    const { policyPath, runners } = this.profile(name);
+    const { policyPath, runners, task, title } = this.profile(name, profiles);
     const dataDir = join(this.root, 'runs', runId);
     if (existsSync(dataDir)) assertDirectory(dataDir);
     return {
       name,
+      title,
       registeredAt: stat.mtime.toISOString(),
-      owner: { dataDir, policyPath, runners, runId, checkTask: this.authority(name) },
+      owner: {
+        dataDir,
+        policyPath,
+        runners,
+        runId,
+        checkTask: this.authority(name),
+        publishEvidence: Boolean(task?.evidence),
+      },
     };
   }
 
@@ -315,6 +378,7 @@ export class WorkspaceWriter {
     key: string,
     options?: {
       revision?: string;
+      rerunOf?: string;
       accepted?(runId: string): void;
       task?: TaskRequest;
       fork?: { request: ForkRequest; owner: ReturnType<Workspace['binding']>['owner'] };
@@ -333,14 +397,22 @@ export class WorkspaceWriter {
       throw new RpcFault('invalid_params', 'This profile does not admit exploration');
     if (task && !profile.task)
       throw new RpcFault('invalid_params', 'Profile has no task input contract');
+    const rerunOf = options?.rerunOf;
+    if (
+      rerunOf !== undefined &&
+      (task || fork || runId === rerunOf || this.workspace.binding(rerunOf).name !== name)
+    )
+      throw new RpcFault('invalid_params', 'Invalid rerun source');
     const expectedProfile = digest([source, digest(policy), bindings]);
     const binding = {
       key: runId,
-      inputDigest: fork
-        ? digest(['stdio/fork/v1', name, fork.request, profile.task])
-        : profile.task
-          ? digest(['stdio/task/v1', name, task ?? null, profile.task])
-          : digest(name),
+      inputDigest: rerunOf
+        ? digest(['web/rerun/v1', name, rerunOf, profile.task ?? null])
+        : fork
+          ? digest(['stdio/fork/v1', name, fork.request, profile.task])
+          : profile.task
+            ? digest(['stdio/task/v1', name, task ?? null, profile.task])
+            : digest(name),
       // The existing stdio ledger binds the original policy text.
       manifestDigest: digest([source, policy, bindings]),
     };
@@ -374,12 +446,17 @@ export class WorkspaceWriter {
         'Submission needs explicit reconciliation; not resubmitted',
       );
     const dataDir = join(this.workspace.root, 'runs', runId);
-    writeFileSync(join(this.workspace.root, 'bindings', runId), name, {
-      flag: 'wx',
-      mode: 0o600,
-      flush: true,
-    });
+    const ref = join(this.workspace.root, 'bindings', runId);
+    const exclusive = { flag: 'wx', mode: 0o600, flush: true } as const;
+    if (rerunOf) writeFileSync(`${ref}.rerun`, rerunOf, exclusive);
+    writeFileSync(ref, name, exclusive);
     options?.accepted?.(runId);
+    // Task-backed profiles are rechecked by checkTask. A plain preset has no task manifest.
+    if (!prepared) {
+      const current = this.workspace.currentProfiles().get(name);
+      if (!current || digest(current) !== digest(profile))
+        throw new RpcFault('stale_conflict', 'Profile changed before dispatch');
+    }
     const status = await executeWorkflowHost({
       action: 'run',
       expectedProfile,

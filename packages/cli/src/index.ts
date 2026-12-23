@@ -8,6 +8,7 @@ export { type CompilerValidation, compilerValidation } from './improvement/compi
 export { type LocalTrial, prepareLocalTrials } from './improvement/local.js';
 export type { PreparedTrial, ValidationPlan } from './improvement/validation.js';
 export type { ExplorationSubmitter } from './web/launch.js';
+export { type ArchivedRun, withRunArchive } from './workspace.js';
 
 /** Start a dedicated local workbench process. Like the CLI, disable ambient graph tracing. */
 export async function serveWorkbench(

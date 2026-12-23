@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import { FileLock } from '@adf/runtime/host';
+import { FileLock, type RoundEvidence, type RoundSource } from '@adf/runtime/host';
 import { type WorkflowOwner as Owner, WorkflowInspector } from '../workflow-host.js';
 import { Workspace } from '../workspace.js';
 import { analyze, type Observation } from './ability.js';
@@ -15,7 +15,47 @@ type ViewedRun = Inspected & { summary: RunSummary };
 interface Binding {
   runId?: string;
   owner: Owner;
-  base: Pick<RunSummary, 'id' | 'title' | 'profile' | 'updated' | 'registered'>;
+  base: Pick<RunSummary, 'id' | 'title' | 'profile' | 'updated' | 'registered' | 'rerunOf'>;
+}
+
+export interface ReportLink {
+  round: number;
+  passed: boolean;
+  delivered?: true;
+  score?: number;
+  strategy?: NonNullable<RoundEvidence['strategy']>;
+}
+
+/** Match exact verification attempts. Digest-only legacy sources must be unique. */
+export function indexReports(
+  rounds: RoundEvidence[],
+  metric?: string,
+  sources?: ReadonlyMap<number, RoundSource>,
+  delivered = false,
+) {
+  const index = new Map<string, ReportLink | undefined>();
+  const winner = delivered ? rounds.findLast(round => round.selected) : undefined;
+  const add = (key: string, link: ReportLink) => index.set(key, index.has(key) ? undefined : link);
+  for (const item of rounds) {
+    const source = sources?.get(item.round) ?? item.source;
+    const report = source?.reportDigest ?? item.report;
+    if (!report || (item.report && item.report !== report) || item.verdict === 'aborted') continue;
+    const score = metric ? item.metrics?.[metric] : undefined;
+    const link: ReportLink = {
+      round: item.round,
+      passed: item.verdict === 'passed',
+      ...(winner === item && { delivered: true }),
+      ...(score !== undefined ? { score } : {}),
+      ...(item.strategy ? { strategy: item.strategy } : {}),
+    };
+    add(report, link);
+    if (source) add(JSON.stringify([source.attemptId, report]), link);
+  }
+  return {
+    get(report: string, attemptId?: string) {
+      return index.get(attemptId === undefined ? report : JSON.stringify([attemptId, report]));
+    },
+  };
 }
 
 export function handle(runId: string) {
@@ -88,7 +128,7 @@ function phase({ status, inspection }: Inspected, active: boolean): Phase {
 
 export function summarize(
   run: Inspected,
-  base: Pick<RunSummary, 'id' | 'title' | 'profile' | 'updated' | 'registered'>,
+  base: Pick<RunSummary, 'id' | 'title' | 'profile' | 'updated' | 'registered' | 'rerunOf'>,
   active: boolean,
   scope: string,
 ): RunSummary {
@@ -173,7 +213,11 @@ export class RunCatalog {
   private readonly inspector = new WorkflowInspector();
   private readonly comparisonScope = randomUUID();
   private readonly cache = new Map<string, { stamp: string; summary: RunSummary }>();
-  private readonly memoryRuns = new WeakMap<RunSummary, string>();
+  private readonly reports = new WeakMap<RunSummary, ReturnType<typeof indexReports>>();
+  private readonly memoryRuns = new WeakMap<
+    RunSummary,
+    NonNullable<Inspected['status']['memory']> & { domain: string }
+  >();
   private readonly evidence = new WeakMap<RunSummary, Omit<Observation, 'run'>>();
   private ids = new Map<string, string>();
   private readonly workspace?: Workspace;
@@ -190,19 +234,21 @@ export class RunCatalog {
     return Boolean(this.single);
   }
 
-  binding(id: string): Binding {
+  binding(id: string, profiles = this.workspace?.currentProfiles()): Binding {
     if (this.single && id === 'current') return { owner: this.single, base: { id, title: '' } };
     if (!this.workspace) throw new RpcFault('run_not_found');
     const runId = this.ids.get(id) ?? this.workspace.runs().find(run => handle(run) === id);
     if (!runId) throw new RpcFault('run_not_found');
-    const { owner, name, registeredAt } = this.workspace.binding(runId);
+    const { owner, name, title, registeredAt } = this.workspace.binding(runId, profiles);
+    const parent = this.workspace.rerunSource(runId, name, profiles);
     return {
       owner,
       runId,
       base: {
         id,
         profile: name,
-        title: this.workspace.profile(name).title,
+        ...(parent ? { rerunOf: handle(parent) } : {}),
+        title,
         updated: registeredAt,
         registered: registeredAt,
       },
@@ -220,10 +266,13 @@ export class RunCatalog {
       this.comparisonScope,
     );
     const { inspection, status } = run;
-    if (status.memory) this.memoryRuns.set(summary, status.memory.runId);
+    if (status.memory && inspection.memoryDomain)
+      this.memoryRuns.set(summary, { ...status.memory, domain: inspection.memoryDomain });
     if (status.task)
       this.evidence.set(summary, {
-        ...(inspection.conditions ? { conditions: inspection.conditions } : {}),
+        ...(inspection.conditions
+          ? { conditions: inspection.conditions, factors: inspection.factors }
+          : {}),
         ...(inspection.objective ? { objective: inspection.objective } : {}),
         ...(inspection.launches ? { launches: inspection.launches } : {}),
         ...(status.guidance
@@ -241,12 +290,19 @@ export class RunCatalog {
   private async summary(binding: Binding): Promise<RunSummary> {
     const { base, owner } = binding;
     try {
-      const version = `${base.profile}/${base.updated}/${stamp(owner)}`;
+      const version = JSON.stringify([
+        base.profile,
+        base.title,
+        base.updated,
+        owner.publishEvidence,
+        stamp(owner),
+      ]);
       const cached = this.cache.get(base.id);
       // Idle approvals stay stable until a writer takes ownership or a receipt changes.
       // Never reuse the review body or grants. Details and actions read the run directly.
       if (
         cached?.stamp === version &&
+        cached.summary.rerunOf === base.rerunOf &&
         (cached.summary.phase !== 'waiting_approval' ||
           (!this.active.has(base.id) && !hasOwner(owner.dataDir)))
       )
@@ -279,12 +335,13 @@ export class RunCatalog {
     const workspace = this.workspace;
     const runs: RunSummary[] = [];
     if (workspace) {
+      const profiles = workspace.currentProfiles();
       const ids = new Map(workspace.runs().map(runId => [handle(runId), runId]));
       this.ids = ids;
       for (const id of ids.keys()) {
         let binding: Binding;
         try {
-          binding = this.binding(id);
+          binding = this.binding(id, profiles);
         } catch {
           // Unregistered or malformed bindings never extend the browser's authority.
           ids.delete(id);
@@ -301,13 +358,68 @@ export class RunCatalog {
     return runs;
   }
 
-  async memoryOrigins() {
+  memoryCatalog(
+    id: string,
+    role: string,
+    identity: string,
+  ): ReturnType<WorkflowInspector['catalog']> {
+    return this.inspector.catalog(this.binding(id).owner, role, identity);
+  }
+
+  /** Only called for origins visible on the current learning page. Same grants as run detail. */
+  async reportLinks(id: string) {
+    const current = this.cache.get(id)?.summary;
+    const saved = current && this.reports.get(current);
+    if (saved) return saved;
+    try {
+      const { inspection, summary } = await this.inspect(this.binding(id), true);
+      if (!inspection.history || inspection.history.partial) return;
+      const links = indexReports(
+        inspection.history.rounds ?? [],
+        inspection.objective?.metric,
+        inspection.sources,
+        summary.delivery === 'delivered',
+      );
+      if (current) this.reports.set(current, links);
+      return links;
+    } catch {
+      // A missing source must not hide the frozen catalog or imply a match.
+      return;
+    }
+  }
+
+  /** Keep private snapshot references off the general dashboard. Newest runs come first. */
+  async memoryIndex({
+    owner,
+    scope,
+  }: {
+    owner: { project: string; directory: string };
+    scope: { role: string; workflow: string };
+  }) {
+    const domain = digest([owner.project, owner.directory]);
+    const ambiguous = new Set<string>();
     const origins = new Map<string, string>();
+    const snapshots = [];
     for (const summary of await this.summaries()) {
       const memory = this.memoryRuns.get(summary);
-      if (memory) origins.set(memory, summary.id);
+      if (
+        !memory ||
+        memory.domain !== domain ||
+        summary.workflow !== scope.workflow ||
+        !Object.hasOwn(memory.roles, scope.role)
+      )
+        continue;
+      if (origins.has(memory.runId)) ambiguous.add(memory.runId);
+      origins.set(memory.runId, summary.id);
+      snapshots.push({
+        run: summary.id,
+        profile: summary.profile,
+        workflow: summary.workflow,
+        roles: memory.roles,
+      });
     }
-    return origins;
+    for (const id of ambiguous) origins.delete(id);
+    return { origins, snapshots };
   }
 
   async analyze(view: View, pair?: unknown) {
@@ -348,6 +460,15 @@ export class RunCatalog {
       },
       pair,
     );
+  }
+
+  async clientAnalysis(view: View, pair?: unknown) {
+    const report = await this.analyze(view, pair);
+    for (const sample of report.comparison?.samples ?? []) {
+      for (const result of [sample.baseline, sample.proposed])
+        result.id = this.ids.get(result.id) ?? result.id;
+    }
+    return report;
   }
 
   async clientResults(view: View, offset: number, limit: number) {

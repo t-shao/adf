@@ -2,95 +2,249 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import { BlobStore, type FeedbackDocument, MemoryHost, readMemoryCatalog } from '@adf/runtime/host';
+import { type FeedbackDocument, MemoryHost, type readMemoryCatalog } from '@adf/runtime/host';
 import type { RunCatalog } from '../analysis/catalog.js';
 import type { Workspace } from '../workspace.js';
 import { releases } from './releases.js';
-import { resolveScope, type Scope, type Source, sources } from './sources.js';
+import {
+  feedbackSource,
+  matches,
+  ReportLinks,
+  resolveScope,
+  type Scope,
+  type Source,
+  sources,
+} from './sources.js';
 import type { Validations } from './validation.js';
-
-function matches(scope: Scope, document: FeedbackDocument) {
-  return (
-    scope.workflow === document.workflow &&
-    scope.role === document.role &&
-    digest(scope.topics) === digest(document.topics)
-  );
-}
 
 type Reader = ReturnType<typeof MemoryHost.view>;
 function record(
   project: Reader,
   scope: Scope,
-  origins: Map<string, string>,
-  { id, document, state }: ReturnType<Reader['records']>['records'][number],
+  links: ReportLinks,
+  { id, document, state, materialPorts }: ReturnType<Reader['records']>['records'][number],
 ) {
-  const { kind, fact, summary, reportDigest, supersedes, implementation } = document;
-  const source = supersedes ? project.inspect(supersedes).document : document;
-  if (!matches(scope, source)) throw new RpcFault('stale_conflict');
-  const origin = origins.get(source.runId);
-  return {
+  const { kind, fact, summary, implementation } = document;
+  const { source, previous } = feedbackSource(project, scope, document);
+  return links.add(source, {
     id,
     kind,
     fact,
     summary,
-    reportDigest,
-    ...(origin ? { origin } : {}),
-    ...(supersedes ? { previous: source.summary } : {}),
+    context: document.context,
+    materialPorts,
+    ...(previous && { previous }),
     ...(implementation
       ? { strategies: implementation.strategies, measurement: implementation.measurement }
       : {}),
+    state,
     pending: state !== 'completed' && state !== 'local',
-  };
+  });
 }
 
-async function snapshot(
+type Index = Awaited<ReturnType<RunCatalog['memoryIndex']>>;
+type Entry = ReturnType<typeof readMemoryCatalog>['entries'][number]['entry'];
+
+function sourceLinks(entry: Entry, links: ReportLinks, visible?: Set<string>) {
+  return entry.sources.map(source =>
+    links.add(source, {
+      summary: source.summary,
+      ...(visible?.has(source.id) && { recordId: source.id }),
+    }),
+  );
+}
+
+async function readSnapshot(
   catalog: RunCatalog,
-  { scope, owner }: Source,
   run: string,
-  origins: Map<string, string>,
+  { scope, owner }: Source,
+  identity: string,
 ) {
+  const snapshot = await catalog.memoryCatalog(run, scope.role, identity);
+  const frozen = snapshot.scope;
+  if (
+    frozen.project !== owner.project ||
+    frozen.workflow !== scope.workflow ||
+    digest(frozen.topics) !== digest(scope.topics) ||
+    frozen.sources?.some(port => !scope.sources?.includes(port))
+  )
+    throw new RpcFault('stale_conflict');
+  return snapshot;
+}
+
+async function snapshot(catalog: RunCatalog, selection: Source, run: string, links: ReportLinks) {
+  const { scope } = selection;
   const binding = catalog.binding(run);
-  const { status, summary } = await catalog.inspect(binding);
+  const { status, summary, inspection } = await catalog.inspect(binding, true);
   const memory = status.memory;
   const identity = memory?.roles[scope.role]?.digest;
   if (
     summary.profile !== scope.profile ||
     status.workflow !== scope.workflow ||
+    inspection.memoryDomain !== digest([selection.owner.project, selection.owner.directory]) ||
     !identity ||
     !memory
   )
     throw new RpcFault('stale_conflict');
-  const {
-    partial,
-    entries,
-    scope: frozen,
-  } = readMemoryCatalog(new BlobStore(binding.owner.dataDir, [], true), scope.role, identity);
-  if (
-    frozen.project !== owner.project ||
-    frozen.workflow !== scope.workflow ||
-    digest(frozen.topics) !== digest(scope.topics)
-  )
-    throw new RpcFault('stale_conflict');
+  const { partial, entries } = await readSnapshot(catalog, run, selection, identity);
+  const verified = inspection.history?.partial ? [] : [...(inspection.sources ?? [])];
+  const activity = status.memoryActivity;
+  const readsByRole =
+    activity && !activity.partial
+      ? Object.fromEntries(
+          Object.entries(activity.roles).map(([role, counts]) => [role, counts.reads]),
+        )
+      : undefined;
   return {
     runId: memory.runId,
     history: {
       run,
+      readsByRole,
       partial,
-      entries: entries.map(({ id, reads, entry }) => ({
+      entries: entries.map(({ id, reads, entry, excerpt, firstRead, materials, attempts }) => ({
+        materials,
+        readRounds: verified
+          .filter(([, source]) => attempts.has(source.producerAttemptId))
+          .map(([round]) => round),
         id,
         reads,
+        firstRead,
         kind: entry.kind,
+        crossInput: entry.crossInput,
         summary: entry.summary,
+        excerpt,
+        context: entry.context,
         text: entry.text,
-        uncertainty: entry.uncertainty,
         suggestion: entry.suggestion,
-        sources: entry.sources.map(source => ({
-          summary: source.summary,
-          origin: origins.get(source.runId),
-        })),
+        uncertainty: entry.uncertainty,
+        sources: sourceLinks(entry, links),
       })),
     },
   };
+}
+
+export interface Appearance {
+  run: string;
+  entry: string;
+  reads: number;
+  partial: boolean;
+}
+
+export interface Insight {
+  crossInput?: true | undefined;
+  key: string;
+  text: string;
+  uncertainty: Entry['uncertainty'];
+  sources: ReturnType<typeof sourceLinks>;
+  appearances: Appearance[];
+}
+
+// A snapshot is historical. On the current page an inference must still have
+// all its sources, in the same scope, with a confirmed write for each of them.
+function sourceVerifier(project: Reader, scope: Scope) {
+  const checked = new Map<
+    string,
+    Pick<FeedbackDocument, 'runId' | 'reportDigest' | 'attemptId'> | null
+  >();
+  return (source: Entry['sources'][number]) => {
+    if (!checked.has(source.id)) {
+      const { document, retired, state } = project.inspect(source.id);
+      const current = !retired && state === 'completed' && matches(scope, document);
+      const { runId, reportDigest, attemptId } = document;
+      checked.set(
+        source.id,
+        current ? { runId, reportDigest, ...(attemptId && { attemptId }) } : null,
+      );
+    }
+    const record = checked.get(source.id);
+    return (
+      record &&
+      record.runId === source.runId &&
+      record.reportDigest === source.reportDigest &&
+      record.attemptId === source.attemptId
+    );
+  };
+}
+
+function collectInsight(
+  insights: Map<string, Insight>,
+  entry: Entry,
+  appearance: Appearance,
+  active: ReturnType<typeof sourceVerifier>,
+  links: ReportLinks,
+  visible: Set<string>,
+) {
+  const advice = entry.kind === 'suggestion' ? entry : entry.suggestion;
+  if (!advice || !entry.sources.length || !entry.sources.every(active)) return;
+  const { text, uncertainty } = advice;
+  const key = digest([
+    text,
+    uncertainty ?? 'unknown',
+    ...(entry.crossInput ? ['cross-input'] : []),
+    entry.sources.map(source => source.id).sort(),
+  ]);
+  const known = insights.get(key);
+  if (known) {
+    known.appearances.push(appearance);
+    return;
+  }
+  insights.set(key, {
+    key,
+    text,
+    uncertainty,
+    crossInput: entry.crossInput,
+    sources: sourceLinks(entry, links, visible),
+    appearances: [appearance],
+  });
+}
+
+async function recentActivity(
+  catalog: RunCatalog,
+  selection: Source,
+  project: Reader,
+  index: Index,
+  links: ReportLinks,
+  visible: Set<string>,
+) {
+  const { scope } = selection;
+  const recent = index.snapshots
+    .filter(
+      item =>
+        item.profile === scope.profile &&
+        item.workflow === scope.workflow &&
+        item.roles[scope.role],
+    )
+    .slice(0, 8);
+  const insights = new Map<string, Insight>();
+  const uses: Record<string, Appearance[]> = {};
+  const active = sourceVerifier(project, scope);
+  let incomplete = false;
+  for (const { run, roles } of recent) {
+    const role = roles[scope.role]!;
+    if (!role.entries) continue;
+    if (!role.digest) {
+      incomplete = true;
+      continue;
+    }
+    try {
+      const { entries, partial } = await readSnapshot(catalog, run, selection, role.digest);
+      for (const { id, entry, reads } of entries) {
+        const appearance = { run, entry: id, reads, partial };
+        const source = entry.sources[0];
+        // Opening a multi-source inference does not count as reading each underlying fact.
+        if (entry.kind !== 'suggestion' && source && visible.has(source.id)) {
+          const history = uses[source.id] ?? [];
+          history.push(appearance);
+          uses[source.id] = history;
+        }
+        collectInsight(insights, entry, appearance, active, links, visible);
+      }
+    } catch {
+      // One unavailable run must not hide readable facts or other verified catalogs.
+      incomplete = true;
+    }
+  }
+  return { runs: recent.length, incomplete, uses, insights: [...insights.values()] };
 }
 
 export interface LearningQuery {
@@ -124,13 +278,27 @@ export async function readLearning(
   const base = { options, unavailable };
   if (!selection) return { ...base, missing: Boolean(id || run) };
   const { scope, owner } = selection;
-  const origins = await catalog.memoryOrigins();
-  const frozen = run ? await snapshot(catalog, selection, run, origins) : undefined;
+  const index = await catalog.memoryIndex(selection);
+  const links = new ReportLinks(index.origins);
+  const frozen = run ? await snapshot(catalog, selection, run, links) : undefined;
   const project = existsSync(join(owner.directory, 'memory.sqlite'))
     ? MemoryHost.view(owner)
     : undefined;
   try {
     const page = project?.records(scope, offset, pageSize, frozen?.runId);
+    const records = page?.records.map(item => record(project!, scope, links, item)) ?? [];
+    const recent =
+      project && !run
+        ? await recentActivity(
+            catalog,
+            selection,
+            project,
+            index,
+            links,
+            new Set(records.map(row => row.id)),
+          )
+        : undefined;
+    await links.resolve(catalog);
     return {
       ...base,
       scope,
@@ -138,9 +306,10 @@ export async function readLearning(
       pageSize,
       total: page?.total ?? 0,
       history: frozen?.history,
+      recent,
       releases:
         validations && project && !run ? releases(project.rsi, selection, validations) : undefined,
-      records: page?.records.map(item => record(project!, scope, origins, item)) ?? [],
+      records,
     };
   } finally {
     project?.close();

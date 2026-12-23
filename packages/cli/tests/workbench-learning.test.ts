@@ -2,13 +2,63 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
-import { MemoryHost } from '@adf/runtime/host';
-import { expect, it } from 'vitest';
+import { MemoryHost, type MemoryProvider } from '@adf/runtime/host';
+import { expect, it, vi } from 'vitest';
 import { syntheticHoldout, syntheticPair } from '../../runtime/tests/fixtures/rsi.js';
+import { indexReports } from '../src/analysis/catalog.js';
 import type { ValidationPlan } from '../src/improvement/validation.js';
 import { Workbench } from '../src/web/workbench.js';
 import { Workspace } from '../src/workspace.js';
 import { fixture, topics } from './memory-fixture.js';
+
+it('links feedback only to unique reports, retaining a zero score and ignoring guesses', () => {
+  const first = {
+    round: 1,
+    report: 'one',
+    candidate: 'candidate',
+    verdict: 'passed',
+    selected: true,
+    metrics: { value: 0 },
+  } as const;
+  const second = { ...first, round: 2, report: 'two', verdict: 'failed' } as const;
+  const links = indexReports([first, second, { ...second, round: 3 }], 'value');
+  expect(links.get('one')).toEqual({ round: 1, score: 0, passed: true });
+  expect(links.get('two')).toBeUndefined();
+  const strategy = { source: 'agent', text: 'Try splitting the loop' } as const;
+  expect(indexReports([{ ...first, strategy }]).get('one')?.strategy).toEqual(strategy);
+  expect(links.get('missing')).toBeUndefined();
+  expect(indexReports([second]).get('two')).toEqual({ round: 2, passed: false });
+});
+
+it('resolves identical reports by verifier and links outcome-only repairs without publishing a file', () => {
+  const first = {
+    round: 1,
+    report: 'same',
+    candidate: 'same-code',
+    verdict: 'passed',
+    selected: true,
+  } as const;
+  const second = { ...first, round: 2, selected: false };
+  const source = { producerAttemptId: 'generate', attemptId: 'first', reportDigest: 'same' };
+  const index = indexReports(
+    [first, second],
+    undefined,
+    new Map([
+      [1, source],
+      [2, { ...source, attemptId: 'second' }],
+    ]),
+    true,
+  );
+  expect(index.get('same')).toBeUndefined();
+  expect(index.get('same', 'first')).toEqual({ round: 1, passed: true, delivered: true });
+  expect(index.get('same', 'second')).toEqual({ round: 2, passed: true });
+  const repair = indexReports([
+    { round: 1, candidate: 'repair', selected: false, verdict: 'failed', source },
+  ]);
+  expect(repair.get('same', 'wrong')).toBeUndefined();
+  expect(repair.get('same', 'first')).toEqual({ round: 1, passed: false });
+  expect(repair.get('other', 'first')).toBeUndefined();
+});
 
 it('limits corrections to a registered role and shows the frozen context separately', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-context-'));
@@ -46,7 +96,11 @@ it('limits corrections to a registered role and shows the frozen context separat
     expect(JSON.stringify(data)).not.toContain('Old finding');
     const view = await app.learning({ run });
     if (!('scope' in view)) throw new Error('Missing learning page');
-    expect(view.history?.entries).toMatchObject([{ text: 'Development record', reads: 0 }]);
+    expect(view.history?.entries).toMatchObject([
+      { text: 'Development record', excerpt: 'Old finding', reads: 0 },
+    ]);
+    expect(view.history?.entries[0]?.context).toBeUndefined();
+    expect(view.history?.readsByRole).toEqual({ diagnose: 0, fix: 0 });
     expect(view.records).toEqual([]);
     expect(JSON.stringify(view)).not.toContain(root);
     expect(JSON.stringify(view)).not.toContain('prior');
@@ -77,6 +131,98 @@ it('limits corrections to a registered role and shows the frozen context separat
     writeFileSync(registry, '{}');
     await expect(app.feedback(retract)).rejects.toThrow();
   } finally {
+    project.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('surfaces recent inferences only while their exact sources are active, without querying a provider', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-insights-'));
+  const { config, policy, options } = fixture(root);
+  const memory = { ...policy.memory, allowExport: true };
+  writeFileSync(options.policyPath, JSON.stringify({ ...policy, memory }));
+  const registry = join(root, 'registry.json');
+  writeFileSync(
+    registry,
+    JSON.stringify({ repair: { config, policy: options.policyPath, runners: options.runners } }),
+  );
+  const provider = {
+    id: 'synthetic-non-os',
+    retain: vi.fn(async () => {}),
+    recall: vi.fn<MemoryProvider['recall']>(),
+  };
+  const open = MemoryHost.open;
+  const project = open(memory, provider);
+  const binding = vi
+    .spyOn(MemoryHost, 'open')
+    .mockImplementation((owner, _, observer) => open(owner, provider, observer));
+  try {
+    const prior = (fact: string) =>
+      project.observe({
+        role: 'diagnose',
+        workflow: 'bug-triage',
+        partition: 'development',
+        topics,
+        runId: 'private-run',
+        reportDigest: digest(fact),
+        summary: fact,
+        fact,
+      });
+    const first = await prior('A boundary failure');
+    const second = await prior('A second occurrence');
+    provider.recall.mockResolvedValue([
+      { sources: [first], text: 'Consider the end of input.', uncertainty: 'high' },
+      { sources: [first, second], text: 'Check token boundaries.', uncertainty: 'unknown' },
+    ]);
+    const workspace = new Workspace(join(root, 'state'), registry, true);
+    await workspace.write(writer => writer.submit('repair', 'first'));
+    await workspace.write(writer => writer.submit('repair', 'next'));
+    expect(provider.recall).toHaveBeenCalled();
+    provider.recall.mockClear();
+    binding.mockClear();
+
+    const app = new Workbench(workspace, {
+      run: false,
+      resume: false,
+      decide: false,
+      cancel: false,
+      memory: true,
+    });
+    const data = await app.dashboard();
+    const run = data.runs[0]!.id;
+    const page = await app.learning({});
+    if (!('scope' in page) || !page.recent) throw new Error('Missing insights');
+    const { uses, insights } = page.recent;
+    expect(page.total).toBe(2);
+    expect(page.records[0]).toMatchObject({ state: 'completed', pending: false });
+    expect(insights).toHaveLength(2);
+    expect(insights.map(item => item.uncertainty).sort()).toEqual(['high', 'unknown']);
+    for (const item of insights) {
+      expect(item.appearances).toHaveLength(2);
+      expect(item.appearances[0]).toMatchObject({
+        run,
+        reads: 0,
+        entry: expect.stringMatching(/^M\d+$/),
+      });
+    }
+    const combined = insights.find(item => item.sources.length === 2)!;
+    expect(combined.sources.map(source => source.recordId).sort()).toEqual([first, second].sort());
+    expect(uses[first]).toHaveLength(2);
+    expect(uses[second]).toHaveLength(2);
+    expect(JSON.stringify(page)).not.toMatch(/private-run|synthetic-non-os/);
+    expect(JSON.stringify(data)).not.toContain('Check token boundaries');
+    const before = await app.learning({ run });
+    expect(JSON.stringify(before)).not.toContain('"recordId"');
+    expect(
+      await app.learning({ scope: page.options.find(item => item.role === 'fix')!.id }),
+    ).toMatchObject({ recent: { insights: [], uses: {} }, records: [] });
+    project.retract(first, 'Incorrect reference');
+    expect(await app.learning({})).toMatchObject({ recent: { insights: [] }, total: 1 });
+    expect(await app.learning({ run })).toEqual(before);
+    expect(provider.recall).not.toHaveBeenCalled();
+    expect(binding).not.toHaveBeenCalled();
+  } finally {
+    binding.mockRestore();
     project.close();
     rmSync(root, { recursive: true, force: true });
   }
@@ -200,7 +346,12 @@ it('holds an exact workbench plan across an interrupted validation and separates
     expect(calls).toBe(0);
     expect(closed).toBe(2);
     closed = 0;
-    await expect(host.validate(request)).rejects.toThrow(/interruption/);
+    const mixed = new Workbench(workspace, { ...grants, validate: true }, undefined, [
+      { ...plan, revision: 'invalid' },
+      plan,
+    ]);
+    expect((await page(mixed)).candidates).toMatchObject([{ reason: 'unavailable' }, candidate]);
+    await expect(mixed.validate(request)).rejects.toThrow(/interruption/);
     expect(closed).toBe(1);
     expect((await page()).candidates).toMatchObject([{ resume: true }]);
     const first = host.validate(request);

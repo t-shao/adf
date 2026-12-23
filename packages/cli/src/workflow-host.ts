@@ -7,7 +7,9 @@ import {
   executeBoundWorkflow,
   ReceiptStore,
   RoundReader,
+  RunArchive,
   readMemoryActivity,
+  readMemoryCatalog,
   type Suggestion,
   verifyWorkflowDelivery,
   workflowWorker,
@@ -27,12 +29,42 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
 
 export type WorkflowOwner = Pick<
   WorkflowHostRequest,
-  'dataDir' | 'policyPath' | 'runners' | 'runId' | 'checkTask'
+  'dataDir' | 'policyPath' | 'runners' | 'runId' | 'checkTask' | 'publishEvidence'
 >;
 
 /** Reuse executable digests only while inspecting one local workspace. Writes always hash afresh. */
 export class WorkflowInspector {
   private readonly fingerprints: Fingerprints = new Map();
+
+  /** Reopen the registered manifest without running the graph or contacting project services. */
+  async withArchive<T>(
+    owner: WorkflowOwner,
+    project: (
+      archive: RunArchive,
+      context: Pick<Awaited<ReturnType<typeof openWorkflowDirectory>>, 'manifest' | 'blobs'>,
+    ) => T | Promise<T>,
+  ): Promise<T> {
+    if (!owner.runId) throw new RpcFault('invalid_params');
+    const context = await openWorkflowDirectory({ ...owner, action: 'status' }, this.fingerprints);
+    try {
+      const { manifest, receipts, blobs, manifestDigest } = context;
+      const archive = new RunArchive(manifest.runId, receipts, blobs, manifestDigest);
+      return await project(archive, { manifest, blobs });
+    } finally {
+      context.close();
+    }
+  }
+
+  catalog(
+    owner: WorkflowOwner,
+    role: string,
+    identity: string,
+  ): Promise<ReturnType<typeof readMemoryCatalog>> {
+    return this.withArchive(owner, (archive, { manifest, blobs }) => {
+      if (manifest.memory?.snapshots[role] !== identity) throw new RpcFault('stale_conflict');
+      return readMemoryCatalog(blobs, role, identity, archive);
+    });
+  }
 
   /** Recheck earlier evaluations on demand without publishing private round artifacts. */
   async beforeGuidance(owner: WorkflowOwner, call: number) {
@@ -103,14 +135,20 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
       guidance,
     } = context;
     const { task, workflow, runId } = manifest;
-    const memoryStatus = (terminal = false) => ({
+    const expose = Boolean(task?.evidence && request.publishEvidence !== false);
+    const memoryStatus = (terminal = false, archive?: RunArchive) => ({
       ...(guidance ? { guidance: guidance.read(terminal) } : {}),
-      ...(task ? { task: taskSummary(task) } : {}),
+      ...(task ? { task: taskSummary(task, expose) } : {}),
       ...(workflow.releases ? { releases: workflow.releases } : {}),
       ...(memory
         ? {
             memory: { runId: memory.manifest.runId, roles: memory.status() },
-            memoryActivity: readMemoryActivity(dir, memory.manifest),
+            memoryActivity: readMemoryActivity(
+              dir,
+              memory.manifest,
+              task?.origin?.mode === 'state' ? 'inherited' : 'selected',
+              { blobs, archive: archive ?? new RunArchive(runId, receipts, blobs, manifestDigest) },
+            ),
           }
         : {}),
     });
@@ -202,9 +240,9 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
       return {
         status: {
           ...(cancellation ?? result),
-          ...memoryStatus(terminal),
+          ...memoryStatus(terminal, port.archive),
           ...(verified ? { delivery: verified.delivery } : {}),
-          ...(task?.evidence && verified?.strategy ? { strategy: verified.strategy } : {}),
+          ...(expose && verified?.strategy ? { strategy: verified.strategy } : {}),
           executions: (await worker.queryRun(runId)).executions,
         },
         inspection: inspect
@@ -215,7 +253,8 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
               snapshot,
               history,
               !cancellation && decisionRecorded,
-              inspect,
+              { ...inspect, expose },
+              policy.memory,
             )
           : undefined,
       };

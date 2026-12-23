@@ -80,12 +80,36 @@ it('pairs only comparable first attempts, preserving failed samples and using ea
     proposed: { completed: 3, autonomous: 3, delivered: 3 },
     excluded: { missing: 1, different: 1, unfinished: 1, unverified: 1 },
   });
+  expect(report.comparison?.samples).toHaveLength(6);
+  expect(report.comparison?.samples[0]).toStrictEqual({
+    baseline: { id: '0', score: 10 },
+    proposed: { id: '0', score: 5 },
+    status: 'paired',
+  });
+  expect(report.comparison?.samples[1]?.baseline).toStrictEqual({ id: '1' });
+  expect(report.comparison?.samples[2]).toStrictEqual({
+    baseline: { id: '2', score: 5 },
+    proposed: { id: '2', score: 5 },
+    status: 'different',
+  });
+  expect(report.comparison?.samples[3]?.status).toBe('unfinished');
   expect(
     (await analyze(rows, view, async () => ({ qualified: true, score: 10 }), ['next', 'first']))
       .comparison,
     // The previous zero denominator becomes a valid proposed score in reverse.
   ).toMatchObject({ measured: 2, meanGain: 0 });
 });
+it('bounds example pairs independently from the full first-attempt statistics', async () => {
+  const rows = Array.from({ length: 51 }, (_, task) => [
+    observation(task),
+    observation(task, 'next'),
+  ]).flat();
+  const { comparison } = await analyze(rows, view, noHistory);
+  expect(comparison?.samples).toHaveLength(40);
+  expect(comparison?.samples.at(-1)?.baseline.id).toBe('39');
+  expect(comparison).toMatchObject({ paired: 51, measured: 51, meanGain: 0 });
+});
+
 it('shows unknown data and empty denominators explicitly, validating scope and variant choices', async () => {
   const uncertain = observation(1);
   uncertain.advice = [{ state: 'uncertain', call: 1 }];
@@ -127,4 +151,26 @@ it('uses receipt outcomes independently of workflow names and pairs only like ob
     baseline: { completed: 1, delivered: 0 },
     proposed: { completed: 1, delivered: 1 },
   });
+});
+
+it('names different comparison conditions without returning their fingerprints or changing eligibility', async () => {
+  const baseline = observation(1);
+  const proposed = observation(1, 'next');
+  baseline.factors = {
+    input: 'source',
+    setup: 'budget',
+    policy: 'prior',
+    memory: null,
+    runners: 'same',
+  };
+  proposed.conditions = 'different';
+  proposed.factors = { ...baseline.factors, policy: 'private-rule', memory: 'private-catalog' };
+  const report = await analyze([baseline, proposed], view, noHistory);
+  expect(report.comparison).toMatchObject({
+    paired: 0,
+    measured: 0,
+    meanGain: null,
+    samples: [{ status: 'different', differences: ['policy', 'memory'] }],
+  });
+  expect(JSON.stringify(report)).not.toContain('private-');
 });
