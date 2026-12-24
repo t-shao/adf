@@ -4,13 +4,13 @@ This example defines, compiles, and runs the ticket import as a native LangGraph
 workflow. It is the starting point for new JavaScript workflows; there is no
 ADF YAML or IR translation in this path. It uses ADF's
 published BlobStore and evaluateEvalGate interfaces, and the repository's
-original importer/verifier bytes. It does not change the existing benchmark,
-package workspace, or any default execution path.
+original importer/verifier bytes. Its npm dependencies and state directory are independent of the workspace
+templates. Use the [local approval example](../../../docs/design/quickstart.md)
+for Workflow Host and Inspector.
 
-From the branch with this example:
+From the repository root:
 
 ```sh
-# From the project root after applying the patch:
 pnpm install --frozen-lockfile
 pnpm -r build
 cd benchmarks/workflow-ticket-import/langgraph
@@ -31,7 +31,7 @@ and better-sqlite3 12.11.1. The cloud image needed a matching Node header
 directory for `ADF_NODE_INCLUDE_DIR` during ADF build plus a scoped native
 driver rebuild. Neither LangSmith nor a server process is required.
 
-Execution process 1 writes source checkpoints and prepare receipts. A fresh
+In the optional `all` experiment, process 1 writes source checkpoints and prepare receipts. A fresh
 process 2 rejects changes to the frozen prefix or evaluation spec without
 adding checkpoints, creates authorized downstream-policy forks, executes each
 branch, and verifies that preparation does not run again. A third process
@@ -41,7 +41,7 @@ independent fixture negative control runs the unchanged verifier with a
 candidate that delivers a forbidden record.
 
 The diagnostic output is `report.json` under the chosen state directory.
-Expected actual score outcomes: with legacy support 2→3 (accept), absent
+Expected experiment outcomes: with legacy support 2→3 (accept), absent
 legacy 2→2 (reject), forbidden import (hard reject). No graph topology
 changes are allowed through this pilot's downstream policy fork boundary.
 
@@ -55,6 +55,9 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state"
 node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 node benchmarks/workflow-ticket-import/langgraph/test-cli.mjs
 ```
+
+The default run delivers A and B, quarantines two records and passes the hard
+gate. Check `report.json` for the metrics and report receipt.
 
 The only named CLI workflow here is `ticket-import`. It does not load
 arbitrary JavaScript or convert YAML. A resume uses the same private state
@@ -75,7 +78,7 @@ coordinator and live agent adapters were not migrated. The two SQLite stores
 are not a transaction across external operations; the local ticket scripts
 create only isolated, deterministic artifacts. Use a stable external
 idempotency key for real submissions, as verified in the separate build
-receipt experiment; this patch does not introduce a queue, provider, or
+receipt experiment; the example does not introduce a queue, provider, or
 production endpoint. Do not treat a fixture pass as an authorization for
 deployment, migration, publication or automatic promotion.
 

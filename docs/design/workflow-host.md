@@ -1,23 +1,39 @@
 # ADF 本机运行指南
 
-[架构与扩展](../architecture/overview.md) · [历史版本复现](../engineering/legacy-archive.md)
+[调试判断流程图](../architecture/scenarios.md#工作流调试) · [架构与扩展](../architecture/overview.md) · [历史版本复现](../engineering/legacy-archive.md)
 
 ## Workflow Host CLI
 
-在仓库根目录构建后，可用 `node packages/cli/dist/bin.js` 代替下文的 `adf`。每次运行使用独立私有目录。选择 `bug-triage` 或 `compiler-opt` 模板，提供输入和节点配置，另用本机策略按摘要授权节点及评测器。配置示例见[CLI 测试](../../packages/cli/tests/workflow-cli.test.ts)。
+第一次使用可从[本机审批示例](quickstart.md)开始。构建后在仓库根目录用 `node packages/cli/dist/bin.js` 代替下文的 `adf`。本页只适用于两个内置模板。[工单脚本](../../benchmarks/workflow-ticket-import/langgraph/README.md)使用独立的 `--resume` 参数。
 
-默认执行文件型 Shell 步骤和受管评测器。Codex 须显式授权，AGY、任意图代码及非 standard 部署均不接受。
+先准备模板与独立的宿主策略。下例假设使用 Shell 节点，`state` 路径尚不存在。宿主会在已有父目录下创建仅当前用户可访问的运行目录。
 
 ```sh
 adf run --config template.yaml --data-dir state --policy owner-policy.json
 adf status --data-dir state --policy owner-policy.json
-adf decide --data-dir state --policy owner-policy.json --approval ID --outcome approve
-adf resume --data-dir state --policy owner-policy.json
 ```
 
-**升级后使用全新目录。** 本版清单为 `workflow-manifest.json`（`adf.workflow-manifest/v1`）。回执库通过 SQLite 的 `application_id`（ADFR）和 `user_version`（1）标识格式。旧运行、stdio 服务及实验数据均不自动转换。使用新目录前先核实旧任务及其外部副作用，幂等键不跨目录去重。
+| 看到的状态 | 下一步 |
+|---|---|
+| `waiting_approval` | 核对诊断或 Agent 执行内容，取当前 `approval.id`。用 `adf decide --data-dir state --policy owner-policy.json --approval ID --outcome approve` 批准，或将结果改成 `reject`。决定会直接推进图 |
+| `pending` | 先确认原执行进程是否仍在工作。原宿主退出后，用 `adf resume --data-dir state --policy owner-policy.json` 继续。尚未作出的审批仍需人工决定 |
+| `cancel_requested` / `cancel_needs_recovery` | 已禁止推进。按[取消步骤](#查看和取消)再次核实停写 |
+| 模板终态或 `cancelled` | 检查[终态含义](../architecture/implementation.md#内置模板)和产物。新任务使用新目录 |
 
-首次运行会固定运行身份、输入描述、步骤及策略。状态查询、审批、恢复和取消使用相同目录和策略。审批前从 status 读取当前 approval ID，过期审批或变更后的策略会被拒绝。恢复先核对任务回执，结果未知时不得自动重发。
+只有 `run` 接受 `--config` 与可选的 `--run-id`（默认 `workflow-run`，1 至 80 个英文字母、数字、下划线或连字符）。后续操作读取清单，不再解析原 YAML。保留原策略文件内容，哪怕只改空白也会改变摘要。更换 Runner 绑定或使用过期的审批 ID 会被拒绝。
+
+### 模板和策略如何对应
+
+| 配置 | 约束 |
+|---|---|
+| 公共字段 | `template`、`input`、`budget.maxIterations` 必填。输入在 `{text: ...}` 与 `{path: ...}` 中二选一，相对路径以模板所在目录为准。轮数为 1 至 64。可省略 `runMode` 或填 `debug`，`parameters` 仅允许空对象 |
+| [bug-triage](../../packages/cli/src/templates/bug-triage.ts) | `reproduce` 和 `verify` 直接填命令，`diagnose` 和 `fix` 选择 Runner。诊断后有独立人工审核 |
+| [compiler-opt](../../packages/cli/src/templates/compiler-opt.ts) | `generator` 选择 Runner，对应工作流角色 `generate`。`evalSpec` 固定验证器、测试集、参考输出、工具链与指标。可选 `routerThreshold` 控制早停。准备基线与复制胜者也要授权 |
+| [宿主策略](../../packages/runtime/src/policy.ts) | 部署省略或填 `standard`。必填的 `trustedExecution` 按 Runner ID、版本和完整节点的 `nodeDigest` 匹配。可选的 `trustedEvaluators` 额外限制验证器内容摘要，空列表会拒绝所有评测器 |
+
+普通命令使用 `executable`、`args` 和可选的 `timeoutMs`。在选择 Runner 的字段内，Shell 使用 `runner: shell-exec` 和嵌套的 `command`。Codex 使用 `runner: codex`、`prompt` 与匹配授权的 `executable`，见[节点构造器](../../packages/cli/src/templates/workflow.ts)。普通 Shell 不提供 Agent 或 Candidate 的沙箱边界，不能用于直接执行不受信的候选。AGY 和任意图代码均未开放。
+
+**升级后使用全新目录。** 本版清单为 `workflow-manifest.json`（`adf.workflow-manifest/v1`）。回执库通过 SQLite 的 `application_id`（ADFR）和 `user_version`（1）标识格式。旧运行、stdio 服务及实验数据均不自动转换。使用新目录前先核实旧任务及其外部副作用，幂等键不跨目录去重。
 
 ### 嵌入原生 LangGraph
 
@@ -44,6 +60,12 @@ const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
 ### 本机 stdio
 
 宿主在本机登记配置和策略，客户端按名称选择。握手使用 `adf.rpc/v1`、客户端信息和可选帧大小上限，无需声明 IR 版本。使用 [Python stdio](../../clients/README.md) 前确认握手能力 `capabilities.workflow = adf.workflow/v1`，方法使用 `workflow.*`，提交或审批响应丢失时用原幂等键核对已提交结果。
+
+```sh
+adf serve-stdio --registry profiles.json --data-dir service
+```
+
+服务根目录保存 `stdio-receipts.sqlite` 和 profile 绑定。实际运行位于 `service/runs/<runId>`。stdio 没有取消方法，需要从 CLI 或工作台操作时使用该运行子目录与原 profile 对应的策略和程序绑定。重复提交或审批仅在原记录已完成时复用响应，收到 `driver_busy` 时先对账，勿更换幂等键重发。
 
 ### 按任务绑定输入
 

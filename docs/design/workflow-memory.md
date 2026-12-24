@@ -1,5 +1,7 @@
 # 跨运行反馈与按需 Recall
 
+[跨运行数据流图](../architecture/scenarios.md#经验积累) · [系统架构](../architecture/overview.md)
+
 [Workflow Host](workflow-host.md) 和 [JS/TS 宿主 API](../../packages/runtime/src/host/index.ts) 共用同一条路径。开发评测产生可追溯的事实，下一次运行按需复用。只启用本地记录时，依赖是现有的 SQLite 和运行 CAS，无需模型、向量库或后台进程。LangGraph 仍是唯一的流程调度器。
 
 ## 启用本地反馈

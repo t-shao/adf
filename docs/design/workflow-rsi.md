@@ -1,5 +1,7 @@
 # 从 Memory 到稳定资产
 
+[RSI 双分支对照图](../architecture/scenarios.md#rsi-验收与发布) · [系统架构](../architecture/overview.md)
+
 [Memory](workflow-memory.md) 持续记录可核验的开发反馈。RSI 的职责是判断一项具体变更能否进入稳定资产。入口是受信宿主的 `MemoryHost.open(policy).rsi`。它复用项目 SQLite、运行 CAS、LangGraph 和 [EvalGate](../../packages/experiment/src/gate.ts)。只有第一次访问 `project.rsi` 才会创建项目内的发布记录。普通运行不启动优化器、后台服务或额外模型调用。
 
 | 时机 | 宿主操作 | 结果 |

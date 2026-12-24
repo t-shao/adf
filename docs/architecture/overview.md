@@ -1,133 +1,174 @@
-# ADF 工作流架构
+# ADF 架构设计 · 从受控执行到可验证的跨运行改进
 
-ADF 把流程、工具适配、执行环境和验收分开。以编译优化为例，图决定何时再生成一轮，Runner 把输入交给 Codex，本机执行后端监管进程，评测器再编译候选并产出报告。只有受控对照才需要 EvalGate。
+以 **C++ 算子 Kernel 优化**为例：我们让 Agent 优化一段直方图统计算子。第一版通过了全部数值等价测试，加速比达到 1.2×；第二版跑出了 1.5×，却在大量元素集中落入热点桶时算错了结果。任何工程团队都会交付第一版。但如果把这类优化任务交给 Agent 批量跑上一百次，**谁来保证每次都按同样严格的标准授权、隔离、评测与选优？**
 
-![本机模板从宿主准入到图调度、受监管执行与独立验收的路径](adf-overview.svg)
+更进一步，跑完几十次算子优化后，团队还会面对第二个问题：**上次在热点直方图上奏效的做法，下次还要沿用吗？** 如果只是把零散成功案例直接写死进系统 Prompt 或 Skill，很可能换一类输入分布就带来严重退化。
 
-图中编号标识扩展维度。沿箭头从左向右看任务执行，从右向左看回执返回。下半部分展开评测节点。工单示例使用自己的任务适配器，JS/TS 嵌入程序也可以直接构建图。
+ADF（Agent Driver Framework）正是围绕这两个问题设计的。它把单次任务中**必须确定**的流程控制、权限隔离、崩溃恢复与可复核评测交给框架，同时通过受控的 Memory 与 RSI（基于历史实测改进 Prompt/Skill 的机制），让跨运行经验能够被安全复用、独立验证并随时回滚。
 
-## 一次运行如何推进
+## 设计思路与框架边界
 
-1. **准入。** [Workflow Host](../../packages/cli/src/workflow-host.ts) 读取模板参数和宿主策略，核验节点、策略摘要和可执行文件。CLI、Python stdio 和[本机工作台](../design/workflow-host.md#本机工作台)共用这个入口。工作台默认只读，启动、审批、继续与停止独立授权。配置、提案和客户端不能指定任意图代码或授予权限。
-2. **调度。** [宿主执行入口](../../packages/runtime/src/host/graph-session.ts)用同一运行身份推进原生图，持久化审批并核对中断。内置适配器和[自定义图](../../packages/runtime/tests/graph-session.test.ts)共用此入口。[compiler-opt](../../packages/runtime/src/workflow/compiler-opt.ts) 依次准备基线、生成、评测、选优，按条件继续或消费胜者。[bug-triage](../../packages/runtime/src/workflow/bug-triage.ts) 在复现和诊断后等待审核，再进入有界修复循环。只有 LangGraph 决定下一条边。YAML 提供参数，图定义只写一次。
-3. **执行。** [工作流操作](../../packages/runtime/src/workflow/worker-operations.ts) 将角色、任务键、节点和输入引用交给 `WorkerPort`。TaskWorker 通过 [Compiler](../../packages/runtime/src/compiler.ts) 和 [PluginRegistry](../../packages/runtime/src/plugins/registry.ts) 校验配置、编译信封。Codex 在启动前核验逐次审批或已登记的自动授权范围。受信插件通过宿主能力访问受管进程、工作区和 CAS。
-4. **回传。** 后端提交回执，操作层核对输出、生产者和血缘，再把结果交还图。评测节点同样使用受监管执行。普通工作流可以直接结束，无需 A/B 配置。
+### 逐步下沉（Lowering）：把确定性交给框架，把探索空间留给 Agent
 
-### 单次执行与跨任务观测
+工程任务的推进方式大致分为三类：
 
-Python 和 CLI 按配置名提交输入、元数据与预算。首次初始化时使用工作区文件锁，登记和幂等回执使用短事务，每个运行独占自己的写锁。并发进程数、资源分配和重启由调用方控制。工作台关闭不影响外部进程继续执行。
+- **自由交互（人主导）**：灵活，但过程难以复现和审计；
+- **Goal（Agent 主导）**：由 Agent 自主拆解步骤，适合开放式探索，但边界与成本难控；
+- **Workflow（流程主导）**：把模糊的自然语言计划逐步下沉（Lowering）成显式流程图和可执行脚本，用结构化步骤换取确定性。
 
-[运行目录](../../packages/cli/src/workflow-directory.ts)负责固定策略、输入和经验快照。[运行查询](../../packages/cli/src/analysis/catalog.ts)从已启动的记录构造摘要，详情按需复核检查点和产物。Python 与浏览器共享[视图和分组规则](../../packages/cli/src/analysis/model.ts)。用户定义的业务字段只参与展示和分析。
+面对算子 Kernel 优化这类搜索空间很大的任务（SIMD 向量化、多组计数器、循环展开、访存重排），ADF 的核心思路是**正面给启发、反向设底线、确定逻辑写进代码**：
 
-### 检查点、回执与原始产物
+1. **探索空间留在节点内**：单步代码生成交给节点内的 Agent（如 Codex）自由发挥，通过 Prompt、Skill 和按需调取的 Memory 提供启发式建议，而不是把实现手法写死；
+2. **硬性底线由框架守住**：节点授权、OS 沙箱隔离、每次调用前审批（或宿主登记的自动授权范围）、正确性校验、轮数上限和独立测试集验收全部由框架强制把关，任何一步不达标即拦截；
+3. **确定性步骤固化为图和脚本**：怎么选优、失败后是否重试、退出码如何分流、验证器怎么跑，统一写进 LangGraph 流程图和受信脚本，不交给模型临场决定。
 
-| 保存位置 | 回答的问题 | 恢复规则 |
+### 生产自动化必须由框架承担的五件事
+
+针对生产自动化场景，ADF 收敛出五个由框架负责的核心职责：
+
+| 生产诉求 | ADF 的做法 | 对应核心模块 |
 |---|---|---|
-| LangGraph 的 `graph.sqlite` | 图执行到了哪里 | 恢复节点状态、下一步和中断位置 |
-| [ReceiptStore](../../packages/runtime/src/storage/receipt-store.ts) 的 `receipts.sqlite` | 外部任务是否接单、完成或取消 | 核对任务键、输入和清单摘要。只有新任务可提交，已完成的复用回执，结果待定时先核实 |
-| 本机 CAS | 哪份原件产生了这个结果 | 以摘要取回产物和报告，核对其身份与来源 |
+| **流程编排与门禁** | 采用原生 LangGraph `StateGraph` 作为**唯一流程调度器**，不为同一流程维护第二套 YAML/IR 或第二个调度器 | [内置工作流](implementation.md#内置模板) · [graph-session](../../packages/runtime/src/host/graph-session.ts) · `graph.sqlite` |
+| **安全隔离与权限控制** | 宿主按节点内容摘要授权，每次调用 Agent 前汇总待跑内容并核对审批或授权范围；Agent 与待测代码分别运行在真实 OS 沙箱内 | [HostPolicy](../../packages/runtime/src/policy.ts) · [Compiler](../../packages/runtime/src/compiler.ts) · [OS 隔离](../engineering/linux-isolation-acceptance.md) |
+| **经验与能力资产管理** | 把高频更新的历史经验（Memory）与低频稳定的指导资产（Prompt / Skill）分开管理，支持按需加载，避免上下文膨胀 | [MemoryHost](../../packages/runtime/src/host/project.ts) · [ProjectRsi](../../packages/runtime/src/host/rsi/project.ts) |
+| **内外通信边界（A2X）** | 外部系统经 `adf.rpc/v1` stdio 协议调用宿主；宿主经版本化插件调用 Shell/Codex/评测器；Agent 经本机只读 MCP 读取历史经验 | [protocol](../../packages/protocol/src/index.ts) · [plugin-sdk](../../packages/plugin-sdk/src/types.ts) · [Recall MCP](../../packages/runtime/src/host/memory/tool.ts) |
+| **可观测与 RSI 底座** | 环境、输入、待跑内容、经验快照全部用 SHA-256 哈希固定；[Run Archive](../design/run-archive.md) 与回执/CAS 支撑恢复、跨任务工作台和验收；[OpenTelemetry](../engineering/tracing.md) 作为可选旁路只查耗时，不参与执行或判定 | [kernel](../../packages/kernel/src/digest.ts) · [receipts.sqlite](../../packages/runtime/src/storage/receipt-store.ts) · [EvalGate](../../packages/experiment/src/gate.ts) |
 
-若进程在任务完成后、图写入检查点前退出，恢复可能再次进入同一节点。此时以原任务绑定查回执，不能凭旧图状态重发。审批也先持久化再恢复图。取消先阻止新执行，核验进程组停止后才确认取消。详见[操作与恢复指南](../design/workflow-host.md#workflow-host-cli)。
+### 框架层如何看待 Multi-Agent
 
-## 四个扩展维度
+ADF 目前在框架层**不内置多 Agent 之间的自由点对点（P2P）通信**。一方面，主流编码 Agent（如 Codex）自身在单节点授权范围内已经支持自主拆解和子任务协作；另一方面，生产流水线首要保证的是任务状态机的确定性、可审计与可恢复。
 
-| 维度 | 目前可用 | 扩展边界与尚存限制 |
+当业务确实需要在多个工作流之间动态选路、按需返工或切换策略时（例如先做算子性能分析，再动态决定改源码还是调编译参数），ADF 把这部分灵活性放在工作流外层的受控编排者——即规划中的 **[Goal 与 HyperAgent](implementation.md#goal-与-hyperagent)**：编排者只能在宿主固定的预算和已登记的工作流目录内做选择，不能绕过宿主直接启进程或动态执行未经审核的新图。
+
+## 五层分层架构
+
+ADF 纵向分为五层：前两层负责接入和宿主管控，后三层拆为左侧的**单次运行必选主链路**与右侧的**跨运行记忆与 RSI 可选服务**；底部列出可选的旁路追踪和四个被上方各层引用的基础契约包。
+
+![ADF 分层系统架构图。纵向分为接入、宿主管控、编排与资产、执行与验收、持久化五层；02 层说明内置宿主 Workflow Host 建在宿主基础库 @adf/runtime/host 之上；03–05 层分为左侧单次运行主链路与右侧可选项目服务；底部标明旁路 OpenTelemetry 追踪及四个基础契约包分别被哪一层引用。](adf-system.svg)
+
+*图 1 · 只走蓝色主链路就能完成单次工作流，无需开启历史记忆或 A/B 对照；绿色区域按需启用，虚线表示可选协作。*
+
+### 逐层职责与关键关系
+
+1. **01 接入层（Interfaces）**：命令行（CLI）与 Python 客户端（经 stdio RPC）用来提交和推进任务；[Web 工作台 / Inspector](../design/workflow-host.md#本机工作台)在本机浏览器查看单次或跨任务运行、成果分析、运行关系图和版本记录，默认只读，按需通过独立开关开放审批、启动、分支探索、建议、经验纠正或 RSI 验证发布；JS/TS 嵌入程序可在自有代码里直接调用 ADF 的进程内接口。
+2. **02 宿主管控层（Host）**：重点区分图中的上下两块——
+   - **`@adf/runtime/host` 是宿主基础库（SDK）**：打包了策略加载、权限校验、图会话入口（`advanceGraph`）、`RunArchive`、执行器创建、内置图工厂以及 Memory/RSI 接口，本身不是独立运行的程序；
+   - **`Workflow Host`（位于 `@adf/cli`）是基于该基础库搭好的官方内置宿主**：负责读 YAML 模板、管理 stdio 的 `profile` 登记、多任务工作区、历史分支探索与审批取消，供 CLI / Python / 浏览器工作台开箱即用；
+   - 如果你要在自有 JS/TS 程序里编排自定义流程图、对接新执行后端，或深度定制 RSI 闭环，只需**跳过 CLI 直接调用 `@adf/runtime/host`** 组装自己的受信宿主。
+   - 无论哪种方式，核心原则不变：**调用方只能选任务或已登记的 profile，宿主决定权限**——客户端无权指定任意可执行文件、凭据、记忆目录或放宽隔离。
+3. **03 编排与资产层（Workflow & Assets）**：左侧 LangGraph `StateGraph` 负责条件分支、轮次上限、审批暂停以及从已完成轮次发起的[历史探索分支](../design/workflow-host.md#历史探索)（`artifact` / `state` 模式），操作层负责衔接输入输出、生成去重编号并核对产物来源；右侧 `Memory` 和 `ProjectRsi` 负责冻结历史经验快照、筛选有效做法并管理资产的 `stable` 稳定指向、历史版本与撤销。
+4. **04 执行与验收层（Execution & Eval）**：`TaskWorker` 在启动进程前核对授权与待跑内容摘要，本机后端监管进程并调用 `Shell`、`Codex` 或评测器插件。**Agent 与待测候选代码分别运行在独立的 OS 沙箱中**（Linux 为 Bubblewrap 与 Bubblewrap + Landlock，macOS 为 Seatbelt）；开启记忆时，Codex 通过**本机只读 MCP** 按编号调取详情或获授权的归档原件。右侧 A/B 对照直接复用左侧同套图与隔离评测器，支持数值型 `EvalGate` 与工作流自定义验收规则。
+5. **05 持久化与旁路追踪（Storage & Telemetry）**：每次运行独占一个私有目录，保存运行清单、流程图断点、执行回执与按内容哈希存放的原始产物（CAS），并由 [Run Archive](../design/run-archive.md) 统一关联输入、输出、逐轮验证与可见活动；项目库 `memory.sqlite` 跨运行保存开发评测事实、快照记录与版本演进日志（可选接入 Hindsight 辅助检索，召回结果仍须核对本地来源）。可选的 OpenTelemetry 通过 `adf.run.correlation_id` 串联耗时轨迹，丢采样不影响恢复或验收。
+
+### 底部四个基础契约包与上方各层的关系
+
+底部的四个包都是**纯库（不独立启动进程）**，按职责分别被上方不同层引用：
+
+- **[`@adf/kernel`](../../packages/kernel/package.json)（01–05 全层共用）**：定义核心数据结构与规范化 SHA-256 哈希计算，刻意保持**零外部运行时依赖**（不用 `node:*`、系统时钟或随机数），保证同一份内容在任何宿主或离线复核时算出完全一致的摘要；
+- **[`@adf/protocol`](../../packages/protocol/package.json)（用于 01 接入 ↔ 02 宿主）**：定义 CLI/Python 客户端与宿主之间通过 stdio 通信的 RPC 消息格式、校验和错误码；
+- **[`@adf/plugin-sdk`](../../packages/plugin-sdk/package.json)（用于 04 执行层）**：定义 `Runner`、评测器插件和宿主执行能力的统一接口；
+- **[`@adf/experiment`](../../packages/experiment/package.json)（用于 04 验收层）**：定义评测报告的来源校验逻辑、实验计划冻结结构以及 `EvalGate` 裁决规则。
+
+## 正常运行时，如何选出可信的算子代码
+
+回到直方图算子 Kernel 优化（`compiler-opt` 模板；想直接运行可参考[本机自主运行示例](../../examples/autonomous-runs/README.md)与[原生 C++ 算子优化示例](../../examples/native-compiler/README.md)）。宿主冻结原始算子代码、评测规格（`EvalSpec`，含编译器、输入集、正确性参考与计时方式）和最大轮数，给 Agent 两轮优化机会，约定先过数值等价检查，再按 `speedup` 选优。
+
+这里把两种决策彻底分开：**Agent 决定怎么改代码，流程图决定哪份代码有资格交付**。
+
+![单次算子 Kernel 优化调用时序。调用方提交模板后，Workflow Host 启动流程图，每轮经 TaskWorker 分别在 Agent 沙箱生成代码、在 Candidate 沙箱评测，选优后输出最终胜出代码。](adf-run.svg)
+
+*图 2 · 每轮迭代包含“生成”和“评测”两次往返：先拿到候选代码，再拿到绑定这份代码来源的评测报告。*
+
+- **生成前（授权核验与运行中建议）**：`Compiler` 把节点配置、冻结输入、工具链版本和提示词整理成一份不可变的待执行描述（代码称执行信封 `CompiledEnvelope`），并计算内容哈希摘要。使用 Codex 时，宿主在启动前核验逐次审批或已登记的自动授权范围（也支持 `inline: true` 只读标准输入/结构化输出模式，以及 `archiveSession: true` 留存公开活动摘要）；若运行中途通过 `workflow.suggest` 注入了[人工建议](../design/workflow-host.md#向运行中的-agent-提供建议)，宿主会在回执事务内将其固定到下一轮调用输入。需要人工审批时流程暂停并展示确切内容；批准后，`TaskWorker` 在拉起沙箱进程前**重新生成描述并核对摘要完全一致**，任何中途改动都会阻止执行。
+- **生成后（沙箱评测与防张冠李戴）**：候选代码被送进 Candidate 沙箱编译，执行数值等价校验和性能计时。产出的 `EvaluationReport` 绑定候选代码哈希、生成记录、评测记录与 `EvalSpec`。流程核对报告确实对应这份候选后才采纳指标，避免把第 1 版的正确性误拼到第 2 版的速度上。
+
+| 轮次 | 数值等价检查（硬性门槛） | 实测 `speedup` | 流程的决定 |
+|---|---|---|---|
+| 第 1 轮 | 通过 | 1.2× | 记为当前最优（`winner`），供下一轮参考 |
+| 第 2 轮 | 热点桶分布算错 | 1.5× | 直接淘汰，继续保留第 1 版 |
+
+两轮用完后，流程经末尾的 `consume` 节点将第 1 版代码输出为最终交付产物并核对哈希，结束原因记为 `budget_exhausted`（此时交付代码依然有效）。ADF 严格区分**任务跑完没有、候选合不合格、流程为何停止**三件事，避免把“执行结束”误当成“优化达标”。
+
+如果需要在同一套工作流上并行跑多个算子输入，或在某轮结果基础上继续探索不同方向，可以通过[动态任务绑定（`adf.task/v1`）](../design/workflow-host.md#按任务绑定输入)提交不同输入与预算，并在已完成轮次上发起[历史探索分支（`workflow.fork`）](../design/workflow-host.md#历史探索)：`artifact` 模式把该轮候选作为新起点换配置重跑，`state` 模式继承当轮选优后的基线与历史最佳继续迭代。
+
+## 调试、审批与崩溃恢复
+
+假设第 2 轮算子评测刚写完结果，宿主却在 LangGraph 保存下一步断点前崩溃退出。重启后，流程图断点仍停在 `evaluate`。如果只看流程位置就直接重跑，既浪费算力，对接外部系统时还可能重复产生副作用。
+
+ADF 把恢复所需的记录拆成三块，各司其职：
+
+- **流程图断点（`graph.sqlite`）**：记录“接下来该进哪个节点，当前是否停在人工审批”；
+- **执行回执与审批（`receipts.sqlite`）**：记录“某一步是否已经真实跑过、成功还是失败、审批决定是什么”；
+- **按内容哈希存放的原始文件（`blobs/sha256/`，即 CAS）**：保存原始代码、候选产物和评测报告，恢复时按哈希读回并防篡改，并由 [Run Archive](../design/run-archive.md) 提供按运行/轮次向原件回查的统一只读投影。
+
+![工作流调试与恢复决策流。通过 CLI 或 Inspector 读取断点、回执和 CAS，按等待审批、执行中断与取消待确认三条路径处理。](adf-debug.svg)
+
+*图 3 · 状态为 `pending` 时先确认原宿主进程已退出，避免两个进程同时推进同一个运行目录。*
+
+恢复到第 2 轮 `evaluate` 时，系统用同一套**步骤去重编号（`operationKey`，由运行 ID、阶段和轮次组成）**查回执库：
+
+1. 若回执已是 `completed`，`TaskWorker` 核对清单、输入、待跑内容摘要和报告来源，直接复用原评测报告，不重新拉起编译器；
+2. 若状态是 `not_confirmed` 或 `needs_recovery`，说明结果尚不确定，系统暂停推进等待人工核实，绝不盲目重跑；
+3. 需要中途取消时，宿主先持久化取消标记以拦住新任务和迟到提交，只有确认进程组彻底退出、不再写文件后才标记 `cancelled`，否则保持 `cancel_needs_recovery` 供再次核验。
+
+CLI、Python stdio 和浏览器里的工作台 / Inspector 读取的是同一份宿主记录，因此看到的是同一项审批和同一组回执；工作台关闭也不影响外部进程继续执行。要排查哪一轮生成或评测最耗时，可开启旁路 [OpenTelemetry 追踪](../engineering/tracing.md)；至于能不能续跑，始终只以断点、回执和 CAS 为准。
+
+## Memory 与 Skill：高频经验如何与稳定能力配合
+
+第 2 版算子虽然淘汰了，但它留下的“热点桶输入下某类改法易错”或“ARM64 上 `explicit-neon` / `multi-bank-counters` 带来明确加速”都是有价值的开发记录。ADF 将跨运行知识清晰分成两类：
+
+| 维度 | Memory（动态历史经验） | Skill / Prompt（稳定能力与指导规范） |
 |---|---|---|
-| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。[本机适配表](../../packages/cli/src/templates/registry.ts)登记输入、角色、评测与可导出的轮次证据。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
-| 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。工作流模板允许 Shell Exec、Shell Evaluator 和显式授权的 Codex | AGY 和内置 Router 有实现，但未获宿主准入。路由由图处理。Claude Code 仅为扩展示例 |
-| 03 Execution Backend | [WorkerPort](../../packages/runtime/src/worker/worker-port.ts) 提供执行、查询、恢复和整次运行取消。[本机后端](../../packages/runtime/src/worker/local-backend.ts) 监管进程与隔离 | 测试队列只验证契约。生产环境只接入本机，容器、远程节点和设备队列仍在规划中 |
-| 04 Evaluation | [Evaluator](../../packages/plugin-sdk/src/types.ts) 测量，宿主发布 EvaluationReport，[EvalGate](../../packages/experiment/src/gate.ts) 作出采纳决定 | 普通流程与[编译器 Prompt 对照](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)共用证据契约。当前生产适配器为 Shell 验证器，通用历史图分叉仍未开放 |
+| **存什么** | 已验证的开发测量结果、失败教训、策略命中标签与人工纠正 | 可复用的任务指南、启发规则与注意事项（`SKILL.md` + `references/`） |
+| **更新频率** | 较高：每次开发验证后可自动记入，支持人工纠正或撤回 | 较低：须经独立测试集对照验收和负责人审批发布，支持 `stable` 稳定指向或指定版本 |
+| **怎么用** | 运行启动时按角色冻结快照，**模型先看目录，需要时按编号调取详情或归档原件** | 随节点配置或 `release` / `stable` 解析加载，审批时完整展示并固定进待跑摘要 |
+| **相互关系** | **供节点内的 Agent 按需参考**；反复验证有效后可向上提名升级 | **把稳定经验沉淀成长期规范**；禁止未经独立验收直接改写 |
 
-### 层间依赖与共享能力
+![运行 A 的评测结果经操作层核对后写入项目库，运行 B 启动时按角色冻结快照到 CAS，审批看全文，Codex 先看目录再经本机只读 MCP 按编号调取详情或归档原件。](adf-memory.svg)
 
-[组件总览](../../README.md#分层组件架构)按职责分层。扩展时先定位流程、能力适配、执行环境或评测标准中需要变化的部分。
+*图 4 · 运行 A 和运行 B 各用各的运行目录，共享宿主授权的项目库。运行 B 启动时就锁定了本次能看到的经验范围。*
 
-- L1 CLI、stdio、工作台将请求交给 L2 Workflow Host。工作台与 stdio 共用[本机工作区](../../packages/cli/src/workspace.ts)中的登记表和幂等回执。工作区锁只保护首次初始化，执行锁按运行隔离。浏览器仅使用[视图数据](../../packages/cli/src/web/contracts.ts)，时间线从当前检查点的父链读取。JS/TS 嵌入方也可以通过 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 组合组件，此时由嵌入方承担宿主授权和审批责任。
-- L3 工作流通过 `WorkflowWorker` 请求任务。启用反馈时，[`WorkflowMemory`](../../packages/runtime/src/workflow/feedback.ts) 负责绑定输入、核对产物和提交验证结果。L4 的 `TaskWorker` 负责核对任务身份、调用编译器、检查回执与产物。它依赖 `ExecutionBackend` 契约，进程监管和工作区管理留在本机后端。
-- L5 共享版本化引用和持久化证据。资产存储在按内容寻址的 CAS 中，运行清单和执行信封绑定输入。流程恢复读取图检查点，外部操作核对回执，受控实验复核产物与报告。
-- [Run Archive](../design/run-archive.md) 通过宿主已有的回执与 CAS 连接一次执行的输入、输出、验证和可见活动。Workflow 组织轮次，工作台、Memory 和 RSI 分别投影已授权的证据。业务标识仍由用户定义。
-- [项目宿主](../../packages/runtime/src/host/project.ts) 组合 [Memory](../design/workflow-memory.md) 和 [RSI](../design/workflow-rsi.md)。两者共享[开发证据](../../packages/runtime/src/host/feedback/evidence.ts)，保持同一事务内的复核和发布。Memory 按角色冻结目录与详情，Agent 适配器只获得目录授权和只读 Recall 工具。状态与 Inspector 区分选入目录、实际读取、拒绝和反馈写入。
-- RSI 只读有效开发证据，单独追加提案、评审与发布记录。受控对照固定两侧输入与只读记忆，独立核验报告。通过后由所有者显式发布或回滚节点 Prompt 和 Skill。新运行按发布摘要选用，仍须授权实际节点和信封。
-- `@adf/runtime` 组合图工厂、插件和宿主执行能力。`@adf/plugin-sdk` 定义插件接口，`@adf/experiment` 定义提案与验收规则。二者依赖零运行时依赖的 `@adf/kernel`，后者保留数据、摘要、校验和证据投影。调度已交给 LangGraph。
-- 宿主掌握凭据、权限、隔离和启动许可。图并行度只控制流程推进，设备排队、配额与独占属于执行后端。LangGraph JS 1.8.1 动态 Send 可能在 `maxConcurrency: 1` 下漏派，维持该组合的拒绝规则。
-- [GEPA](../../benchmarks/gepa-compiler-prompt/README.md) 仅用开发证据提出策略，留出评测独立进行。完整开发记录由宿主持久保存。当前基准不默认将整段会话注入反思。[可选 OTel](../engineering/tracing.md) 只输出观测信号，关闭或丢失采样不改变调度、恢复与验收。
+这套机制守住三条清晰边界：
 
-## Runner 扩展指南
+1. **事实和模型推测分开**：自动反馈只记录宿主核对过的实测事实（包括由受信验证器在 Candidate 沙箱里检测出的 `adf.strategy.<name>` 代码特征标签），不把原始日志、候选源码、Agent 自述或独立测试集结果混进来。若开启可选的 Hindsight 做语义检索或归纳，每条归纳必须能映射回本地有效且未撤回的记录，且模型文字始终标为“建议”。
+2. **启动冻结快照，避免漂移和上下文爆炸**：新运行启动时按项目、流程、角色、主题和字节上限筛选记录，把目录和全部可查详情（以及按工作流授权的少量[归档原件](../design/workflow-memory.md#按需查阅归档原件)）冻结到本次 CAS，摘要写进清单。审批人可以看到完整内容，工作台在开启 `--allow-memory` / `--allow-feedback` 后也可按轮追溯、纠正或撤回；Codex 启动时只拿到紧凑目录，需要详情时调用本机只读 MCP 工具 `recall({"id": "M1"})`。中断恢复沿用同一份快照，不重新查库。
+3. **读过经验不代表一定有效**：系统分别记录“哪些经验进了目录”“Agent 有没有真去调取详情”“本轮跑得怎么样”。即使 Agent 读了某条经验且本次恰好变快，也不能就此断定它普遍有效——这需要交给 RSI 做对照验证。
 
-一次任务经过三处边界。以 Codex 为例，模板能生成配置，只有宿主明确绑定可执行文件并通过准入后，TaskWorker 才能启动它。
+## RSI 闭环：如何验证一条经验值得升级为稳定资产
 
-1. **实现插件。** 按 `id@version` 实现 `validateConfig`、纯函数 `compile` 和 `execute`。可选 `dryRun` 只读，`collectResult` 只恢复结果，禁止重新执行。命令参数、输入资产和输出解析留在插件内。Shell 等普通命令由[注册表](../../packages/runtime/src/plugins/registry.ts)直接登记。
-2. **声明 Agent 的宿主适配。** 在[受信适配器目录](../../packages/runtime/src/plugins/agent-adapters.ts)登记插件、模板能力、凭据作用域、工具链探测、隔离启动与清理路径。编译器冻结工具链事实，执行器按同一版本准备进程，取消路径也按该描述清理。已知 Agent 的未知版本拒绝执行。宿主代码随构建发布，工作流无权加载新适配器或传入启动钩子。
-3. **单独授权。** [准入清单](../../packages/runtime/src/host/runner-identities.ts)固定 Runner 版本和允许的 `memory`、`textAssets` 输入。离线评审只读这份声明。宿主仅为获准使用 Memory 且本次已授权的 Agent 绑定 `withMemory` 适配器。[宿主准入规则](../../packages/runtime/src/host/runner-policy.ts)决定哪些版本可以执行和产生可评测候选。注册 AGY 可以验证、编译其配置，不能获得 Codex 授权。当前 Agent 只准入 Codex@1。CLI、Inspector 和 stdio 统一按 Runner ID 绑定程序和凭据，见[本机授权与审批](../design/workflow-host.md#agent-授权与审批)。审批身份包含版本，运行清单另绑定路径和文件摘要。
+在 ADF 中，**RSI（Recursive Self-Improvement）**解决的是“把反复有效的开发经验升级成长期复用的 Prompt 或 Skill”。前面单次运行比较的是**两份算子代码**，RSI 比较的是**两种让 Agent 写代码的方法**。
 
-嵌入运行时使用 `new Compiler(registry, blobs, { toolchains: { codex: { executables: [path] } } })`。每个适配器的 `bind` 独立创建探测与启动函数，工具链只接受显式配置的程序。策略与 Git 验证器分别通过 `policy`、`gitVerifier` 选项传入。启动 Codex 时，TaskWorker 另需 `RunnerGrants` 中的 `{ codex: { executable: path } }` 授权。Shell 与评测器仍需通过宿主节点准入。
+### 四步闭环与版本演进日志
 
-新增适配器时扩展 [Runner 合约测试](../../packages/runtime/tests/runner-contract.test.ts)，覆盖无进程编译、摘要稳定、无效配置、版本冲突和拒绝越权。真实隔离、审批、取消与回执恢复仍由完整门禁验证。切换兼容 Agent 应保持图拓扑和评分口径不变。
+![基于开发记录或外部优化器提出单份 Prompt/Skill 改动，在独立测试集上做旧版与新版对照，经 EvalGate 或工作流验收规则校验后由负责人审批发布。](adf-rsi.svg)
 
-## Execution Backend 扩展指南
+*图 5 · 旧版本和新候选版本从同一起点出发，固定输入、评测器、环境与只读记忆快照，只改变待验证的一份 Prompt 或 Skill。*
 
-[工作流操作](../../packages/runtime/src/workflow/worker-operations.ts)只得到执行步骤和读写产物身份的能力。宿主持有 [WorkerPort](../../packages/runtime/src/worker/worker-port.ts)，负责审批和绑定运行清单。[TaskWorker](../../packages/runtime/src/worker/task-worker.ts) 校验授权、编译信封、核对任务身份与候选来源、验证产物。后端持有实际资源和执行证据。
+1. **执行**：日常开发运行产出带回执与策略标签的评测事实，存入项目库 `memory.sqlite`。
+2. **提案**：支持两种来源——
+   - **项目内自动筛选**：受信宿主调用 [`ProjectRsi.assess`](../../packages/runtime/src/host/rsi/project.ts)，按量化规则从多个任务、多份候选中筛出稳定有效的策略记录（或基于人工观察提出待验证假设），再由 `propose` 锁定提案；
+   - **外接自动优化器**：例如仓库自带的 [GEPA 编译器 Prompt 基准](../../benchmarks/gepa-compiler-prompt/README.md)，外部优化器在开发集上迭代反思并提出候选 Prompt，但**优化器自己不拍板上线**，仍交给 ADF 受信宿主做独立验收。
+3. **独立验证**：宿主提前锁定环境配置 `controlsDigest`（工具链、可执行文件、策略、资源条件）、独立测试集（留出集）计划，以及共享只读 Memory 快照（如启用）。旧版本（`baseline`）与新候选版本（`proposed`）从同一起点各自完成生成与沙箱评测，交由 [`EvalGate`](../../packages/experiment/src/gate.ts) 或[工作流自定义验收规则](../design/workflow-rsi.md#由工作流定义验收规则)（`rsi.registerRule`，例如缺陷修复场景允许基线失败并验证新版本修复通过）裁决。
+4. **发布、回滚与撤销**：只有全部对照通过，`review` 才返回待负责人审核；负责人可通过嵌入式 SDK 或显式授权的本机工作台（`--allow-rsi` / `--allow-validate` / `--allow-publish`）审批 `publish`，全过程记入项目库的版本演进日志。新运行可选择跟随**稳定指向 `stable`** 或固定历史版本号，并重新走授权审批；`rollback` 生成指回旧版的新记录，`revoke` 永久撤销问题版本，均不影响正在运行中的任务。
 
-| 宿主操作 | 语义 |
-|---|---|
-| `previewEnvelopeDigest` | 为审批编译预览。Agent 执行、重放与恢复均须传入宿主批准的 `expectedEnvelopeDigest`，缺失或与重编译结果不符时拒绝。审批决定由宿主持久化，摘要只绑定执行内容 |
-| `executeStep` | 唯一允许创建任务的入口。相同运行和操作键只对应一次尝试，重复调用复用已提交结果或进入核对 |
-| `queryStep` / `queryRun` | 只读。按原请求核对任务，或查看取消状态和最近执行记录。不会启动进程、探测工具链或推进图 |
-| `recoverStep` | 仅核对已存在的尝试。缺失、失败、停写或无法证实成功时拒绝返回结果，禁止补发 |
-| `cancelRun` | 先持久化整次运行的取消请求，阻止新任务和迟到提交。只有确认停写才返回 `cancelled`。无法确认时保留 `cancel_needs_recovery`，可重复取消核验 |
+### 归因可控、防刷分与反过拟合的工程防线
 
-任务身份由 `runId + key` 派生，回执另外绑定清单摘要、角色、节点、输入绑定和信封摘要。只有 `absent` 允许申请新任务。`not_confirmed` 表示有记录但没有终态证据，`needs_recovery` 表示结果不确定。两者都只能对账。`completed` 还须通过产物校验才能交给图，`failed` 和 `stopped` 禁止重发。图恢复到一个从未执行的节点时仍可正常申请新任务。
+- **控制单次改动量**：每次 RSI 提案严格只允许修改**一个节点的 Prompt 或一份 Skill**（一次验证一个假设），确保涨跌原因说得清；工作流拓扑改动不在自动发布范围内。
+- **指标分层，防止刷分**：数值型 `EvalGate` 按固定顺序把关——正确性校验（一票否决）→ 业务主指标（如 `speedup` 至少提升指定幅度）→ 质量下限与成本上限（`limits`）；自定义规则同样无法绕过提案侧硬校验。耗时、Recall 次数、重试轮次等过程数据只用来排查问题，不直接拿来给候选打分。
+- **开发集与测试集硬隔离**：独立测试集的输入和评测脚本严禁与开发记录重叠；测试集原始报告留在评测宿主内，**严禁送进反思或开发反馈**。
+- **仓库里的真实反例（为什么不能省掉独立对照）**：在 [ARM64 直方图稳定资产验收实验](../../benchmarks/memory-hindsight/README.md#稳定资产验收) 中，多组计数器策略（`multi-bank-counters`）在开发集 16–128 桶热点直方图上拿到了 `1.53×–3.05×` 的中位加速（24/24 全通过），完全达到开发提名线；但把它写成静态 Prompt 或 Skill 后，拿到 3 个未见过的独立算子任务（24 桶区间计数、96 桶加权编码、8,192 桶短输入）上对照，目标任务反而退化了 `25%–37%`，最终被 `EvalGate` 拦下没有发布。这直观说明：**开发集高分不等于能泛化；搜索空间大的优化任务适合给启发式提示，不能写死成死板规则，更不能跳过独立对照直接上线**。
 
-接入后端时在受信宿主实现 `ExecutionBackend`，将实例传给 `TaskWorker`。按运行和尝试身份提供 `inspect`，在 `submit` 内原子抢占并持久化身份，`reconcile` 只查原任务。提交结果前调用宿主校验函数，提交后可独立查回同一回执。拒绝不支持的隔离与凭据组合。后端自行管理资源配额，本机每个数据目录只允许一个监管者。远程接单需要持久化外部任务映射和可核验的停写证据。
+## 扩展与演进边界
 
-[后端合约测试](../../packages/runtime/tests/local-backend.test.ts)覆盖本机进程和仅存于测试中的内存队列。队列不运行脚本，不能用作隔离、跨进程持久化或设备调度的验收证据。
+换一个截然不同的场景——例如缺陷修复（`bug-triage`：复现 → 诊断 → 人工审核 → 修复与验证循环）——流程图和验证退出码语义完全不同，却可以原封不动复用同一套策略授权、待跑内容摘要核对、OS 沙箱、回执恢复、CAS 和项目库。差异集中在**四个明确扩展点**（[详见实现参考](implementation.md#四个扩展维度)）：
 
-## Evaluation 扩展指南
+1. **Workflow**：用原生 `StateGraph` 写新流程图与操作映射；
+2. **Runner**：按 `id@version` 实现插件并通过宿主单独准入（当前 Agent 仅准入 `codex@1`，AGY 尚未开放）；
+3. **Execution Backend**：实现后端接口对接远程机器或设备队列（当前内置宿主只支持本机进程监管，远程调度仍在规划中）；
+4. **Evaluation**：接入新的受控评测器、数值型 `EvalGate` 或工作流验收规则。
 
-普通运行使用 [evaluationOperation](../../packages/runtime/src/workflow/worker-operations.ts)。传入候选、操作键和评测目标（清单摘要、主指标、方向），即可取得结构化证据。编译优化图根据硬验证与主指标选出本次运行的最佳候选。采纳一项策略变更需要独立的受控对照。
+往上走一步，[Goal 与 HyperAgent](implementation.md#goal-与-hyperagent) 规划了从单工作流内按实测切换策略（Phase 5A），到跨工作流受控编排（Phase 5B），再到经审核与对照后沉淀新工作流的渐进路线——每一步都要求在相同预算和真实故障恢复下证明相对固定流程的净收益，不为了复杂而复杂。
 
-| 边界 | 输入和职责 | 验证方式 |
-|---|---|---|
-| 评测执行 | 实现版本化 `Evaluator.measure` 运行测量，`collect` 仅从已停止的进程结果和工作区恢复。返回正确性、有限数值指标、可选诊断 | [Shell 实现](../../packages/runtime/src/plugins/shell-evaluator.ts)核验冻结输入。验证器自身失败不产生成功报告，候选未通过测试仍可产生有效报告 |
-| 评测事实 | [宿主适配器](../../packages/runtime/src/plugins/evaluator.ts)写入内容寻址的报告，绑定候选、生成器与评测器信封、评测规格 | [captureEvaluation 和 verifyEvaluation](../../packages/experiment/src/evidence.ts)在提交后和重新读取时核对摘要、父产物、尝试身份、版本与指标。检查点只需保留证据投影 |
-| 验收决策 | [freezeExperiment](../../packages/experiment/src/controlled.ts)固定控制条件摘要、变更范围、两侧版本、评测器和 Gate。宿主从同一准备检查点读取两侧证据 | 先核对实验身份与两侧绑定，再调用纯函数 EvalGate。Gate 要求两侧评测器 ID、版本一致，且评测规格匹配。不同起点或缺失必要指标时不可比较，证据被篡改时直接报错 |
+---
 
-例如以延迟为主指标，`direction: 'minimize'`、`minImprovement: 2` 表示至少减少 2 个单位。用 `limits` 分别设置质量下限（`at_least`）与成本上限（`at_most`）。所有阈值均包含边界。硬验证失败时不采纳，主指标改善但超出成本上限时仍拒绝。单位、采样方法和工具版本由冻结清单约定。
-
-新增测量逻辑时先判断现有验证器能否输出所需指标。新协议使用 `createEvaluatorPlugin` 包装实现，在[评测器目录](../../packages/runtime/src/plugins/evaluators.ts)登记并单独通过[宿主准入](../../packages/runtime/src/host/runner-policy.ts)。运行时仍要求受管执行、可核验的清单和 Candidate 隔离。参见[适配器合约测试](../../packages/runtime/tests/evaluator-contract.test.ts)和[对照测试](../../packages/experiment/tests/controlled.test.ts)。
-
-实验摘要只能绑定宿主提交的事实。宿主负责限制实际变更范围、冻结工具链与基线、保存原始证据并隔离开发集和留出集。[GEPA](../../benchmarks/gepa-compiler-prompt/acceptance.mjs)在只读重开后验收，优化器不参与判定。
-
-## 扩展边界
-
-新增代码审查流程只编写图、操作映射和准入配置，复用现有执行器。新增优化策略只改外部提案器，接入监控只改观测出口。每次组合都要核对宿主授权与所需能力，缺少必要隔离、凭据或恢复保证时拒绝启动。
-
-旧 Driver、IR 和检查点的复现方法见[固定归档](../engineering/legacy-archive.md)。
-
-### 工作台与工作流的边界
-
-浏览器通过 [工作台契约](../../packages/cli/src/web/contracts.ts) 和 [经验与版本视图](../../packages/cli/src/improvement/model.ts) 读取宿主投影。共用的[分析计算](../../packages/cli/src/analysis/model.ts)和[模板展示信息](../../packages/cli/src/templates/presentation.ts)只处理数据。具体工作流的阶段说明、端口名称和历史摘要格式集中在模板侧。未识别的工作流保留原始名称和正文。宿主判断当前调用是否还能收到指导，实际执行始终重新核验授权。
-
-新增本机模板还需注册受信节点及图适配。展示信息不会创建执行入口，也不会修改已冻结的运行清单。
-
-## Goal 与 HyperAgent
-
-**演进规划，尚未开放。** 用户可以继续直接执行指定的 Workflow。对于有明确验收条件、但需要根据中间结果选择下一步的任务，计划提供可选的目标驱动入口。指定 Goal 不会默认生成新图。
-
-| 角色 | 职责与边界 |
-|---|---|
-| Goal | 定义可测量的成功条件、硬约束、允许变更的范围和总预算。宿主在执行前冻结这些条件。 |
-| HyperAgent | 根据目标、剩余预算和开发证据，提议调用某个已登记的 Workflow、传入授权产物或停止。先用确定性规则验证决策接口，后续可由具备规划能力的 Agent 担任。 |
-| Workflow Host | 只向规划者展示获准的工作流版本及其输入输出契约。逐次核对权限、审批、产物来源和剩余预算，记录决定并绑定执行回执。 |
-| Workflow 与 Runner | LangGraph 负责外层决策循环和具体流程的调度。Runner 可在单次任务的授权范围内自主求解。规划者无权直接启动进程或加载任意图代码。 |
-| Evaluation | 评测报告提供事实，宿主据此判断目标是否达成。受控策略对照另由 EvalGate 独立验收。留出证据不得进入规划或反思。 |
-
-### 从编译优化开始验证
-
-[编译优化图](../../packages/runtime/src/workflow/compiler-opt.ts)已经能按正确性筛选候选、保留最优结果、达标早停和限制轮数。[生成步骤](../../packages/runtime/src/workflow/worker-operations.ts)接收基线与当前最优产物，尚无跨工作流的选择机制。[GEPA 实验](../../benchmarks/gepa-compiler-prompt/experiment.mjs)已演示开发反馈、预算预留与留出对照，预算记录仍由该实验单独管理。
-
-1. **Phase 5A · 绑定一个工作流。** 用同一份输入、评测条件和总预算，对比固定策略与按开发结果选择两套预授权生成配置的规则策略。每轮生成前预留一次尝试（Trial），生成失败也计入预算，重试同一已提交请求不重复扣减，复用现有图的迭代控制，避免内外层重复循环。先验证按次数计量，记录候选、策略版本、评测和停止原因。预算耗尽时可以返回最优候选，但必须单列是否达标。
-2. **Phase 5B · 选择和组合工作流。** 当同一目标确实需要不同流程时，再引入受信目录和 HyperAgent。例如先分析性能瓶颈，再选择代码优化或编译参数调优。由宿主管理父目标与子运行的关联、预算、取消和恢复。先验证串行委派，再考虑并行。
-3. **后续 · 工作流演化。** 把反复奏效的调用路径作为新工作流提案。经宿主审核和独立对照后才能登记，不自动发布。
-
-**进入下一阶段的条件。** 在相同预算下比较达标率、有效候选得分和实际评测次数。先用离线夹具验证正确性，再用代表性任务确认相对固定策略的收益。必须覆盖预算耗尽、无有效候选、越权拒绝、取消，以及回执已提交但检查点未写入时的恢复。重启不得重复派发或扣减预算，结果不明时先核对回执。若固定策略已足够，保留简单流程。
+[常见场景与模块协作](scenarios.md) · [包依赖与源码导航](implementation.md#模块依赖) · [四个扩展维度](implementation.md#四个扩展维度) · [演进规划：Goal 与 HyperAgent](implementation.md#goal-与-hyperagent) · [运行本机审批示例](../design/quickstart.md)

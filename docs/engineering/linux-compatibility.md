@@ -7,10 +7,10 @@
 | 格式、类型检查、构建、纯 Kernel / Protocol / SDK | 支持 | 支持 | 支持 |
 | Portable 离线业务测试 | 支持 | 支持 | 支持 |
 | Shell Evaluator 真实候选隔离 | Seatbelt | Bubblewrap + Landlock（Ubuntu 22.04 CI 已验收） | 系统调用不支持时拒绝 |
-| Codex / AGY Debug 真实 Agent 隔离 | Seatbelt（CI 已验收） | Bubblewrap（Ubuntu 22.04 CI 已验收） | 拒绝 |
+| Workflow Host 的 Codex 隔离 | Seatbelt（CI 已验收） | Bubblewrap（Ubuntu 22.04 CI 已验收） | 拒绝 |
 | Python stdio | 支持 | 支持 | 仅验证可移植流程 |
 
-工作流模板只接受 standard。历史 [trusted-only](trusted-only-deployment.md) 和 [unisolated](unisolated-deployment.md) 不适用于工作流入口。每台宿主均需独立预检。
+工作流模板只接受 standard。历史 [trusted-only](trusted-only-deployment.md) 和 [unisolated](unisolated-deployment.md) 不适用于工作流入口。AGY 保留适配器，工作流宿主未开放。每台宿主均需独立预检。
 
 ## macOS 严格 Candidate 的 Xcode 工具链
 
@@ -20,16 +20,12 @@ GitHub-hosted macOS 镜像的 Xcode.app 默认路径可能是版本化安装目�
 若固定 Xcode 路径为版本化别名，则使用已安装的官方 Command Line Tools。
 如果没有可用的受支持工具链，仍保持原有隔离边界并拒绝无法执行的操作。
 
-macOS System CI 在运行测试前选用镜像内预装的官方 CLT，使宿主工具版本探测、
-Production 编译和严格 Debug 编译使用受支持的同一工具链。不增加 Seatbelt 读写、
-网络权限或候选环境变量授权。既有严格 Candidate 系统用例新增实际 C++ 编译、
-链接及运行断言；Benchmark A 在评价候选前先验证冻结的 baseline 可编译及运行，
-宿主工具链故障作为基础设施失败，而不是错误地给所有候选生成负评估报告。
+macOS System CI 在运行测试前选用镜像内预装的 CLT。原生编译与隔离复核步骤见[主线与归档验收](linux-isolation-acceptance.md#4-主线与归档验收)。
 
 ## 开发工具链
 
 - Node.js ≥ 22（CI 固定 24.22.3）、pnpm 使用 `package.json` 的 `packageManager` 版本；
-  C++17 编译器（Runtime 原生构建）、Clang（编译器 Benchmark）、Python 3、Git。
+  匹配的 Node 头文件、C++17 编译器（Linux 还需要 Landlock 开发头文件）、Clang（编译器 Benchmark）、Python 3、Git。
 - `CXX`：Runtime 原生构建的编译器；未设置时使用系统 C++ 工具。
 - `ADF_TEST_CXX`：测试和 Benchmark 编译器，优先于 `CXX`，默认 `clang++`。
 - `ADF_PYTHON`：测试、Benchmark、生成 CLI 模板时的 Python 解释器，默认 `python3`。
@@ -59,9 +55,9 @@ Codex Cloud 日常开发可使用 [可复用 Portable 环境配置](cloud-enviro
 
 | 命令 | 意义 |
 |---|---|
-| `pnpm isolation` | 打印真实 capability probe 与错误诊断，以及 unisolated 同意所需的 `riskTextVersion` / `hostFingerprint`；仅诊断，不证明安全契约 |
+| `pnpm isolation` | 打印真实 capability probe 与错误诊断，以及历史部署使用的 `riskTextVersion` / `hostFingerprint`；仅诊断，不证明安全契约 |
 | `pnpm test:portable` | 纯业务 + 不依赖真实 OS 隔离的离线集成；带 `[os-agent]`、`[os-candidate]` 的用例明确排除 |
-| `pnpm test:candidate` | 要求真实 Candidate 隔离；排除依赖 Agent 的系统集成；独立编译验证另见下文 |
+| `pnpm test:candidate` | 要求真实 Candidate 隔离；排除依赖 Agent 的系统集成；独立编译验证见[主线验收](linux-isolation-acceptance.md#4-主线与归档验收) |
 | `pnpm test` / `pnpm test:system` | 强制 Agent 和 Candidate 真实能力预检通过，再执行主线测试；不能把 unsupported 算作 pass |
 
 当前门禁见[隔离验收](linux-isolation-acceptance.md)。历史兼容矩阵与测试迁移记录见[归档索引](legacy-archive.md)。
