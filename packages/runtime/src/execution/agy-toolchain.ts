@@ -44,19 +44,26 @@ export function isolatedAgyCommand(
   } = {},
 ) {
   const { readRoots = [], probe = false, control, temporaryLogin = false } = options;
+  // The owner script has no supervisor files or sentinel. Headless registration
+  // and status still use the full Linux mount and process restrictions.
+  const ownerLogin =
+    process.platform === 'linux' && !control && temporaryLogin && args[0] === 'login';
+  if ((ownerLogin || options.profileFiles) && readRoots.length)
+    throw new Error('Unexpected AGY read roots');
   return isolatedAgentCommand({
     executable,
     args,
     workspace,
     additionalReadRoots: readRoots,
-    ...(options.profileFiles && {
-      additionalReadFiles: options.profileFiles,
-      noChildProcesses: true,
-    }),
+    ...(options.profileFiles && { additionalReadFiles: options.profileFiles }),
+    noChildProcesses: ownerLogin || !!options.profileFiles,
     temporaryLogin,
-    protectedPrefixes: probe
-      ? []
-      : ['.adf-supervisor', AGY_RESULT].map(name => join(control?.managedRoot ?? workspace, name)),
+    protectedPrefixes:
+      probe || ownerLogin
+        ? []
+        : ['.adf-supervisor', AGY_RESULT].map(name =>
+            join(control?.managedRoot ?? workspace, name),
+          ),
     ...(control ? { privateReadRoots: control.privateReadRoots, supervised: true } : {}),
     readOnlyFiles: [AGY_SETTINGS, AGY_SCHEMA].map(name => join(workspace, name)),
     denyNetwork: probe,

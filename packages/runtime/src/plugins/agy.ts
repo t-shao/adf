@@ -15,7 +15,7 @@ import {
   type PluginExecuteResult,
   type RunnerPlugin,
 } from '@adf/plugin-sdk';
-import { agyProfileDirectory } from '../execution/agy-profile.js';
+import { agyProfileDirectory, supportsAgyProfile } from '../execution/agy-profile.js';
 import {
   AGY_HOME,
   AGY_RESULT,
@@ -206,10 +206,10 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
   if (
     config.loginProfile &&
     (input.runMode !== 'debug' ||
-      input.frozenToolchainFacts?.agentIsolation !== 'seatbelt' ||
+      !supportsAgyProfile(input.frozenToolchainFacts?.agentIsolation) ||
       readRoots.length)
   )
-    throw new Error('AGY profiles require macOS Seatbelt without extra read roots');
+    throw new Error('AGY profiles require Seatbelt or Bubblewrap without extra read roots');
   const sections = [
     config.instructions ?? '',
     ...(config.promptRef ? [body(input, config.promptRef)] : []),

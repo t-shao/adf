@@ -19,7 +19,7 @@ export interface AgentIsolationRequest {
   readonly denyNetwork?: boolean;
   /** ADF-owned browser authentication must not enlist the macOS Keychain helper. */
   readonly temporaryLogin?: boolean;
-  /** A reusable login is for the signed CLI only, never for child commands. */
+  /** A reusable login is for the verified CLI only, never for child commands. */
   readonly noChildProcesses?: boolean;
   /** Host-only managed roots must never be mounted as Agent read roots. */
   readonly privateReadRoots?: readonly string[];

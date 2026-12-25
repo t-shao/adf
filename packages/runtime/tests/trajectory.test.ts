@@ -313,24 +313,21 @@ it.each([
   }
 });
 
-it.skipIf(process.platform !== 'darwin')(
-  '[os-agent] refuses an unsigned AGY before claiming a profile attempt',
-  async () => {
-    const task = fixture('agy', 'success', true, undefined, {
-      task: conversation,
-      host: conversation,
-    });
-    try {
-      await expect(task.worker.executeStep(task.approved())).rejects.toThrow(
-        /AGY profile unavailable/,
-      );
-      expect(task.archive.attempts()).toEqual([]);
-      expect(existsSync(join(task.dir, 'workspaces'))).toBe(false);
-    } finally {
-      task.close();
-    }
-  },
-);
+it('[os-agent] refuses an unverified AGY before claiming a profile attempt', async () => {
+  const task = fixture('agy', 'success', true, undefined, {
+    task: conversation,
+    host: conversation,
+  });
+  try {
+    await expect(task.worker.executeStep(task.approved())).rejects.toThrow(
+      /AGY profile unavailable/,
+    );
+    expect(task.archive.attempts()).toEqual([]);
+    expect(existsSync(join(task.dir, 'workspaces'))).toBe(false);
+  } finally {
+    task.close();
+  }
+});
 
 it.each(['host', 'task'] as const)(
   '[os-agent] refuses browser login with only a %s grant',

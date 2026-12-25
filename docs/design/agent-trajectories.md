@@ -41,11 +41,20 @@ AGY 仅开放 `workspace-write` 和文件交付，同时要求 OS Agent 隔离�
 
 `debugCredentials.agy` 由本机所有者单独设置。参见 [Google 登录说明](https://antigravity.google/docs/install/?tab=cli) 和 [CLI 参数](https://antigravity.google/docs/cli/reference/?app=antigravity)。
 
-在 Mac 上优先使用专用登录。AGY 1.5.31 在空白 HOME 内不能复用日常终端的登录，ADF 不探测日常账号。保留原适配器的显式密钥和 `AGY_HOME` [固定文件清单](../../packages/runtime/src/execution/agy-toolchain.ts)。请勿指向日常主目录或复制登录材料。
+Mac 上的 AGY 1.5.31 在空白 HOME 内不能复用日常终端的登录，ADF 不探测日常账号。保留原适配器的显式密钥和 `AGY_HOME` [固定文件清单](../../packages/runtime/src/execution/agy-toolchain.ts)。请勿指向日常主目录或复制登录材料。
 
-### 在 Mac 上复用专用登录
+### 复用本机专用登录
 
-已有 Google 账号即可。先构建 ADF，再在这台 Mac 上通过[所有者脚本](../../scripts/agy-profile.mjs)调用官方 AGY。登录只在注册时发起。脚本核验 Google 的代码签名和 Seatbelt，创建独立私有目录并等待浏览器登录，最长五分钟。登录和新沙箱复核均通过后才输出授权 ID，任一步失败便清理本次新建目录。不要发送授权链接、验证码或登录文件。
+每台机器用已有 Google 账号单独授权，无需 API Key。先构建 ADF，安装受支持的官方 AGY，再由本机所有者运行[注册脚本](../../scripts/agy-profile.mjs)。不要跨机器传递登录文件或沿用其他机器的 ID。
+
+| 宿主 | 注册要求 | 所有者私有目录 |
+|---|---|---|
+| macOS | Seatbelt，核验 Google 代码签名，跟随浏览器完成登录 | `~/Library/Application Support/ADF/agy-profiles/<UUID>/` |
+| Linux | glibc 发行版、非 root 用户、Bubblewrap 和支持 seccomp 通知及 CONTINUE 的内核。使用私有交互终端，按 `agy login --no-browser` 的提示在浏览器授权，直接向 AGY 回填授权码。禁止管道和重定向 | `~/.local/share/adf/agy-profiles/<UUID>/` |
+
+Linux 暂限官方 AGY 1.6.4 x64 和 ARM64 的[固定程序摘要](../../packages/runtime/src/execution/agy-profile.ts)。文件须归本机所有者或 root 所有，禁止组和其他用户写入。升级或换用其他构建前须重新核验官方发行包并更新允许清单。Linux 已完成[无凭据验证](../engineering/agent-trajectory-acceptance.md#linux-专用登录验证)，尚未实测 Google 登录和模型调用。
+
+脚本在独立沙箱中给登录预留五分钟。仅当注册和新沙箱的状态检查都通过后才返回授权 ID，检查失败会清理本次新建的目录。请勿录屏、记录终端或分享登录链接、授权码、登录文件。
 
 ```sh
 node scripts/agy-profile.mjs login "$(command -v agy)"
@@ -58,11 +67,11 @@ node scripts/agy-profile.mjs login "$(command -v agy)"
 | AGY 节点 | `loginProfile: 11111111-1111-4111-8111-111111111111`，省略 `browserLogin` |
 | 私有策略的 `debugCredentials.agy` | `{"AGY_AUTH":"profile","AGY_PROFILE":"11111111-1111-4111-8111-111111111111"}`，不混用其他凭据 |
 
-每个角色仍走既有审批或明确的预授权。使用新工作目录和新 HOME，只有官方签名的 AGY 在本次隔离内运行 `login --status`，成功后才启动模型。状态检查限时 15 秒，允许正常服务联网，关闭输入并丢弃输出。失败时停止，不弹出浏览器、不改用日常账号、不申请新密钥。恢复已有回执无需再次调用模型。
+每个角色仍走既有审批或明确的预授权。使用新工作目录和新 HOME，只有通过核验的 AGY 在本次隔离内运行 `login --status`，成功后才启动模型。状态检查限时 15 秒，允许正常服务联网，关闭输入并丢弃输出。失败时停止，不弹出浏览器、不改用日常账号、不申请新密钥。恢复已有回执无需再次调用模型。
 
-登录保存在本机 `~/Library/Application Support/ADF/agy-profiles/<UUID>/`，与仓库、任务、CAS 和回执分开。ADF 只记录登录时的文件元数据指纹，不读取、复制或导出凭据。目录和文件分别限本机所有者访问。使用前复核程序、目录归属、权限和指纹。AGY 1.5.31 在专用目录中写入的两个登录文件通过[固定清单](../../packages/runtime/src/execution/agy-profile.ts)只读引用到新 HOME。不会带入引导缓存、全局设置、历史会话或插件。该布局来自[这台 Mac 的实测](../engineering/agent-trajectory-acceptance.md#专用登录跨任务复验)，其他版本可能不同。
+登录目录与仓库、任务、CAS 和回执分开。ADF 核验程序，只为登录文件记录元数据指纹，不读取、复制或导出登录材料。使用前复核程序、目录归属、权限和指纹。每次只读引用[固定清单](../../packages/runtime/src/execution/agy-profile.ts)中的两个文件。若布局不符，拒绝复用。不会带入引导缓存、全局设置、历史会话或插件。
 
-Seatbelt 只为两个文件逐个增加读权限，禁止子进程和执行其他程序，不接受额外读目录。AGY 仍启用 `--sandbox`，用[工具权限](https://antigravity.google/docs/permissions/)明确禁止命令、MCP、网址访问和读取登录目录、临时 HOME、设置文件。授权进程本身必须能使用登录，工具约束仍依赖受信 CLI 执行。任务的会话和缓存随临时 HOME 清理。仅限受信 Mac 上的明确授权节点。请把专用目录纳入本机敏感数据和备份管理，不要将它添加到项目或归档。
+Seatbelt 逐个授权读取。Linux 用 Bubblewrap 将两个文件分别只读挂载到现有 Agent 沙箱中，[进程限制](../../packages/runtime/native/agent-no-children.cpp)只对专用登录生效，允许 CLI 建立线程，禁止派生进程和替换程序。两端均不接受额外读目录。AGY 仍启用 `--sandbox`，用[工具权限](https://antigravity.google/docs/permissions/)明确禁止命令、MCP、网址访问和读取登录目录、临时 HOME、设置文件。授权进程本身必须能使用登录，工具约束仍依赖受信 CLI 执行。任务的会话和缓存随临时 HOME 清理。仅限受信宿主上明确授权的节点。请把专用目录纳入本机敏感数据和备份管理，不要将它添加到项目或归档。
 
 所有者可在新沙箱里检查可用性，或停止后续复用。将命令中的 `ID` 换成注册时的 UUID。
 

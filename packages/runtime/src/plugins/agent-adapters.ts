@@ -2,7 +2,12 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, realpathSync } from 'no
 import { join } from 'node:path';
 import type { CompiledEnvelope } from '@adf/kernel';
 import type { ManagedProcessSpec, RunnerPlugin } from '@adf/plugin-sdk';
-import { requireProfileGrant, useAgyProfile } from '../execution/agy-profile.js';
+import {
+  agyProfileDirectory,
+  requireProfileGrant,
+  supportsAgyProfile,
+  useAgyProfile,
+} from '../execution/agy-profile.js';
 import {
   AGY_HOME,
   AGY_RESULT,
@@ -134,7 +139,10 @@ const agy: AgentAdapter = {
   scope: 'agy',
   credentialNames: ['AGY_HOME', 'AGY_AUTH', 'AGY_PROFILE', 'GOOGLE_API_KEY', 'GEMINI_API_KEY'],
   home: AGY_HOME,
-  privatePath: credentials => credentials.AGY_HOME,
+  privatePath: credentials => {
+    const profile = loginProfile(credentials);
+    return profile ? agyProfileDirectory(profile) : credentials.AGY_HOME;
+  },
   validateCredentials: requireAgyDebugCredentials,
   browserLogin,
   loginProfile,
@@ -181,7 +189,7 @@ const agy: AgentAdapter = {
         if (
           login !== (confirmed?.browserLogin === true) ||
           profile !== confirmed?.loginProfile ||
-          (profile && (!debug || confirmed?.isolation !== 'seatbelt' || roots.length)) ||
+          (profile && (!debug || !supportsAgyProfile(confirmed?.isolation) || roots.length)) ||
           (login && (!debug || confirmed?.isolation === 'none'))
         )
           throw new Error('AGY login requires an approved isolated attempt');

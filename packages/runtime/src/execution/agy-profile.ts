@@ -14,18 +14,52 @@ import { dirname, join, relative } from 'node:path';
 import { readBoundedPrivateFile, within } from '../storage/paths.js';
 import { AGY_HOME, isAgyProfileId, isolatedAgyCommand, stageAgyHome } from './agy-toolchain.js';
 import { requireAgentIsolation } from './isolation.js';
+import { executableFingerprint, type Fingerprints } from './trusted-executables.js';
+
+// Google AGY 1.6.4. SHA-256 of each ELF after verifying the official archive
+// against its SHA-512 release manifest. Never grant a profile to an unknown build.
+const linuxDigests = new Map([
+  ['x64', '043f28fec0cb2dcf11e48e3789bef1c3588ed820a852bb0f02ddcd666132c9b9'],
+  ['arm64', 'b7af02535434b311c945e491d821934880ccb498b888685854239e801c0f9650'],
+]);
+const verified: Fingerprints = new Map();
+
+export function supportsAgyProfile(backend: unknown) {
+  return backend === 'seatbelt' || backend === 'bubblewrap';
+}
 
 function refuse(): never {
   throw new Error('AGY profile unavailable');
 }
 
 export function agyProfileDirectory(id: string) {
-  if (process.platform !== 'darwin' || !isAgyProfileId(id)) refuse();
-  return join(userInfo().homedir, 'Library/Application Support/ADF/agy-profiles', id);
+  if (!isAgyProfileId(id)) refuse();
+  const base =
+    process.platform === 'darwin'
+      ? 'Library/Application Support/ADF'
+      : process.platform === 'linux'
+        ? '.local/share/adf'
+        : refuse();
+  return join(userInfo().homedir, base, 'agy-profiles', id);
 }
 
 export function requireProfileExecutable(executable: string) {
-  if (requireAgentIsolation() !== 'seatbelt' || realpathSync(executable) !== executable) refuse();
+  const backend = requireAgentIsolation();
+  if (realpathSync(executable) !== executable) refuse();
+  if (backend === 'bubblewrap') {
+    const expected = linuxDigests.get(process.arch);
+    const info = lstatSync(executable);
+    if (
+      !expected ||
+      !info.isFile() ||
+      (info.mode & 0o6022) !== 0 ||
+      (info.uid !== 0 && info.uid !== userInfo().uid) ||
+      executableFingerprint(executable, verified) !== expected
+    )
+      refuse();
+    return;
+  }
+  if (backend !== 'seatbelt') refuse();
   execFileSync(
     '/usr/bin/codesign',
     [
@@ -61,6 +95,7 @@ function inventory(root: string, executable: string) {
   const credentials = join(cli, 'antigravity-oauth-token-unified');
   const session = join(gemini, 'antigravity-unified-session');
   const stamp = createHash('sha256').update(executable);
+  if (process.platform === 'linux') stamp.update(linuxDigests.get(process.arch) ?? refuse());
   const inspect = (path: string, directory: boolean) => {
     const info = lstatSync(path, { bigint: true });
     if (
@@ -70,13 +105,18 @@ function inventory(root: string, executable: string) {
       realpathSync(path) !== path
     )
       refuse();
-    stamp.update(JSON.stringify([path, String(info.dev), String(info.ino), String(info.ctimeNs)]));
+    const metadata = [path, String(info.dev), String(info.ino), String(info.ctimeNs)];
+    // Linux can coalesce multiple writes into one ctime tick. Keep existing
+    // macOS grants byte-compatible without ever reading either login file.
+    if (process.platform === 'linux' && !directory)
+      metadata.push(String(info.size), String(info.mtimeNs));
+    stamp.update(JSON.stringify(metadata));
   };
   for (const directory of [home, gemini, cli]) inspect(directory, true);
   inspect(credentials, false);
-  // Preserve the enrollment fingerprint without exposing this file to tasks.
+  // Preserve Mac enrollment fingerprints. The cache is never granted.
   const cache = join(cli, 'cache');
-  if (lstatSync(cache, { throwIfNoEntry: false })) {
+  if (process.platform === 'darwin' && lstatSync(cache, { throwIfNoEntry: false })) {
     inspect(cache, true);
     inspect(join(cache, 'onboarding.json'), false);
   }
@@ -119,7 +159,7 @@ export function stageProfileLinks(root: string, executable: string, home: string
 }
 
 // Check the local grant before claiming an attempt, then recheck it at launch.
-// The signed CLI alone checks the Google session in the supervised workspace.
+// The verified CLI alone checks the Google session in the supervised workspace.
 export function requireProfileGrant(executable: string, id: string) {
   try {
     requireProfileExecutable(executable);

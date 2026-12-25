@@ -85,24 +85,34 @@ it.each(['shell-exec', 'codex', 'agy'])(
         { settings: { permissions: {} } },
       ])
         expect(plugin.validateConfig({ ...profile, ...conflict }, { node })).not.toEqual([]);
-      const facts = { agyVersion: 'fixture', agentIsolation: 'seatbelt' };
-      const approved = { ...input, config: profile, frozenToolchainFacts: facts };
-      expect(() => plugin.compile({ ...input, config: profile })).toThrow(/Seatbelt/);
-      expect(() => plugin.compile({ ...approved, runMode: 'production' })).toThrow(/Seatbelt/);
-      expect(() =>
-        plugin.compile({
-          ...approved,
-          frozenToolchainFacts: { ...facts, agyReadRoots: '["/fixture"]' },
-        }),
-      ).toThrow(/extra read roots/);
-      const bound = plugin.compile(approved);
-      expect(bound.toolPermissions?.agy).toMatchObject({
-        loginProfile,
-        isolation: 'seatbelt',
-        readRoots: [],
-      });
-      expect(bound.payload.settingsDigest).not.toBe(envelope.payload.settingsDigest);
-      expect(bound).toEqual(plugin.compile(structuredClone(approved)));
+      for (const agentIsolation of ['none', 'fixture-agent-no-os', 'bubblewrap-landlock']) {
+        expect(() =>
+          plugin.compile({
+            ...input,
+            config: profile,
+            frozenToolchainFacts: { agyVersion: 'fixture', agentIsolation },
+          }),
+        ).toThrow(/Seatbelt/);
+      }
+      for (const agentIsolation of ['seatbelt', 'bubblewrap']) {
+        const facts = { agyVersion: 'fixture', agentIsolation };
+        const approved = { ...input, config: profile, frozenToolchainFacts: facts };
+        expect(() => plugin.compile({ ...approved, runMode: 'production' })).toThrow(/Seatbelt/);
+        expect(() =>
+          plugin.compile({
+            ...approved,
+            frozenToolchainFacts: { ...facts, agyReadRoots: '["/fixture"]' },
+          }),
+        ).toThrow(/extra read roots/);
+        const bound = plugin.compile(approved);
+        expect(bound.toolPermissions?.agy).toMatchObject({
+          loginProfile,
+          isolation: agentIsolation,
+          readRoots: [],
+        });
+        expect(bound.payload.settingsDigest).not.toBe(envelope.payload.settingsDigest);
+        expect(bound).toEqual(plugin.compile(structuredClone(approved)));
+      }
     }
   },
 );

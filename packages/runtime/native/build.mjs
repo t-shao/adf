@@ -28,21 +28,10 @@ function build(name) {
   }
 }
 
-function buildCandidateRunner(name = 'candidate-runner', extraFlags = []) {
+function buildExecutable(name, extraFlags = [], source = name) {
   const result = spawnSync(
     process.env.CXX ?? 'c++',
-    ['-O2', '-std=c++17', ...extraFlags, 'native/candidate-runner.cpp', '-o', `dist/${name}`],
-    { stdio: 'inherit' },
-  );
-  if (result.status !== 0) {
-    process.exit(result.status ?? 1);
-  }
-}
-
-function buildPassthrough() {
-  const result = spawnSync(
-    process.env.CXX ?? 'c++',
-    ['-O2', '-std=c++17', 'native/candidate-passthrough.cpp', '-o', 'dist/candidate-passthrough'],
+    ['-O2', '-std=c++17', ...extraFlags, `native/${source}.cpp`, '-o', `dist/${name}`],
     { stdio: 'inherit' },
   );
   if (result.status !== 0) {
@@ -53,10 +42,11 @@ function buildPassthrough() {
 if (process.platform === 'darwin' || process.platform === 'linux') {
   mkdirSync('dist', { recursive: true });
   build('file-lock');
-  buildCandidateRunner();
-  buildPassthrough();
+  buildExecutable('candidate-runner');
+  buildExecutable('candidate-passthrough');
   if (process.platform === 'linux') {
-    buildCandidateRunner('candidate-landlock', ['-DADF_LANDLOCK_INNER']);
+    buildExecutable('candidate-landlock', ['-DADF_LANDLOCK_INNER'], 'candidate-runner');
+    buildExecutable('agent-no-children', ['-pthread']);
   }
   mkdirSync('dist/execution', { recursive: true });
   copyFileSync('src/execution/supervisor-worker.mjs', 'dist/execution/supervisor-worker.mjs');

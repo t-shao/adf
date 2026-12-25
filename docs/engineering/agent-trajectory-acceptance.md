@@ -15,7 +15,7 @@
 
 ## 专用登录跨任务复验
 
-2026-12-24 16:28 UTC，在 [Mac 专用登录入口](../design/agent-trajectories.md#在-mac-上复用专用登录)使用现有 Google 账号完成一次注册，无需 API Key。日常终端登录在空白 HOME 中不可用。ADF 没有导入日常配置，只有签名核验通过的 AGY 在 Seatbelt 内只读引用专用目录的两个登录文件。
+2026-12-24 16:28 UTC，在 [Mac 专用登录入口](../design/agent-trajectories.md#复用本机专用登录)使用现有 Google 账号完成一次注册，无需 API Key。日常终端登录在空白 HOME 中不可用。ADF 没有导入日常配置，只有签名核验通过的 AGY 在 Seatbelt 内只读引用专用目录的两个登录文件。
 
 两次正式运行共用一个本机授权。独立配置、策略、运行目录、审批、临时 HOME、原生会话和评测。每次只执行一次 `login --status` 和一次生成，登录日志为 0 字节，均未再打开浏览器。模型 `gemini-4-neon-high` 来自原生记录。
 
@@ -35,6 +35,26 @@
 - 两次均产生 5 步、3 动作和 1 次预期的文件读取错误。逐项核对参数、返回、错误与起止时间，写入参数和 69、61 字节的候选分别完全相同。临时 HOME、交付文件副本和封存中间文件已清理，原件和 ATIF 不含专用授权 ID 或登录路径。
 - 每次运行两次 `resume`，仍各有一次生成、一次评测。12 月 25 日重建 CLI 后，`status` 再次确认两个 256 分胜者与两种 Agent 的取消结果。07:59 UTC，距注册约 15 小时 31 分钟，专用登录在全新沙箱的官方状态检查退出 0，未追加模型调用。未核查令牌刷新，不能保证 Google 会话永久有效。
 - 不存在的授权 ID 在正式 CLI 审批后仍被拒绝，未产生生成尝试。另用[公开夹具](../../packages/runtime/tests/agy-profile.test.ts)验证停用、篡改、越权读写和启动子进程均被拒绝。测试不改动实际登录。
+
+## Linux 专用登录验证
+
+2026-12-25，在不挂载宿主目录的 Debian 13 ARM64 虚拟机内，用普通用户运行 Node 24.22.3、Linux 6.12 和 Bubblewrap 0.12.0。Agent 和 Candidate 预检分别为 `bubblewrap` 和 `bubblewrap-landlock`。
+
+- 按 [Google 安装脚本](https://antigravity.google/cli/install.sh)引用的 [x64](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json) 和 [ARM64](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json) 发布清单，校验 `1.6.4-4620199824064512` 两个压缩包的 SHA-512，再核验解压后 `antigravity` 的 [SHA-256](../../packages/runtime/src/execution/agy-profile.ts)。清单会更新，运行时只读本机程序并比对固定值。
+- 官方 ARM64 程序在断网环境的两个独立工作区中分别完成版本探测，均返回 `1.6.4`，`login --help` 列出 `--no-browser`，空白 HOME 的 `login --status` 返回 1。允许同组用户写入的副本被拒绝。以合成无效文件走 `run → decide`，状态检查失败，未启动生成。执行 `disable` 后新任务被拒绝。
+- [无凭据夹具](../../packages/runtime/tests/agy-profile.test.ts)在两个独立 HOME 中访问同一对只读文件。写入、读取同目录设置、访问前一任务、派生进程和替换程序均失败。未迁移 Mac 登录，未在 Linux 登录 Google 或调用模型。Linux 的真实登录文件布局、刷新、工具调用及跨任务生成仍需单独验收。
+
+在这台虚拟机里，原版的文件摘要缓存可能复用同一时钟刻度内改写前的结果。对照原 PR 的恢复用例，10 次有 9 次失败。Linux 上对修改时间过近的程序重新计算摘要后，同一用例连续通过 10 次，150 组等长程序快速改写均未出现旧摘要。包含 Bubblewrap 预检的程序核验首次约 425 毫秒，后续五次在 8 至 26 毫秒之间。此数据仅代表该虚拟机。
+
+在具备[Linux 隔离条件](linux-compatibility.md)的宿主上，安装锁定依赖后可离线重跑夹具。
+
+```sh
+pnpm build
+pnpm isolation --require all
+pnpm --filter @adf/runtime exec vitest run tests/agy-profile.test.ts tests/runner-contract.test.ts tests/trajectory.test.ts
+```
+
+真实复验需在目标机按[注册步骤](../design/agent-trajectories.md#复用本机专用登录)单独授权。先运行 `check`，用同一 ID 分别批准两个新目录下的合成任务，再验证各自的回执、工具记录、结果与恢复。不在 CI 注入账号。
 
 ## 原件和报告核对
 
@@ -85,13 +105,13 @@
 
 上表为[离线对照](../../packages/runtime/tests/test_atif_trajectory.py)，与真实模型验收分开。ADF 根据原件和受管进程证据校正中断、缺失时间、空白及未返回的差异。无 ID 的并行返回仍依赖上游顺序。子会话仅有合成样例覆盖。
 
-最初的 894 行运行代码净增包含转换和依赖 389、执行和存储 310、归档和读取 130、准入审批 52、插件和工具链 13。另有测试 1,144 和文档 191。加入原生采集和专用登录后，本次审查版相对基线净增执行与宿主代码 978 行、可选 Python 读取器及依赖声明 515 行、所有者工具 78 行、测试 1,943 行。消费者无需按 Agent 分支，生产代码总量仍然增加。
+最初的 894 行运行代码净增包含转换和依赖 389、执行和存储 310、归档和读取 130、准入审批 52、插件和工具链 13。另有测试 1,144 和文档 191。加入原生采集和专用登录后，含 Linux 支持的版本相对基线净增执行与宿主代码 1,130 行（含原生进程限制和构建）、可选 Python 读取器及依赖声明 515 行、所有者工具 89 行、测试 1,995 行。消费者无需按 Agent 分支，生产代码总量仍然增加。
 
 按[转换器](../../packages/runtime/python/atif_trajectory.py)函数首尾行统计，Codex 补差 116 行、原生 AGY 补差 84 行。旧 AGY 流式读取 120 行仍服务已归档的原件，官方转换器不能读取这种输入。原有 Codex 受限摘要的 47 行解析只服务明确选择的旧写入模式。保留两者的兼容能力时，可直接退役的专用解析为 0 行。授权、文件校验、封存、恢复和评测归属属于 ADF。
 
 ## 离线复现
 
-本机完整门禁通过 385 项，便携模式通过 332 项并按配置跳过 53 项 OS 测试。另通过 ADF 一致性测试 23 项和上游 AGY 测试 15 项。
+macOS 完整门禁通过 385 项，跳过 2 项 Linux 专属检查。便携模式通过 332 项，跳过 55 项。Debian ARM64 完整门禁通过 380 项，跳过 7 项需要独立 GEPA 解释器的测试。便携模式通过 327 项，跳过 60 项。Mac 另通过 ADF 一致性测试 23 项和上游 AGY 测试 15 项。
 
 Node 25.8.2、pnpm 11.22.0、Python 3.14.3。先按[项目说明](../../README.md)安装锁定的工作区依赖。下面的命令使用独立的 Python 环境，测试只用合成输入。需要本机真实 Agent 和 Candidate 隔离能力。
 

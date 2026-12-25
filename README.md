@@ -86,7 +86,7 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 
 Workflow Host 只接受 `standard` 部署，模板运行模式为 `debug`。普通 Shell 执行宿主审核的命令，具有宿主权限。Codex 与 AGY 各自绑定程序和凭据，按节点授权并逐次审批（或限定预授权范围）。AGY 只支持沙箱内的文件输出。Agent 和受管评测中的 Candidate 分别检查 OS 隔离能力，缺失时拒绝对应执行。
 
-在 Mac 上可用已有 Google 账号为 ADF [单独登录一次并复用](docs/design/agent-trajectories.md#在-mac-上复用专用登录)，无需 API Key。每个已授权的 AGY 任务仍使用全新 HOME 和独立工作区。也可选择[每次尝试分别登录](docs/design/agent-trajectories.md#一次浏览器登录)。
+macOS 和 Linux 可在各自的机器上为 ADF [单独登录一次并复用](docs/design/agent-trajectories.md#复用本机专用登录)，无需 API Key。每次仍需执行授权，使用全新 HOME 和独立工作区。Linux 目前限指定 AGY 1.6.4 构建，[已验证隔离与失败路径](docs/engineering/agent-trajectory-acceptance.md#linux-专用登录验证)，Google 实际登录和模型调用待验。Mac 也可选择[每次尝试分别登录](docs/design/agent-trajectories.md#一次浏览器登录)。
 
 [开发轨迹](docs/design/agent-trajectories.md)默认关闭。节点与宿主明确同意后，本机按尝试保留原始交互，Inspector 或 GEPA 可通过同一宿主接口按需读取 ATIF 2.0 和匹配的开发评测。执行与验收以 ADF 回执和产物为准。见[实测范围](docs/engineering/agent-trajectory-acceptance.md)。
 

@@ -142,6 +142,8 @@ export function isolatedAgentCommand(request: AgentIsolationRequest): {
   const backend = requireAgentIsolation();
   switch (backend) {
     case 'none':
+      if (request.noChildProcesses)
+        throw new Error('Restricting Agent child processes requires OS isolation');
       // Owner-signed unisolated deployment: no wrapper, so the Agent runs with the
       // Driver OS user and can reach every path that user can.
       return { executable: request.executable, args: request.args };

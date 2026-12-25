@@ -1,5 +1,5 @@
-// Local owner only. The trusted CLI performs OAuth. Neither the host nor the
-// terminal gets the browser link, callback code or contents of any login file.
+// Local owner only. On Linux AGY talks directly to a private terminal. ADF
+// never reads the login URL, authorization code or contents of login files.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,6 +17,12 @@ import {
 } from '../packages/runtime/dist/execution/agy-toolchain.js';
 
 function login(executable) {
+  const headless = process.platform === 'linux';
+  if (headless && ![process.stdin, process.stdout, process.stderr].every(stream => stream.isTTY)) {
+    console.error('AGY login requires a private interactive terminal. Do not pipe or log this step.');
+    process.exitCode = 1;
+    return;
+  }
   requireProfileExecutable(executable);
   const id = randomUUID();
   const root = agyProfileDirectory(id);
@@ -33,12 +39,17 @@ function login(executable) {
       PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
       LANG: 'C',
     };
-    const command = isolatedAgyCommand(executable, ['login'], root, { temporaryLogin: true });
-    console.log('Complete AGY sign-in in the Google browser window.');
+    const args = headless ? ['login', '--no-browser'] : ['login'];
+    const command = isolatedAgyCommand(executable, args, root, { temporaryLogin: true });
+    console.log(
+      headless
+        ? 'Follow AGY in this private terminal. Do not share the URL or code.'
+        : 'Complete AGY sign-in in the Google browser window.',
+    );
     const result = spawnSync(command.executable, command.args, {
       cwd: root,
       env,
-      stdio: 'ignore',
+      stdio: headless ? 'inherit' : 'ignore',
       timeout: 300_000,
       killSignal: 'SIGKILL',
     });
@@ -73,6 +84,6 @@ try {
     process.exitCode = 2;
   }
 } catch {
-  console.error('AGY profile unavailable. Check isolation, Google signature, local grant and sign-in.');
+  console.error('AGY profile unavailable. Check isolation, verified AGY build, local grant and sign-in.');
   process.exitCode = 1;
 }

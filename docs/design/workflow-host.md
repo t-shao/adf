@@ -254,7 +254,7 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 
 ### Agent 与开发轨迹
 
-`codex@1` 和 `agy@1` 都能在 `generator`、`diagnose`、`fix` 节点通过审批执行。AGY 使用 `workspace-write`、CLI 沙箱与文件交付。选择[一次浏览器登录](agent-trajectories.md#一次浏览器登录)时，节点与宿主都要授权，并强制逐次确认。Mac 也可[复用专用登录](agent-trajectories.md#在-mac-上复用专用登录)，节点的 `loginProfile` 与私有策略中的 `AGY_PROFILE` 必须相同。复用账号不自动批准执行，也不授予轨迹读取权限。只读内联、动态 Memory、人工建议和可调文本资产仍限 Codex。独立绑定程序、隔离授权、存储范围与按尝试读取的示例见 [ATIF 2.0 开发轨迹](agent-trajectories.md)。
+`codex@1` 和 `agy@1` 都能在 `generator`、`diagnose`、`fix` 节点通过审批执行。AGY 使用 `workspace-write`、CLI 沙箱与文件交付。选择[一次浏览器登录](agent-trajectories.md#一次浏览器登录)时，节点与宿主都要授权，并强制逐次确认。macOS 和 Linux 可在各自的宿主上[复用专用登录](agent-trajectories.md#复用本机专用登录)，节点的 `loginProfile` 与私有策略中的 `AGY_PROFILE` 必须相同。复用账号不自动批准执行，也不授予轨迹读取权限。只读内联、动态 Memory、人工建议和可调文本资产仍限 Codex。独立绑定程序、隔离授权、存储范围与按尝试读取的示例见 [ATIF 2.0 开发轨迹](agent-trajectories.md)。
 
 在节点显式设置 `trajectory: development` 且宿主启用 `allowDevelopmentTrajectories: true` 后，审批包含原件采集范围。旧 `archiveSession: true` 与完整采集互斥。新轨迹仅通过受信本机接口读取，浏览器、stdio 和 Memory 均不增加原件入口。
 
