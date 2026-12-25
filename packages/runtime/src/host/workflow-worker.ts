@@ -10,13 +10,13 @@ import type { WorkflowWorker } from '../workflow/worker-operations.js';
 import { RunArchive } from './archive.js';
 import type { MemoryRun } from './memory/run.js';
 import { ExecutionDeclined } from './review.js';
-import { admittedAgent } from './runner-identities.js';
+import { admitsAgentInput, admittedAgent } from './runner-identities.js';
 import { type TaskInput, taskBindings } from './task-inputs.js';
 
 export function withGuidance(node: WorkerStep['node']): WorkerStep['node'] {
   const { stdinInputs = [] } = node.config;
   if (
-    !admittedAgent(node.runner) ||
+    !admitsAgentInput(node.runner, 'guidance') ||
     Object.hasOwn(node.inputs, 'adfGuidance') ||
     !Array.isArray(stdinInputs) ||
     stdinInputs.includes('adfGuidance') ||
@@ -117,14 +117,20 @@ export function workflowWorker(
           runId,
           manifestDigest,
         });
-        if (!task?.autonomous.includes(request.role)) {
+        const browserLogin = request.node.config.browserLogin === true;
+        if (browserLogin || !task?.autonomous.includes(request.role)) {
           const requestReview = {
             kind: 'agent_execution',
             runner: agent,
             step: request.role,
             executable,
             model: model ?? `${agent.id} default`,
-            permissions: sandbox,
+            permissions: sandbox === true ? 'workspace-write' : sandbox,
+            ...(browserLogin && { browserLogin }),
+            ...(typeof request.node.config.loginProfile === 'string' && {
+              loginProfile: request.node.config.loginProfile,
+            }),
+            ...(request.node.config.trajectory === 'development' && { trajectory: 'development' }),
             ...(request.node.config.archiveSession === true && { archiveSession: true }),
             inputs: Object.keys(request.inputs),
             ...(guidance ? { guidance: guidance.messages } : {}),

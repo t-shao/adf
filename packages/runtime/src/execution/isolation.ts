@@ -126,6 +126,10 @@ export function seatbeltProfile(request: AgentIsolationRequest): string {
       path => `(deny file-read* file-write* (prefix ${JSON.stringify(path)}))`,
     ),
     ...(request.readOnlyFiles ?? []).map(path => `(deny file-write* ${literal(path)})`),
+    ...(request.temporaryLogin ? ['(deny process-exec (literal "/usr/bin/security"))'] : []),
+    ...(request.noChildProcesses
+      ? ['(deny process-fork)', `(deny process-exec (require-not ${literal(request.executable)}))`]
+      : []),
     ...(request.denyNetwork ? ['(deny network*)'] : []),
   ].join('');
 }

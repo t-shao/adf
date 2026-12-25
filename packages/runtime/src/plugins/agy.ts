@@ -15,13 +15,16 @@ import {
   type PluginExecuteResult,
   type RunnerPlugin,
 } from '@adf/plugin-sdk';
+import { agyProfileDirectory } from '../execution/agy-profile.js';
 import {
+  AGY_HOME,
   AGY_RESULT,
   AGY_RESULT_LIMIT,
   AGY_SCHEMA,
   AGY_SETTINGS,
-  readBoundedPrivateFile,
+  isAgyProfileId,
 } from '../execution/agy-toolchain.js';
+import { readBoundedPrivateFile } from '../storage/paths.js';
 import { validateAgentBlob } from './agent-output.js';
 import { normalizeSafeRelative, pointers } from './process-envelope.js';
 
@@ -37,11 +40,14 @@ interface AgyOutput {
 }
 
 interface AgyConfig {
+  readonly browserLogin?: true;
+  readonly loginProfile?: string;
+  readonly trajectory?: 'development';
   readonly executable?: string;
   readonly model?: string;
   readonly effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   readonly mode?: 'accept-edits' | 'auto' | 'plan';
-  readonly sandbox?: boolean;
+  readonly sandbox?: true;
   readonly instructions?: string;
   readonly promptRef?: AssetRef;
   readonly memories?: readonly AssetRef[];
@@ -86,9 +92,16 @@ function validConfig(
 ): boolean {
   if (
     node.activationMode !== 'explicit' ||
+    (config.browserLogin !== undefined && config.browserLogin !== true) ||
+    (config.loginProfile !== undefined &&
+      (!isAgyProfileId(config.loginProfile) || config.browserLogin || config.mode === 'auto')) ||
+    (config.trajectory !== undefined && config.trajectory !== 'development') ||
     Object.keys(config).some(
       key =>
         ![
+          'browserLogin',
+          'loginProfile',
+          'trajectory',
           'executable',
           'model',
           'effort',
@@ -113,7 +126,7 @@ function validConfig(
     (config.effort !== undefined &&
       !['low', 'medium', 'high', 'xhigh', 'max'].includes(config.effort)) ||
     (config.mode !== undefined && !['accept-edits', 'auto', 'plan'].includes(config.mode)) ||
-    (config.sandbox !== undefined && typeof config.sandbox !== 'boolean') ||
+    (config.sandbox !== undefined && config.sandbox !== true) ||
     (config.instructions !== undefined && typeof config.instructions !== 'string') ||
     (config.promptRef !== undefined && !assetValid(config.promptRef)) ||
     (config.memories !== undefined &&
@@ -158,13 +171,45 @@ function body(input: PluginCompileInput, ref: AssetRef): string {
   return resolved.content;
 }
 
+// Compile a deterministic template, then substitute only host-owned private paths at launch.
+function settingsFor(config: AgyConfig, workspace?: string) {
+  if (!config.loginProfile) return config.settings ?? {};
+  const paths = [
+    workspace ? agyProfileDirectory(config.loginProfile) : '{profile}',
+    join(workspace ?? '{workspace}', AGY_HOME),
+    join(workspace ?? '{workspace}', AGY_SETTINGS),
+  ];
+  if (paths.some(path => /[()*\n\r]/.test(path))) throw new Error('Unsafe AGY permission path');
+  return {
+    permissions: {
+      deny: [
+        'command(*)',
+        'unsandboxed(*)',
+        'mcp(*)',
+        'read_url(*)',
+        'execute_url(*)',
+        'download_url(*)',
+        ...paths.map(path => `read_file(${path})`),
+      ],
+    },
+  };
+}
+
 function compile(input: PluginCompileInput): CompiledEnvelope {
   const config = input.config as unknown as AgyConfig;
   const agyVersion = input.frozenToolchainFacts?.agyVersion;
   if (!agyVersion) {
     throw new Error('AGY version not frozen by Runtime');
   }
-  const settings = config.settings ?? {};
+  const settings = settingsFor(config);
+  const readRoots = JSON.parse(input.frozenToolchainFacts?.agyReadRoots ?? '[]');
+  if (
+    config.loginProfile &&
+    (input.runMode !== 'debug' ||
+      input.frozenToolchainFacts?.agentIsolation !== 'seatbelt' ||
+      readRoots.length)
+  )
+    throw new Error('AGY profiles require macOS Seatbelt without extra read roots');
   const sections = [
     config.instructions ?? '',
     ...(config.promptRef ? [body(input, config.promptRef)] : []),
@@ -187,6 +232,9 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
     toolPermissions: {
       ...input.permissionPolicy,
       agy: {
+        ...(config.browserLogin && { browserLogin: true }),
+        ...(config.loginProfile && { loginProfile: config.loginProfile }),
+        ...(config.trajectory && { transcript: 'antigravity-cli' }),
         isolation:
           input.runMode === 'debug'
             ? (input.frozenToolchainFacts?.agentIsolation ?? 'unavailable')
@@ -194,7 +242,7 @@ function compile(input: PluginCompileInput): CompiledEnvelope {
         sandbox: config.sandbox ?? true,
         addDirectories: false,
         slashCommands: false,
-        readRoots: JSON.parse(input.frozenToolchainFacts?.agyReadRoots ?? '[]'),
+        readRoots,
       },
     },
     lateBoundNotes: [`agyVersion: ${agyVersion}`],
@@ -223,11 +271,12 @@ function responseOf(raw: unknown, config: AgyConfig): unknown {
     throw new Error('Invalid AGY envelope');
   }
   if (
+    raw.finished_reason === 'interrupted' ||
     raw.success === false ||
     raw.is_error === true ||
     raw.isError === true ||
     (raw.error !== undefined && raw.error !== null && raw.error !== false && raw.error !== '') ||
-    ['error', 'failed', 'failure', 'cancelled'].includes(String(raw.status)) ||
+    (raw.status !== undefined && String(raw.status).toLowerCase() !== 'success') ||
     raw.type === 'error' ||
     (raw.type === 'result' && raw.subtype !== undefined && raw.subtype !== 'success')
   ) {
@@ -238,7 +287,11 @@ function responseOf(raw: unknown, config: AgyConfig): unknown {
       return raw[key];
     }
   }
-  if (raw.success === true || raw.status === 'success' || raw.subtype === 'success') {
+  if (
+    raw.success === true ||
+    String(raw.status).toLowerCase() === 'success' ||
+    raw.subtype === 'success'
+  ) {
     return undefined;
   }
   if (config.jsonSchema) {
@@ -283,10 +336,14 @@ async function collect(
       join(capabilities.managedWorkspaceDir ?? capabilities.workspaceDir, AGY_RESULT),
       AGY_RESULT_LIMIT,
     );
-    const response = responseOf(
-      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
-      config,
-    );
+    const terminal = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (
+      config.trajectory &&
+      (terminal?.event !== 'result' || terminal.result?.status !== 'SUCCESS')
+    ) {
+      throw new Error('Missing successful AGY terminal event');
+    }
+    const response = responseOf(config.trajectory ? terminal.result : terminal, config);
     const outputs: Record<string, ArtifactRef> = {};
     for (const [port, spec] of Object.entries(config.outputSpecs)) {
       const blob = spec.fromResponse
@@ -340,7 +397,10 @@ async function execute(
   }
   const settings = join(capabilities.workspaceDir, AGY_SETTINGS);
   const schema = join(capabilities.workspaceDir, AGY_SCHEMA);
-  writeFileSync(settings, canonicalJson(config.settings ?? {}), { flag: 'wx', mode: 0o400 });
+  writeFileSync(settings, canonicalJson(settingsFor(config, capabilities.workspaceDir)), {
+    flag: 'wx',
+    mode: 0o400,
+  });
   if (config.jsonSchema) {
     writeFileSync(schema, canonicalJson(config.jsonSchema), { flag: 'wx', mode: 0o400 });
   }
@@ -350,7 +410,7 @@ async function execute(
     args: [
       `--print=${envelope.instructions ?? ''}`,
       '--output-format',
-      'json',
+      config.trajectory ? 'stream-json' : 'json',
       '--disable-slash-commands',
       '--settings',
       settings,
@@ -359,7 +419,7 @@ async function execute(
       ...(config.model ? ['--model', config.model] : []),
       ...(config.effort ? ['--effort', config.effort] : []),
       ...(config.mode ? ['--mode', config.mode] : []),
-      ...(config.sandbox !== false ? ['--sandbox'] : []),
+      '--sandbox',
       ...(config.jsonSchema ? ['--json-schema', schema] : []),
     ],
     timeoutMs,

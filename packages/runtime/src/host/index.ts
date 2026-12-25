@@ -1,6 +1,7 @@
 /** Narrow in-process API for the local owner; not registered in remote RPC. */
 
 export { Compiler } from '../compiler.js';
+export { isAgyProfileId } from '../execution/agy-toolchain.js';
 export type { AgentSession, SessionEvent } from '../execution/session.js';
 export { withWorkflowOtel } from '../observability/otel.js';
 export { linkWorkflowRun } from '../observability/trace-run.js';
@@ -116,4 +117,5 @@ export {
   taskBindings,
   taskNode,
 } from './task-inputs.js';
+export { readDevelopmentTrajectory } from './trajectory.js';
 export { withGuidance, workflowWorker } from './workflow-worker.js';

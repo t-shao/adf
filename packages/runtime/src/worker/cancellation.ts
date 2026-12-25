@@ -4,8 +4,10 @@ import { setTimeout } from 'node:timers/promises';
 import { stopFencedProcess } from '../execution/external.js';
 import { agentWorkPath, workspacePath } from '../execution/workspace.js';
 import { agentAdapter } from '../plugins/agent-adapters.js';
+import type { BlobStore } from '../storage/blob-store.js';
 import { FileLock } from '../storage/owner-lock.js';
 import type { ProcessRecord, ReceiptStore } from '../storage/receipt-store.js';
+import { archiveObservation, clearResult } from './trajectory.js';
 
 function safeWorkspace(dir: string, runId: string, row: ProcessRecord): boolean {
   if (!row.workspace_path) return !row.supervisor_marker;
@@ -25,7 +27,8 @@ function clearCredentials(row: ProcessRecord): boolean {
 }
 
 /** Persist the fence before requesting stop. Unknown means a later cancel may recheck, not resume. */
-export async function cancelProcessGroup(dir: string, runId: string, receipts: ReceiptStore) {
+export async function cancelProcessGroup(blobs: BlobStore, runId: string, receipts: ReceiptStore) {
+  const dir = blobs.dataDir;
   const cancel = FileLock.tryAcquire(join(dir, 'cancel.lock'));
   if (!cancel) throw new Error('Cancellation is already active');
   try {
@@ -62,6 +65,8 @@ export async function cancelProcessGroup(dir: string, runId: string, receipts: R
           receipts.finishCancellation(runId, false);
           return;
         }
+        await archiveObservation(blobs, receipts, runId, row.attempt_id);
+        clearResult(blobs, row);
       }
       receipts.finishCancellation(runId, true);
     } finally {

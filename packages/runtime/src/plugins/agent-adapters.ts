@@ -2,6 +2,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, realpathSync } from 'no
 import { join } from 'node:path';
 import type { CompiledEnvelope } from '@adf/kernel';
 import type { ManagedProcessSpec, RunnerPlugin } from '@adf/plugin-sdk';
+import { requireProfileGrant, useAgyProfile } from '../execution/agy-profile.js';
 import {
   AGY_HOME,
   AGY_RESULT,
@@ -50,6 +51,9 @@ interface AgentAdapter {
   readonly home: string;
   readonly privatePath: (credentials: Credentials) => string | undefined;
   readonly validateCredentials: (credentials: Credentials) => void;
+  readonly browserLogin?: (credentials: Credentials) => boolean;
+  readonly loginProfile?: (credentials: Credentials) => string | undefined;
+  readonly checkSession?: (executable: string, credentials: Credentials) => void;
   template(
     permissions: string,
     output: string,
@@ -57,11 +61,19 @@ interface AgentAdapter {
   bind(options: ToolchainOptions): BoundToolchain;
 }
 
+export type AuthorizationStep = Pick<SupervisorCommand, 'executable' | 'args' | 'timeoutMs'>;
+
 interface BoundToolchain {
   probe(executable: unknown, debug: boolean): Readonly<Record<string, string>>;
   prepare(request: Launch): Pick<SupervisorCommand, 'executable' | 'args' | 'env'> & {
+    readonly authorization?: readonly AuthorizationStep[];
     readonly capture?:
-      | { stdoutPath: string; stdoutByteLimit: number }
+      | {
+          stdoutPath: string;
+          stdoutByteLimit: number;
+          discardStderr?: true;
+          transcript?: 'antigravity-cli';
+        }
       | { transientStdout: true; stdoutByteLimit: number };
   };
 }
@@ -113,13 +125,23 @@ const codex: AgentAdapter = {
   },
 };
 
+const browserLogin = (credentials: Credentials) => credentials.AGY_AUTH === 'browser';
+const loginProfile = (credentials: Credentials) =>
+  credentials.AGY_AUTH === 'profile' ? credentials.AGY_PROFILE : undefined;
+
 const agy: AgentAdapter = {
   plugin: agyPlugin,
   scope: 'agy',
-  credentialNames: ['AGY_HOME', 'GOOGLE_API_KEY', 'GEMINI_API_KEY'],
+  credentialNames: ['AGY_HOME', 'AGY_AUTH', 'AGY_PROFILE', 'GOOGLE_API_KEY', 'GEMINI_API_KEY'],
   home: AGY_HOME,
   privatePath: credentials => credentials.AGY_HOME,
   validateCredentials: requireAgyDebugCredentials,
+  browserLogin,
+  loginProfile,
+  checkSession(executable, credentials) {
+    const profile = loginProfile(credentials);
+    if (profile) requireProfileGrant(executable, profile);
+  },
   template(permissions, output) {
     if (permissions !== 'workspace-write') throw new Error('agy supports workspace-write only');
     return { sandbox: true, outputSpec: { relativePath: output } };
@@ -143,20 +165,52 @@ const agy: AgentAdapter = {
           executable !== envelope.payload.executable
         )
           throw new Error('AGY toolchain changed after confirmation');
-        const confirmed = (envelope.toolPermissions?.agy as { readRoots?: unknown } | undefined)
-          ?.readRoots;
-        if (JSON.stringify(confirmed) !== JSON.stringify(roots))
+        const confirmed = envelope.toolPermissions?.agy as
+          | {
+              readRoots?: unknown;
+              browserLogin?: unknown;
+              loginProfile?: unknown;
+              isolation?: unknown;
+              transcript?: unknown;
+            }
+          | undefined;
+        if (JSON.stringify(confirmed?.readRoots) !== JSON.stringify(roots))
           throw new Error('AGY read roots changed after confirmation');
+        const login = browserLogin(credentials);
+        const profile = loginProfile(credentials);
+        if (
+          login !== (confirmed?.browserLogin === true) ||
+          profile !== confirmed?.loginProfile ||
+          (profile && (!debug || confirmed?.isolation !== 'seatbelt' || roots.length)) ||
+          (login && (!debug || confirmed?.isolation === 'none'))
+        )
+          throw new Error('AGY login requires an approved isolated attempt');
         const env = stageAgyHome(workspace.path, credentials, debug);
-        const command = debug
-          ? isolatedAgyCommand(executable, spec.args, workspace.path, roots, false, control)
-          : { executable, args: spec.args };
+        const profileFiles = profile && useAgyProfile(executable, profile, workspace.path);
+        const isolated = (args: readonly string[]) =>
+          isolatedAgyCommand(executable, args, workspace.path, {
+            readRoots: roots,
+            control,
+            temporaryLogin: login || !!profile,
+            ...(profileFiles && { profileFiles }),
+          });
         return {
-          ...command,
+          ...(debug ? isolated(spec.args) : { executable, args: spec.args }),
+          ...((login || profile) && {
+            authorization: [
+              ...(login ? [{ ...isolated(['login']), timeoutMs: 300_000 }] : []),
+              { ...isolated(['login', '--status']), timeoutMs: 15_000 },
+            ],
+          }),
           env,
           capture: {
+            ...(confirmed?.transcript === 'antigravity-cli' && {
+              transcript: 'antigravity-cli' as const,
+            }),
             stdoutPath: join(workspace.managedPath ?? workspace.path, AGY_RESULT),
             stdoutByteLimit: AGY_RESULT_LIMIT,
+            // Authentication failures can print interactive sign-in links on stderr.
+            discardStderr: true,
           },
         };
       },

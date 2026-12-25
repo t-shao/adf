@@ -28,6 +28,7 @@ interface CodexOutput {
 
 interface CodexConfig {
   readonly archiveSession?: true;
+  readonly trajectory?: 'development';
   readonly memory?: unknown;
   readonly executable?: string;
   readonly sandbox?: 'read-only' | 'workspace-write';
@@ -61,6 +62,8 @@ function validConfig(
   if (
     node.activationMode !== 'explicit' ||
     (config.archiveSession !== undefined && config.archiveSession !== true) ||
+    (config.trajectory !== undefined &&
+      (config.trajectory !== 'development' || config.archiveSession === true)) ||
     (config.memory !== undefined &&
       !validMemoryPort(node.inputs, config.inputFiles, config.stdinInputs)) ||
     (config.executable !== undefined &&
@@ -236,7 +239,10 @@ async function collect(
 ): Promise<PluginExecuteResult> {
   const config = configOf(envelope);
   if (result.exitCode !== 0 || result.signal || result.timedOut) {
-    return { status: 'failed', error: codexFailure(result, config.archiveSession === true) };
+    return {
+      status: 'failed',
+      error: codexFailure(result, Boolean(config.archiveSession || config.trajectory)),
+    };
   }
   try {
     const outputs: Record<string, ArtifactRef> = {};
@@ -318,7 +324,7 @@ async function execute(
       executable: String(envelope.payload.executable),
       args: [
         'exec',
-        ...(config.archiveSession ? ['--json'] : []),
+        ...(config.archiveSession || config.trajectory ? ['--json'] : []),
         ...(server ? ['-c', `mcp_servers.memory={url="${server.url}", required=true}`] : []),
         ...inlineArgs,
         '--skip-git-repo-check',

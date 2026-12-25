@@ -103,11 +103,11 @@
   <!-- Layer 04 -->
   <rect x="188" y="466" width="444" height="114" rx="12" fill="#ffffff" stroke="#b9d0ef"/>
   <text x="410" y="497" fill="#2156aa" font-size="19" font-weight="700" text-anchor="middle">TaskWorker → 本机后端 → 插件</text>
-  <text x="410" y="522" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">Shell  ·  Codex  ·  Evaluator</text>
+  <text x="410" y="522" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">Shell  ·  Codex  ·  AGY  ·  Evaluator</text>
   <rect x="206" y="536" width="234" height="32" rx="8" fill="#fff1d9" stroke="none"/>
   <text x="323" y="557" fill="#975214" font-size="14" font-weight="700" text-anchor="middle">OS 沙箱（Agent / Candidate）</text>
   <rect x="452" y="536" width="162" height="32" rx="8" fill="#eaf1ff" stroke="none"/>
-  <text x="533" y="557" fill="#2156aa" font-size="14" font-weight="700" text-anchor="middle">本机只读 MCP</text>
+  <text x="533" y="557" fill="#2156aa" font-size="14" font-weight="700" text-anchor="middle">Codex 只读 MCP</text>
 
   <rect x="680" y="466" width="290" height="114" rx="12" fill="#ffffff" stroke="#a6dccb"/>
   <text x="825" y="508" fill="#007769" font-size="19" font-weight="700" text-anchor="middle">A/B 对照 · EvalGate</text>
@@ -121,7 +121,7 @@
   <!-- Layer 05 -->
   <rect x="188" y="602" width="444" height="76" rx="12" fill="#ffffff" stroke="#b9d0ef"/>
   <text x="410" y="633" fill="#2156aa" font-size="18.5" font-weight="700" text-anchor="middle">运行目录 · Run Archive</text>
-  <text x="410" y="659" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">清单 · 断点 · 回执 · 产物 CAS</text>
+  <text x="410" y="659" fill="#17354d" font-size="15" font-weight="400" text-anchor="middle">清单 · 断点 · 回执 · CAS 原件 → ATIF 2.0（按需）</text>
 
   <rect x="680" y="602" width="290" height="76" rx="12" fill="#ffffff" stroke="#a6dccb"/>
   <text x="825" y="633" fill="#007769" font-size="18.5" font-weight="700" text-anchor="middle">项目库（memory.sqlite）</text>

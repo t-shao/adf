@@ -105,6 +105,7 @@ export class TaskWorker implements WorkerPort {
     const role = resolveRunnerRole(node.runner, this.runners);
     if (
       !role ||
+      (node.config.trajectory !== undefined && role !== 'agent') ||
       Object.values(node.inputs).some(
         port => port.kind === 'git-ref' || port.kind === 'eval-report',
       ) ||

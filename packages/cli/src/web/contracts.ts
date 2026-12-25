@@ -51,6 +51,9 @@ export type DashboardUpdate = Omit<Dashboard, 'runs'> & {
 
 export interface AgentPreview {
   archiveSession?: true;
+  trajectory?: 'development';
+  browserLogin?: true;
+  loginProfile?: string;
   step: string;
   runner: { id: string; version: number };
   permissions: string;

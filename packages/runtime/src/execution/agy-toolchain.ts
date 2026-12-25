@@ -1,13 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import {
-  closeSync,
-  constants,
   existsSync,
-  fstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
-  readSync,
   realpathSync,
   rmSync,
   statSync,
@@ -16,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { RpcFault } from '@adf/protocol';
-import { openedPath } from '../storage/paths.js';
+import { readBoundedPrivateFile } from '../storage/paths.js';
 import {
   type AgentControlPaths,
   agentIsolationCapability,
@@ -40,15 +35,25 @@ export function isolatedAgyCommand(
   executable: string,
   args: readonly string[],
   workspace: string,
-  allowedReadRoots: readonly string[] = [],
-  probe = false,
-  control?: AgentControlPaths,
+  options: {
+    readRoots?: readonly string[];
+    profileFiles?: readonly string[];
+    probe?: boolean;
+    control?: AgentControlPaths | undefined;
+    temporaryLogin?: boolean;
+  } = {},
 ) {
+  const { readRoots = [], probe = false, control, temporaryLogin = false } = options;
   return isolatedAgentCommand({
     executable,
     args,
     workspace,
-    additionalReadRoots: allowedReadRoots,
+    additionalReadRoots: readRoots,
+    ...(options.profileFiles && {
+      additionalReadFiles: options.profileFiles,
+      noChildProcesses: true,
+    }),
+    temporaryLogin,
     protectedPrefixes: probe
       ? []
       : ['.adf-supervisor', AGY_RESULT].map(name => join(control?.managedRoot ?? workspace, name)),
@@ -56,6 +61,13 @@ export function isolatedAgyCommand(
     readOnlyFiles: [AGY_SETTINGS, AGY_SCHEMA].map(name => join(workspace, name)),
     denyNetwork: probe,
   });
+}
+
+export function isAgyProfileId(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)
+  );
 }
 
 /** Only explicitly exported credential files are staged, never user settings or plugins. */
@@ -66,31 +78,6 @@ const credentialFiles = [
   '.gemini/antigravity-cli/auth.json',
   '.gemini/antigravity-cli/oauth_creds.json',
 ];
-
-export function readBoundedPrivateFile(path: string, limit: number): Buffer {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const stats = fstatSync(fd);
-    if (!stats.isFile() || stats.nlink !== 1 || openedPath(fd) !== path || stats.size > limit) {
-      throw new Error('Invalid private file');
-    }
-    const bytes = Buffer.alloc(stats.size + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
-      if (!count) {
-        break;
-      }
-      offset += count;
-    }
-    if (offset !== stats.size) {
-      throw new Error('Private file changed during read');
-    }
-    return bytes.subarray(0, offset);
-  } finally {
-    closeSync(fd);
-  }
-}
 
 function readCredentials(home: string): Readonly<Record<string, Buffer>> {
   if (!isAbsolute(home) || realpathSync(home) !== home || !statSync(home).isDirectory()) {
@@ -112,6 +99,17 @@ function validatedAgyCredentials(
   credentials: Readonly<Record<string, string>>,
 ): Readonly<Record<string, Buffer>> {
   try {
+    if (credentials.AGY_AUTH === 'profile' || credentials.AGY_PROFILE !== undefined) {
+      if (
+        credentials.AGY_AUTH !== 'profile' ||
+        !isAgyProfileId(credentials.AGY_PROFILE) ||
+        Object.keys(credentials).length !== 2
+      )
+        throw new Error('Invalid AGY profile grant');
+      return {};
+    }
+    if (credentials.AGY_AUTH === 'browser' && Object.keys(credentials).length === 1) return {};
+    if (credentials.AGY_AUTH !== undefined) throw new Error('Invalid AGY authentication mode');
     if (!(credentials.AGY_HOME || credentials.GOOGLE_API_KEY || credentials.GEMINI_API_KEY)) {
       throw new Error('Missing AGY credentials');
     }
@@ -124,13 +122,17 @@ function validatedAgyCredentials(
   }
 }
 
-export function requireAgyDebugCredentials(credentials: Readonly<Record<string, string>>): void {
+function requireAgyIsolation() {
   if (!agentIsolationCapability().available) {
     throw new RpcFault(
       'debug_isolation_refused',
       'AGY requires explicit debug credentials and OS isolation',
     );
   }
+}
+
+export function requireAgyDebugCredentials(credentials: Readonly<Record<string, string>>): void {
+  requireAgyIsolation();
   validatedAgyCredentials(credentials);
 }
 
@@ -148,7 +150,7 @@ export function prepareAgyHome(
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 });
   }
-  const { AGY_HOME: _sourceHome, ...secrets } = credentials;
+  const { AGY_HOME: _sourceHome, AGY_AUTH: _mode, AGY_PROFILE: _profile, ...secrets } = credentials;
   return { ...(debug ? secrets : {}), HOME: home, AGY_HOME: home, XDG_CONFIG_HOME: home };
 }
 
@@ -158,7 +160,7 @@ export function stageAgyHome(
   debug: boolean,
 ): Readonly<Record<string, string>> {
   // The production execution entry must always enforce the real OS boundary.
-  if (debug) requireAgyDebugCredentials(credentials);
+  if (debug) requireAgyIsolation();
   return prepareAgyHome(workspace, credentials, debug);
 }
 
@@ -188,7 +190,7 @@ export class AgyVersionProbe {
     const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'adf-agy-probe-')));
     try {
       const command = debug
-        ? isolatedAgyCommand(executable, ['--version'], workspace, [], true)
+        ? isolatedAgyCommand(executable, ['--version'], workspace, { probe: true })
         : { executable, args: ['--version'] };
       const version = execFileSync(command.executable, command.args, {
         cwd: workspace,

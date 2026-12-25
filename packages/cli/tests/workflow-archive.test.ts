@@ -209,6 +209,8 @@ fi
         'verify',
       ]);
       const fix = archive.attempt(steps[2]!.attemptId);
+      expect(archive.session(fix.attemptId)?.partial).toBe(true);
+      expect(archive.trajectorySource(fix.attemptId)).toEqual({ status: 'not_captured' });
       const check = archive.attempt(steps[3]!.attemptId);
       expect(archive.consumed(check.attemptId, fix.output('candidate'))).toBe(true);
       expect(archive.context(fix.attemptId)?.inputs.adfMemory?.digest).toBe(

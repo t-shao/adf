@@ -69,10 +69,10 @@
   <path d="M-14 -10h28v20h-28zM-8 -4l4 4 -4 4M0 4h7" fill="none" stroke="#007769" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
   </g>
   <text x="112" y="441" fill="#007769" font-size="20.5" font-weight="700" text-anchor="start">LocalProcessBackend / Plugin</text>
-  <text x="112" y="467" fill="#466077" font-size="16" font-weight="400" text-anchor="start">OS 沙箱 · Shell / Codex / 评测</text>
+  <text x="112" y="467" fill="#466077" font-size="16" font-weight="400" text-anchor="start">Shell · 沙箱内的 Codex / AGY 与评测</text>
   <path d="M598 447H651" fill="none" stroke="#93a9bc" stroke-width="2" stroke-dasharray="5 6"/>
   <rect x="654" y="410" width="318" height="74" rx="12" fill="#e4f6f1" stroke="none"/>
-  <text x="674" y="441" fill="#007769" font-size="19" font-weight="700" text-anchor="start">原始产物</text>
-  <text x="674" y="467" fill="#17354d" font-size="16" font-weight="400" text-anchor="start">blobs/sha256/</text>
+  <text x="674" y="441" fill="#007769" font-size="19" font-weight="700" text-anchor="start">产物与获准的轨迹原件</text>
+  <text x="674" y="467" fill="#17354d" font-size="16" font-weight="400" text-anchor="start">blobs/sha256/ · 按需读取 ATIF 2.0</text>
   </g>
 </svg>

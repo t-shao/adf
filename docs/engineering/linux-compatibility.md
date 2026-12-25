@@ -10,7 +10,7 @@
 | Workflow Host 的 Codex 隔离 | Seatbelt（CI 已验收） | Bubblewrap（Ubuntu 22.04 CI 已验收） | 拒绝 |
 | Python stdio | 支持 | 支持 | 仅验证可移植流程 |
 
-工作流模板只接受 standard。历史 [trusted-only](trusted-only-deployment.md) 和 [unisolated](unisolated-deployment.md) 不适用于工作流入口。AGY 保留适配器，工作流宿主未开放。每台宿主均需独立预检。
+工作流模板只接受 standard。历史 [trusted-only](trusted-only-deployment.md) 和 [unisolated](unisolated-deployment.md) 不适用于工作流入口。`codex@1` 和 `agy@1` 均需独立授权，AGY 的 Linux 真机登录及工具调用尚待验收。每台宿主均需独立预检。
 
 ## macOS 严格 Candidate 的 Xcode 工具链
 

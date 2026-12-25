@@ -2,6 +2,7 @@ import type { ArtifactRef, Binding, ExecStepNode } from '@adf/kernel';
 import { computeBindingDigest } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
 import type { Compiler, ExecutionCompileRequest } from '../compiler.js';
+import { agentAdapter } from '../plugins/agent-adapters.js';
 import { deploymentOf, type HostPolicy } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 
@@ -27,6 +28,25 @@ export function compileStep(
   if (deploymentOf(policy) !== 'standard' || policy.allowsExecutionNode?.(node, blobs) !== true) {
     throw new RpcFault('debug_isolation_refused', 'Execution requires an authorized host node');
   }
+  const trajectory = node.config.trajectory;
+  const agent = agentAdapter(node.runner);
+  const credentials = (agent && policy.debugCredentials[agent.scope]) ?? {};
+  if (
+    (agent?.browserLogin?.(credentials) ?? false) !== (node.config.browserLogin === true) ||
+    agent?.loginProfile?.(credentials) !== node.config.loginProfile
+  )
+    throw new RpcFault(
+      'debug_isolation_refused',
+      'Agent login requires matching task and host grants',
+    );
+  if (
+    trajectory !== undefined &&
+    (trajectory !== 'development' || policy.allowDevelopmentTrajectories !== true)
+  )
+    throw new RpcFault(
+      'debug_isolation_refused',
+      'Development trajectory capture requires owner approval',
+    );
   const diagnostics = compiler.registry.get(node.runner).validateConfig(node.config, { node });
   if (diagnostics.length > 0) {
     throw new RpcFault('validation_failed', 'Invalid plugin configuration', { diagnostics });
@@ -44,7 +64,12 @@ export function compileStep(
         bindingDigest: computeBindingDigest(bindings),
       },
     },
-    { permissionPolicy: { trustedExecution: true } },
+    {
+      permissionPolicy: {
+        trustedExecution: true,
+        ...(trajectory === 'development' && { trajectory }),
+      },
+    },
   );
   return { envelope, bindings };
 }

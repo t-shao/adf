@@ -19,7 +19,7 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 | **05 持久化与旁路** | 运行目录 · [Run Archive](docs/design/run-archive.md) · `memory.sqlite` · OTel | 断点与回执分开保存保证崩溃恢复不重跑；Run Archive 串联逐轮证据支撑工作台与原件回查；项目库存开发事实和版本日志；可选 OTel 只查耗时 |
 | **基础契约包** | `kernel` · `protocol` · `plugin-sdk` · `experiment` | 纯库，不独立运行：`kernel` 全层共用（零外部依赖哈希与数据结构），`protocol` 用于 01↔02 层通信，`plugin-sdk` 用于 04 执行层，`experiment` 用于 04 验收层 |
 
-[放大分层图](docs/architecture/adf-system.svg) · [框架边界与设计思路](docs/architecture/overview.md#设计思路与框架边界) · [六个包的依赖关系](docs/architecture/implementation.md#模块依赖) · [源码导航](docs/architecture/implementation.md#代码导航)
+[放大分层图](docs/architecture/adf-system.svg) · [框架边界与设计思路](docs/architecture/overview.md#设计思路与框架边界) · [六个包的依赖关系](docs/architecture/implementation.md#模块依赖) · [源码导航](docs/architecture/implementation.md#代码导航) · [Agent 轨迹与 ATIF 2.0](docs/design/agent-trajectories.md)
 
 ## 常见场景与模块协作
 
@@ -84,7 +84,11 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 
 ## 本机运行边界
 
-Workflow Host 只接受 `standard` 部署，模板运行模式为 `debug`。普通 Shell 执行宿主审核的命令，具有宿主权限。Codex 需要显式绑定程序、授权节点并逐次审批（或按宿主登记的自动授权范围运行）。AGY 尚未开放。Agent 和受管评测中的 Candidate 分别检查 OS 隔离能力，缺失时拒绝对应执行。
+Workflow Host 只接受 `standard` 部署，模板运行模式为 `debug`。普通 Shell 执行宿主审核的命令，具有宿主权限。Codex 与 AGY 各自绑定程序和凭据，按节点授权并逐次审批（或限定预授权范围）。AGY 只支持沙箱内的文件输出。Agent 和受管评测中的 Candidate 分别检查 OS 隔离能力，缺失时拒绝对应执行。
+
+在 Mac 上可用已有 Google 账号为 ADF [单独登录一次并复用](docs/design/agent-trajectories.md#在-mac-上复用专用登录)，无需 API Key。每个已授权的 AGY 任务仍使用全新 HOME 和独立工作区。也可选择[每次尝试分别登录](docs/design/agent-trajectories.md#一次浏览器登录)。
+
+[开发轨迹](docs/design/agent-trajectories.md)默认关闭。节点与宿主明确同意后，本机按尝试保留原始交互，Inspector 或 GEPA 可通过同一宿主接口按需读取 ATIF 2.0 和匹配的开发评测。执行与验收以 ADF 回执和产物为准。见[实测范围](docs/engineering/agent-trajectory-acceptance.md)。
 
 新运行使用**尚不存在的私有目录**，后续操作保持同一目录、策略文件内容和程序绑定。本机 Inspector / 工作台只监听回环地址，默认只读。旧 Driver、IR、旧协议和旧状态的复现见[固定归档](docs/engineering/legacy-archive.md)，当前入口不自动迁移。
 
