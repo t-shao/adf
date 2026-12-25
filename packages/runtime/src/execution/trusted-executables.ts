@@ -1,4 +1,14 @@
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { RpcFault } from '@adf/protocol';
 
@@ -46,5 +56,41 @@ export class TrustedExecutables {
       // Refuse unavailable or changed paths without spawning a probe.
     }
     throw new RpcFault('validation_failed', `Untrusted ${this.label} executable`);
+  }
+}
+
+export type Fingerprints = Map<string, { version: string; digest: string }>;
+
+export function executableFingerprint(path: string, cache?: Fingerprints) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const revision = () => {
+      const file = fstatSync(fd, { bigint: true });
+      if (!file.isFile())
+        throw new Error('Agent requires an absolute path to a regular executable');
+      return {
+        version: [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('.'),
+        // Linux can assign identical timestamps to two writes within one tick.
+        // Only cache a revision after its ctime second has fully elapsed.
+        stable: process.platform !== 'linux' || file.ctimeMs < BigInt(Date.now() - 1000),
+      };
+    };
+    const { version, stable } = revision();
+    const saved = stable ? cache?.get(path) : undefined;
+    if (saved?.version === version) return saved.digest;
+    const hash = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    for (;;) {
+      const bytes = readSync(fd, chunk);
+      if (!bytes) break;
+      hash.update(chunk.subarray(0, bytes));
+    }
+    if (revision().version !== version)
+      throw new Error('Agent executable changed during inspection');
+    const digest = hash.digest('hex');
+    if (stable) cache?.set(path, { version, digest });
+    return digest;
+  } finally {
+    closeSync(fd);
   }
 }

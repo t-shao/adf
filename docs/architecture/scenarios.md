@@ -26,8 +26,8 @@
 | 模块交互 | 传递什么 | 接收方做什么 |
 |---|---|---|
 | CLI / Python → [Workflow Host](../../packages/cli/src/workflow-host.ts) | CLI 传模板与策略路径；Python 经 stdio 传已登记的 `profile` 和幂等键 | 读取输入与轮数上限，按 [HostPolicy](../../packages/runtime/src/policy.ts) 核对节点摘要，把原始算子代码和运行清单固定到私有目录 |
-| [流程图](../../packages/runtime/src/workflow/compiler-opt.ts) → [操作层](../../packages/runtime/src/workflow/worker-operations.ts) | 原始代码、当前最优代码、步骤去重编号（运行 ID + 阶段 + 轮次） | 解析产物引用，组装待跑节点与输入；使用 Codex 时按配置核验逐次审批或预授权范围，若注入了人工建议则固定进本轮输入 |
-| [TaskWorker](../../packages/runtime/src/worker/task-worker.ts) → [本机后端](../../packages/runtime/src/worker/local-backend.ts) | 运行身份、去重编号与待执行内容摘要（信封） | 核对批准摘要是否一致，登记新任务或复用已有回执；本机后端在 OS 沙箱内拉起并监管 `Codex` 或评测器，完成后写回执 |
+| [流程图](../../packages/runtime/src/workflow/compiler-opt.ts) → [操作层](../../packages/runtime/src/workflow/worker-operations.ts) | 原始代码、当前最优代码、步骤去重编号（运行 ID + 阶段 + 轮次） | 解析产物引用，组装待跑节点与输入；使用 Codex 或 AGY 时核验逐次审批或预授权范围，Codex 的可选人工建议固定进本轮输入 |
+| [TaskWorker](../../packages/runtime/src/worker/task-worker.ts) → [本机后端](../../packages/runtime/src/worker/local-backend.ts) | 运行身份、去重编号与待执行内容摘要（信封） | 核对批准摘要是否一致，登记新任务或复用已有回执；本机后端在 OS 沙箱内拉起并监管 Codex、AGY 或评测器，完成后写回执 |
 | 评测器 → 操作层 → 流程图 | 带来源绑定的 `EvaluationReport`、正确性结果与加速比 | 核对报告确实对应这份候选代码与固定评测规格；按“先过正确性，再按 `speedup` 严格更优”更新最优候选，最后经 `consume` 节点输出最终胜出代码 |
 
 例如优化直方图算子时，第 1 轮通过数值等价且加速 `1.2×`，第 2 轮虽跑出 `1.5×` 但在热点桶分布上算错。若预算为两轮且未早停，流程最终仍输出第 1 轮代码，结束状态为 `budget_exhausted`。判断本次结果时应同时查看 `status`、`winner` 和 `consumed`（最终交付产物）。
@@ -60,7 +60,7 @@ node "$cli" web --data-dir "$state" --policy "$policy"
 
 | 看到的现象 | 去哪里核查 | 接下来怎么做 |
 |---|---|---|
-| 已有完成回执，流程仍停在 `waiting_approval` | `graph.sqlite` 断点 + `receipts.sqlite` 审批项 | `bug-triage` 审核诊断，Codex 每次调用前审核提示词与权限；核对后仅对当前 `approval.id` 执行 `decide` |
+| 已有完成回执，流程仍停在 `waiting_approval` | `graph.sqlite` 断点 + `receipts.sqlite` 审批项 | `bug-triage` 审核诊断，按 Agent 逐次审核提示词与权限；核对后仅对当前 `approval.id` 执行 `decide` |
 | 状态为 `pending`，最近回执是 `not_confirmed` | `nextStage`、`executions` 与原宿主进程 | 先确认原宿主已退出，再用同一目录和策略执行 `resume`；若原任务结果仍无法证实，停下来核查，切勿换目录重发 |
 | 评测回执已是 `completed`，流程还停在评测节点 | `graph.sqlite` 断点 + `receipts.sqlite` 去重编号 | `resume` 重新进入评测节点后，凭同一步骤去重编号核对清单、摘要和来源，直接复用既有报告，不重跑 |
 | 任务都跑完了，但没有合格 `winner` | `EvaluationReport`、正确性结果与验证器退出码 | 区分“候选代码没过测试”和“验证脚本自身报错”；任务跑完不等于候选合格 |

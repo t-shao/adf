@@ -31,8 +31,8 @@ ADF（Agent Driver Framework）正是围绕这两个问题设计的。它把单�
 | **流程编排与门禁** | 采用原生 LangGraph `StateGraph` 作为**唯一流程调度器**，不为同一流程维护第二套 YAML/IR 或第二个调度器 | [内置工作流](implementation.md#内置模板) · [graph-session](../../packages/runtime/src/host/graph-session.ts) · `graph.sqlite` |
 | **安全隔离与权限控制** | 宿主按节点内容摘要授权，每次调用 Agent 前汇总待跑内容并核对审批或授权范围；Agent 与待测代码分别运行在真实 OS 沙箱内 | [HostPolicy](../../packages/runtime/src/policy.ts) · [Compiler](../../packages/runtime/src/compiler.ts) · [OS 隔离](../engineering/linux-isolation-acceptance.md) |
 | **经验与能力资产管理** | 把高频更新的历史经验（Memory）与低频稳定的指导资产（Prompt / Skill）分开管理，支持按需加载，避免上下文膨胀 | [MemoryHost](../../packages/runtime/src/host/project.ts) · [ProjectRsi](../../packages/runtime/src/host/rsi/project.ts) |
-| **内外通信边界（A2X）** | 外部系统经 `adf.rpc/v1` stdio 协议调用宿主；宿主经版本化插件调用 Shell/Codex/评测器；Agent 经本机只读 MCP 读取历史经验 | [protocol](../../packages/protocol/src/index.ts) · [plugin-sdk](../../packages/plugin-sdk/src/types.ts) · [Recall MCP](../../packages/runtime/src/host/memory/tool.ts) |
-| **可观测与 RSI 底座** | 环境、输入、待跑内容、经验快照全部用 SHA-256 哈希固定；[Run Archive](../design/run-archive.md) 与回执/CAS 支撑恢复、跨任务工作台和验收；[OpenTelemetry](../engineering/tracing.md) 作为可选旁路只查耗时，不参与执行或判定 | [kernel](../../packages/kernel/src/digest.ts) · [receipts.sqlite](../../packages/runtime/src/storage/receipt-store.ts) · [EvalGate](../../packages/experiment/src/gate.ts) |
+| **内外通信边界（A2X）** | 外部系统经 `adf.rpc/v1` stdio 协议调用宿主。宿主经版本化插件调用 Shell、Codex、AGY 和评测器。Codex 可经本机只读 MCP 读取历史经验 | [protocol](../../packages/protocol/src/index.ts) · [plugin-sdk](../../packages/plugin-sdk/src/types.ts) · [Recall MCP](../../packages/runtime/src/host/memory/tool.ts) |
+| **可观测与 RSI 底座** | 输入、环境与经验快照用 SHA-256 固定。[Run Archive](../design/run-archive.md) 与回执和 CAS 支撑恢复、工作台和验收。授权后按尝试读取 [ATIF 2.0 交互轨迹](../design/agent-trajectories.md)。[OpenTelemetry](../engineering/tracing.md) 用于可选实时观测 | [kernel](../../packages/kernel/src/digest.ts) · [receipts.sqlite](../../packages/runtime/src/storage/receipt-store.ts) · [EvalGate](../../packages/experiment/src/gate.ts) |
 
 ### 框架层如何看待 Multi-Agent
 
@@ -57,7 +57,7 @@ ADF 纵向分为五层：前两层负责接入和宿主管控，后三层拆为�
    - 如果你要在自有 JS/TS 程序里编排自定义流程图、对接新执行后端，或深度定制 RSI 闭环，只需**跳过 CLI 直接调用 `@adf/runtime/host`** 组装自己的受信宿主。
    - 无论哪种方式，核心原则不变：**调用方只能选任务或已登记的 profile，宿主决定权限**——客户端无权指定任意可执行文件、凭据、记忆目录或放宽隔离。
 3. **03 编排与资产层（Workflow & Assets）**：左侧 LangGraph `StateGraph` 负责条件分支、轮次上限、审批暂停以及从已完成轮次发起的[历史探索分支](../design/workflow-host.md#历史探索)（`artifact` / `state` 模式），操作层负责衔接输入输出、生成去重编号并核对产物来源；右侧 `Memory` 和 `ProjectRsi` 负责冻结历史经验快照、筛选有效做法并管理资产的 `stable` 稳定指向、历史版本与撤销。
-4. **04 执行与验收层（Execution & Eval）**：`TaskWorker` 在启动进程前核对授权与待跑内容摘要，本机后端监管进程并调用 `Shell`、`Codex` 或评测器插件。**Agent 与待测候选代码分别运行在独立的 OS 沙箱中**（Linux 为 Bubblewrap 与 Bubblewrap + Landlock，macOS 为 Seatbelt）；开启记忆时，Codex 通过**本机只读 MCP** 按编号调取详情或获授权的归档原件。右侧 A/B 对照直接复用左侧同套图与隔离评测器，支持数值型 `EvalGate` 与工作流自定义验收规则。
+4. **04 执行与验收层（Execution & Eval）**：`TaskWorker` 在启动进程前核对授权与待跑内容摘要，本机后端监管进程并调用 `Shell`、`Codex`、`AGY` 或评测器插件。**Agent 与待测候选代码分别运行在独立的 OS 沙箱中**（Linux 为 Bubblewrap 与 Bubblewrap + Landlock，macOS 为 Seatbelt）。开启记忆时，Codex 通过**本机只读 MCP** 按编号调取详情或获授权的归档原件。右侧 A/B 对照直接复用左侧同套图与隔离评测器，支持数值型 `EvalGate` 与工作流自定义验收规则。
 5. **05 持久化与旁路追踪（Storage & Telemetry）**：每次运行独占一个私有目录，保存运行清单、流程图断点、执行回执与按内容哈希存放的原始产物（CAS），并由 [Run Archive](../design/run-archive.md) 统一关联输入、输出、逐轮验证与可见活动；项目库 `memory.sqlite` 跨运行保存开发评测事实、快照记录与版本演进日志（可选接入 Hindsight 辅助检索，召回结果仍须核对本地来源）。可选的 OpenTelemetry 通过 `adf.run.correlation_id` 串联耗时轨迹，丢采样不影响恢复或验收。
 
 ### 底部四个基础契约包与上方各层的关系
@@ -79,7 +79,8 @@ ADF 纵向分为五层：前两层负责接入和宿主管控，后三层拆为�
 
 *图 2 · 每轮迭代包含“生成”和“评测”两次往返：先拿到候选代码，再拿到绑定这份代码来源的评测报告。*
 
-- **生成前（授权核验与运行中建议）**：`Compiler` 把节点配置、冻结输入、工具链版本和提示词整理成一份不可变的待执行描述（代码称执行信封 `CompiledEnvelope`），并计算内容哈希摘要。使用 Codex 时，宿主在启动前核验逐次审批或已登记的自动授权范围（也支持 `inline: true` 只读标准输入/结构化输出模式，以及 `archiveSession: true` 留存公开活动摘要）；若运行中途通过 `workflow.suggest` 注入了[人工建议](../design/workflow-host.md#向运行中的-agent-提供建议)，宿主会在回执事务内将其固定到下一轮调用输入。需要人工审批时流程暂停并展示确切内容；批准后，`TaskWorker` 在拉起沙箱进程前**重新生成描述并核对摘要完全一致**，任何中途改动都会阻止执行。
+- **生成前的授权核验。** `Compiler` 把节点配置、冻结输入、工具链版本和提示词编译成执行信封（`CompiledEnvelope`）。Codex 和 AGY 分别核对逐次审批或预授权范围。AGY [单次浏览器登录](../design/agent-trajectories.md#一次浏览器登录)始终需要逐次审批。获批后，`TaskWorker` 在启动前重新编译并核对摘要，内容有变即阻止执行。
+- **Codex 的可选输入与反馈。** `inline: true` 允许只读输入与结构化输出。`archiveSession: true` 只保留公开活动摘要，与完整开发轨迹互斥。通过 `workflow.suggest` 注入的[人工建议](../design/workflow-host.md#向运行中的-agent-提供建议)由宿主在回执事务内固定到下一轮输入。
 - **生成后（沙箱评测与防张冠李戴）**：候选代码被送进 Candidate 沙箱编译，执行数值等价校验和性能计时。产出的 `EvaluationReport` 绑定候选代码哈希、生成记录、评测记录与 `EvalSpec`。流程核对报告确实对应这份候选后才采纳指标，避免把第 1 版的正确性误拼到第 2 版的速度上。
 
 | 轮次 | 数值等价检查（硬性门槛） | 实测 `speedup` | 流程的决定 |
@@ -163,7 +164,7 @@ CLI、Python stdio 和浏览器里的工作台 / Inspector 读取的是同一份
 换一个截然不同的场景——例如缺陷修复（`bug-triage`：复现 → 诊断 → 人工审核 → 修复与验证循环）——流程图和验证退出码语义完全不同，却可以原封不动复用同一套策略授权、待跑内容摘要核对、OS 沙箱、回执恢复、CAS 和项目库。差异集中在**四个明确扩展点**（[详见实现参考](implementation.md#四个扩展维度)）：
 
 1. **Workflow**：用原生 `StateGraph` 写新流程图与操作映射；
-2. **Runner**：按 `id@version` 实现插件并通过宿主单独准入（当前 Agent 仅准入 `codex@1`，AGY 尚未开放）；
+2. **Runner**：按 `id@version` 实现插件并通过宿主单独准入（`codex@1` 与 `agy@1` 独立授权，按需提供 [ATIF 2.0 开发轨迹](../design/agent-trajectories.md)）；
 3. **Execution Backend**：实现后端接口对接远程机器或设备队列（当前内置宿主只支持本机进程监管，远程调度仍在规划中）；
 4. **Evaluation**：接入新的受控评测器、数值型 `EvalGate` 或工作流验收规则。
 

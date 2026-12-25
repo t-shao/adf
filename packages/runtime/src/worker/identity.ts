@@ -15,6 +15,11 @@ export function taskIdentity(runId: string, operation: string) {
 /** Content-addressed input index. The task and process receipts remain authoritative. */
 export interface ArchivedContext {
   readonly role: string;
+  readonly trajectory?: {
+    readonly partition: 'development';
+    readonly agentVersion: string;
+    readonly requestedModel?: string;
+  };
   readonly manifestDigest: string;
   readonly nodeDigest: string;
   readonly envelopeDigest: string;

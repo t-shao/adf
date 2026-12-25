@@ -5,10 +5,13 @@ import {
   type ExecStepNode,
 } from '@adf/kernel';
 import { type AgentSession, isAgentSession } from '../execution/session.js';
+import { trajectoryLimit } from '../execution/supervisor.js';
 import type { BlobStore } from '../storage/blob-store.js';
-import type { ReceiptStore } from '../storage/receipt-store.js';
+import { processState, type ReceiptStore } from '../storage/receipt-store.js';
 import { type ArchivedContext, pointerKey, samePointer, taskIdentity } from '../worker/identity.js';
+import { observation } from '../worker/trajectory.js';
 import type { SuccessfulResult } from '../worker/worker-port.js';
+import { admittedAgent } from './runner-identities.js';
 
 /** Scoped to a single host-opened run. Content alone never identifies its producer. */
 export interface ArchiveRef {
@@ -189,6 +192,45 @@ export class RunArchive {
 
   attempt(attemptId: string) {
     return this.read(attemptId);
+  }
+
+  /** Private owner access only. A stopped or failed agent may still have useful observations.
+   * The capture authority is frozen before launch and is never inferred from legacy summaries. */
+  trajectorySource(attemptId: string) {
+    const row = this.receipts.processEvidence(this.runId, attemptId);
+    check(row && attemptId === `attempt-${row.start_intent_id}`);
+    if (!row.binding) return { status: 'unavailable' as const };
+    const context = this.context(attemptId);
+    if (!context) return { status: 'unavailable' as const };
+    if (!context.trajectory) return { status: 'not_captured' as const };
+    const runner = admittedAgent({ id: row.runner_id, version: row.runner_version });
+    check(runner && context.trajectory.partition === 'development');
+    if (!row.supervisor_marker) return { status: 'unavailable' as const };
+    const source = observation(this.blobs, this.receipts, row, row.binding);
+    if (!source) return { status: 'unavailable' as const };
+    const evidence = {
+      runId: this.runId,
+      attemptId,
+      runner,
+      role: context.role,
+      manifestDigest: context.manifestDigest,
+      nodeDigest: context.nodeDigest,
+      envelopeDigest: row.envelope_digest,
+      state: processState(row.phase, row.external_unknown, row.task_state),
+      ...context.trajectory,
+      ...source,
+    };
+    if (source.status !== 'captured')
+      return { status: source.status, bytes: source.bytes, digest: source.digest, evidence };
+    const raw = this.blobs.read(source.digest, trajectoryLimit);
+    check(raw.length === source.bytes);
+    const prompt =
+      source.promptDigest === undefined
+        ? undefined
+        : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+            this.blobs.read(source.promptDigest, trajectoryLimit),
+          );
+    return { status: 'captured' as const, raw, prompt, evidence };
   }
 
   /** Recover only a session explicitly associated with this committed attempt. */

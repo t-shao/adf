@@ -75,6 +75,45 @@ it.each(['shell-exec', 'codex', 'agy'])(
       expect(envelope.toolPermissions?.[id]).toMatchObject({ isolation: 'fixture-agent-no-os' });
       expect(() => plugin.compile({ ...input, frozenToolchainFacts: {} })).toThrow(/version/);
     }
+    if (id === 'agy') {
+      const loginProfile = '11111111-1111-4111-8111-111111111111';
+      const profile = { ...config, loginProfile };
+      expect(plugin.validateConfig(profile, { node })).toEqual([]);
+      for (const conflict of [
+        { browserLogin: true },
+        { mode: 'auto' },
+        { settings: { permissions: {} } },
+      ])
+        expect(plugin.validateConfig({ ...profile, ...conflict }, { node })).not.toEqual([]);
+      for (const agentIsolation of ['none', 'fixture-agent-no-os', 'bubblewrap-landlock']) {
+        expect(() =>
+          plugin.compile({
+            ...input,
+            config: profile,
+            frozenToolchainFacts: { agyVersion: 'fixture', agentIsolation },
+          }),
+        ).toThrow(/Seatbelt/);
+      }
+      for (const agentIsolation of ['seatbelt', 'bubblewrap']) {
+        const facts = { agyVersion: 'fixture', agentIsolation };
+        const approved = { ...input, config: profile, frozenToolchainFacts: facts };
+        expect(() => plugin.compile({ ...approved, runMode: 'production' })).toThrow(/Seatbelt/);
+        expect(() =>
+          plugin.compile({
+            ...approved,
+            frozenToolchainFacts: { ...facts, agyReadRoots: '["/fixture"]' },
+          }),
+        ).toThrow(/extra read roots/);
+        const bound = plugin.compile(approved);
+        expect(bound.toolPermissions?.agy).toMatchObject({
+          loginProfile,
+          isolation: agentIsolation,
+          readRoots: [],
+        });
+        expect(bound.payload.settingsDigest).not.toBe(envelope.payload.settingsDigest);
+        expect(bound).toEqual(plugin.compile(structuredClone(approved)));
+      }
+    }
   },
 );
 
@@ -87,6 +126,10 @@ it('resolves exact versions and keeps registration independent of owner admissio
   expect(resolveRunnerRole({ id: 'shell-evaluator', version: 1 }, grants)).toBe('evaluator');
   expect(agentAdapter(agy)?.plugin).toBe(registry.get(agy));
   expect(resolveRunnerRole(agy, grants)).toBeUndefined();
+  expect(resolveRunnerRole(agy, { agy: { executable: '/fixture' } })).toBe('agent');
+  expect(
+    resolveRunnerRole({ id: 'agy', version: 2 }, { agy: { executable: '/fixture' } }),
+  ).toBeUndefined();
   expect(resolveRunnerRole({ id: 'builtin:router', version: 1 }, grants)).toBeUndefined();
   expect(() => generatorOptions('agy', 'read-only', 'candidate')).toThrow();
   expect(generatorOptions('codex', 'read-only', 'candidate')).toEqual({
@@ -104,7 +147,7 @@ it('resolves exact versions and keeps registration independent of owner admissio
   expect(() => registry.get(next)).toThrow(/Unknown plugin/);
   expect(() => new PluginRegistry([next, next])).toThrow(/Duplicate plugin/);
   expect(reviewAgent({ kind: 'agent_execution', runner: codex })?.id).toBe('codex');
-  expect(reviewAgent({ kind: 'agent_execution', runner: agy })).toBeUndefined();
+  expect(reviewAgent({ kind: 'agent_execution', runner: agy })).toEqual(agy);
 });
 
 it('rejects missing, disabled and mixed agent grants before dispatch', () => {
@@ -128,7 +171,10 @@ it('refuses unregistered toolchains and unsupported grants before launch', () =>
       { agy: { AGY_HOME: 'fixture' } },
       { agy: { executable: '/fixture' } },
     ),
-  ).toThrow(/Unsupported/);
+  ).not.toThrow();
+  expect(() => validateRunnerCredentials({}, { other: { executable: '/fixture' } })).toThrow(
+    /Unsupported/,
+  );
   expect(reviewAgent({ kind: 'agent_execution' })).toBeUndefined();
   expect(
     reviewAgent({ kind: 'agent_execution', runner: { id: 'codex', version: 2 } }),

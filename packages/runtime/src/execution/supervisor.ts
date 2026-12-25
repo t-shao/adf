@@ -171,17 +171,27 @@ export async function waitForGroupStopped(marker: SupervisorMarker): Promise<boo
   return false;
 }
 
+/** Maximum complete CLI event stream per authorized attempt. */
+export const trajectoryLimit = 16 * 1024 * 1024;
+
 export interface SupervisorCommand {
   readonly executable: string;
   readonly args: readonly string[];
   readonly stdin?: string;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
+  /** Host-only authentication. Discard all IO and never seal it as a task result. */
+  readonly authorizationOnly?: true;
+  /** The CLI stream binds the native transcript and supplies the terminal result only. */
+  readonly transcript?: 'antigravity-cli';
   readonly stdoutPath?: string;
   readonly stdoutByteLimit?: number;
   /** Bound and return an optional observation in memory, without a durable raw log. */
   readonly transientStdout?: true;
+  /** Observer only. A terminal JSON result may have its own independent bound. */
+  readonly trajectory?: { readonly limit: number; readonly promptDigest?: string };
   readonly stderrPath?: string;
+  readonly discardStderr?: true;
   readonly timeoutMs?: number;
   readonly graceMs?: number;
 }

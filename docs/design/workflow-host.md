@@ -31,7 +31,7 @@ adf status --data-dir state --policy owner-policy.json
 | [compiler-opt](../../packages/cli/src/templates/compiler-opt.ts) | `generator` 选择 Runner，对应工作流角色 `generate`。`evalSpec` 固定验证器、测试集、参考输出、工具链与指标。可选 `routerThreshold` 控制早停。准备基线与复制胜者也要授权 |
 | [宿主策略](../../packages/runtime/src/policy.ts) | 部署省略或填 `standard`。必填的 `trustedExecution` 按 Runner ID、版本和完整节点的 `nodeDigest` 匹配。可选的 `trustedEvaluators` 额外限制验证器内容摘要，空列表会拒绝所有评测器 |
 
-普通命令使用 `executable`、`args` 和可选的 `timeoutMs`。在选择 Runner 的字段内，Shell 使用 `runner: shell-exec` 和嵌套的 `command`。Codex 使用 `runner: codex`、`prompt` 与匹配授权的 `executable`，见[节点构造器](../../packages/cli/src/templates/workflow.ts)。普通 Shell 不提供 Agent 或 Candidate 的沙箱边界，不能用于直接执行不受信的候选。AGY 和任意图代码均未开放。
+普通命令使用 `executable`、`args` 和可选的 `timeoutMs`。在选择 Runner 的字段内，Shell 使用 `runner: shell-exec` 和嵌套的 `command`。Agent 使用 `runner: codex` 或 `runner: agy`、`prompt` 与匹配授权的 `executable`，见[节点构造器](../../packages/cli/src/templates/workflow.ts)。普通 Shell 不提供 Agent 或 Candidate 的沙箱边界，不能用于直接执行不受信的候选。不允许通过模板注入任意图代码。
 
 **升级后使用全新目录。** 本版清单为 `workflow-manifest.json`（`adf.workflow-manifest/v1`）。回执库通过 SQLite 的 `application_id`（ADFR）和 `user_version`（1）标识格式。旧运行、stdio 服务及实验数据均不自动转换。使用新目录前先核实旧任务及其外部副作用，幂等键不跨目录去重。
 
@@ -252,6 +252,12 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 - 时间线的 `intervalMs` 是相邻检查点的墙钟时间差，含等待审批和中断的时间。缺失时间或时钟回拨时省略。对比候选通过会话内的 `comparisonGroup` 匹配，计算差值时由宿主重新核对。两边都没有经验快照或发布版本时，对应的 `same` 字段为 `null`。
 - 只读查看复用可执行文件指纹。设备、文件身份、大小或时间戳发生变化时重新计算。派发、审批、继续和停止均由宿主重新校验。
 
+### Agent 与开发轨迹
+
+`codex@1` 和 `agy@1` 都能在 `generator`、`diagnose`、`fix` 节点通过审批执行。AGY 使用 `workspace-write`、CLI 沙箱与文件交付。选择[一次浏览器登录](agent-trajectories.md#一次浏览器登录)时，节点与宿主都要授权，并强制逐次确认。macOS 和 Linux 可在各自的宿主上[复用专用登录](agent-trajectories.md#复用本机专用登录)，节点的 `loginProfile` 与私有策略中的 `AGY_PROFILE` 必须相同。复用账号不自动批准执行，也不授予轨迹读取权限。只读内联、动态 Memory、人工建议和可调文本资产仍限 Codex。独立绑定程序、隔离授权、存储范围与按尝试读取的示例见 [ATIF 2.0 开发轨迹](agent-trajectories.md)。
+
+在节点显式设置 `trajectory: development` 且宿主启用 `allowDevelopmentTrajectories: true` 后，审批包含原件采集范围。旧 `archiveSession: true` 与完整采集互斥。新轨迹仅通过受信本机接口读取，浏览器、stdio 和 Memory 均不增加原件入口。
+
 ### Codex 的内联输入与输出
 
 在 Codex 的 `generator`、`diagnose` 或 `fix` 节点显式设置 `archiveSession: true` 可启用本机可见活动留存。该字段进入受信节点摘要，审批展示留存范围。启动仍使用 `--ephemeral`，另加 `--json`。受管进程在内存里最多接收 256 KiB 标准输出，超限不改变退出码。只归档已完成的助手公开消息、命令退出码、修改文件和工具调用的完成状态，最多 100 项和 32 KiB 事件正文。命令参数、工具输入输出和隐藏推理不进入活动记录。消息仍可能复述输入，敏感运行应关闭。活动摘要随成功回执保存，原始事件流不写入标准输出日志或恢复回执。未捕获、截断和恢复时缺失的记录不能用来判定成败。工作台在启用 `task.evidence` 的已核验轮次展示生成或修复活动。具体入口见 [Run Archive](run-archive.md)。
@@ -262,11 +268,11 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 
 本地受管进程达到宿主时间上限时，当前调用会在对账提示中附带 `<runner>_process_timeout`，例如 `codex_process_timeout`。任务仍为 `needs_recovery`，不能据此重新派发。只有进程监控器确认超时才附带此提示。后续对账不保证能恢复当时的临时诊断。
 
-启用 `archiveSession` 后，Codex 异常退出时，宿主从完整的 `turn.failed` 末事件区分工作区路由失败（`codex_workspace_routing_failed`）、服务限流（`codex_rate_limited`）和当前模型不可用（`codex_model_unavailable`）。信号终止、截断或无法识别时使用 `codex_process_failed`。仅有模型目录刷新警告或中途重连不会改变任务判定。诊断只返回固定代码，不转发事件正文或标准错误。
+启用 `archiveSession` 或开发轨迹后，Codex 异常退出时，宿主从完整的 `turn.failed` 末事件区分工作区路由失败（`codex_workspace_routing_failed`）、服务限流（`codex_rate_limited`）和当前模型不可用（`codex_model_unavailable`）。信号终止、截断或无法识别时使用 `codex_process_failed`。仅有模型目录刷新警告或中途重连不会改变任务判定。诊断只返回固定代码，不转发事件正文或标准错误。
 
 ### Agent 授权与审批
 
-- 启动时传入 `--runner-executable codex=/absolute/path/to/codex`，使用真实文件的绝对路径。模板必须指定同一程序，宿主策略须按摘要授权所有步骤，并且只配置 Codex 的调试凭据。状态查询、审批和恢复都要传入同一参数。运行清单绑定策略和可执行文件内容，宿主必须具备真实 Agent 隔离能力。
+- 启动时传入 `--runner-executable codex=/absolute/path/to/codex` 或 `--runner-executable agy=/absolute/path/to/agy`，混用时分别绑定。模板必须指定同一程序，宿主策略须按摘要授权所有步骤，凭据按实际 Runner 分组。状态查询、审批和恢复都要传入同一参数。运行清单绑定策略和可执行文件内容，宿主必须具备真实 Agent 隔离能力。
 - 默认每次调用前暂停。用 `adf status` 查看步骤、模型、权限、提示词、输入端口及信封摘要，核对后使用 `adf decide`，选择 `approve` 或 `reject`。启动前重新编译并比对摘要。批准诊断不代表批准修复，拒绝后结束运行且不派发当前任务。
 - 单次查看的 Inspector 也接受相同的程序参数。工作区与 stdio 由宿主在 profile 中设置 `"runners": {"codex": {"executable": "/absolute/path/to/codex"}}`，请求方无权指定。三个入口共用同一套审批记录和进程监管。评测只接受本次运行中已提交且来源匹配的生成结果。
 

@@ -8,9 +8,10 @@
 | Portable 离线业务测试 | 支持 | 支持 | 支持 |
 | Shell Evaluator 真实候选隔离 | Seatbelt | Bubblewrap + Landlock（Ubuntu 22.04 CI 已验收） | 系统调用不支持时拒绝 |
 | Workflow Host 的 Codex 隔离 | Seatbelt（CI 已验收） | Bubblewrap（Ubuntu 22.04 CI 已验收） | 拒绝 |
+| [AGY 专用登录复用](../design/agent-trajectories.md#复用本机专用登录) | Google 签名和 Seatbelt，已验证两次真实任务 | 指定 Linux x64 / ARM64 构建、Bubblewrap 和 seccomp，已用合成数据验证 | 缺任一能力均拒绝 |
 | Python stdio | 支持 | 支持 | 仅验证可移植流程 |
 
-工作流模板只接受 standard。历史 [trusted-only](trusted-only-deployment.md) 和 [unisolated](unisolated-deployment.md) 不适用于工作流入口。AGY 保留适配器，工作流宿主未开放。每台宿主均需独立预检。
+工作流模板只接受 standard。历史 [trusted-only](trusted-only-deployment.md) 和 [unisolated](unisolated-deployment.md) 不适用于工作流入口。`codex@1` 和 `agy@1` 均需独立授权，AGY 的 Linux 真机登录及工具调用尚待验收。每台宿主均需独立预检。
 
 ## macOS 严格 Candidate 的 Xcode 工具链
 

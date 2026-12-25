@@ -1,20 +1,12 @@
-import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { computeCanonicalDigest as digest, type ExecStepNode } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import {
   admittedAgent,
   admittedRunner,
+  executableFingerprint,
+  type Fingerprints,
   loadHostPolicy,
   MemoryHost,
   type MemoryPolicy,
@@ -36,7 +28,7 @@ import {
 import { TemplateAssets } from './templates/assets.js';
 import { parseWorkflowTemplate, templateBindings } from './templates/registry.js';
 
-export type Fingerprints = Map<string, { version: string; digest: string }>;
+export type { Fingerprints } from '@adf/runtime/host';
 
 export function runnerBindings(runners: RunnerGrants) {
   return bindRunners(runners);
@@ -143,34 +135,6 @@ export function readWorkflow(
   };
 }
 export type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
-
-function executableFingerprint(path: string, cache?: Fingerprints) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const revision = () => {
-      const file = fstatSync(fd, { bigint: true });
-      if (!file.isFile())
-        throw new Error('Agent requires an absolute path to a regular executable');
-      return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('.');
-    };
-    const version = revision();
-    const saved = cache?.get(path);
-    if (saved?.version === version) return saved.digest;
-    const hash = createHash('sha256');
-    const chunk = Buffer.allocUnsafe(1024 * 1024);
-    for (;;) {
-      const bytes = readSync(fd, chunk);
-      if (!bytes) break;
-      hash.update(chunk.subarray(0, bytes));
-    }
-    if (revision() !== version) throw new Error('Agent executable changed during inspection');
-    const digest = hash.digest('hex');
-    cache?.set(path, { version, digest });
-    return digest;
-  } finally {
-    closeSync(fd);
-  }
-}
 
 export interface TaskRegistration {
   readonly config: string;

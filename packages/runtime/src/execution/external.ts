@@ -11,6 +11,7 @@ import {
 import type { Compiler } from '../compiler.js';
 import {
   type AdapterDebugCredentials,
+  type AuthorizationStep,
   agentAdapter,
   agentPrivatePaths,
 } from '../plugins/agent-adapters.js';
@@ -37,6 +38,7 @@ import {
   type SupervisorCommand,
   type SupervisorMarker,
   stopSupervisor,
+  trajectoryLimit,
   verifySupervisor,
   waitForGroupStopped,
 } from './supervisor.js';
@@ -221,7 +223,7 @@ export class ExternalExecution {
     workspace: Workspace,
     spec: ManagedProcessSpec,
     envelope: CompiledEnvelope,
-  ): SupervisorCommand {
+  ): SupervisorCommand & { authorization?: readonly AuthorizationStep[] } {
     if (
       spec.stdin !== undefined &&
       (typeof spec.stdin !== 'string' || Buffer.byteLength(spec.stdin) > MAX_MANAGED_STDIN_BYTES)
@@ -261,6 +263,7 @@ export class ExternalExecution {
     return {
       executable: command?.executable ?? spec.executable,
       args: command?.args ?? spec.args,
+      ...(command?.authorization && { authorization: command.authorization }),
       ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
       cwd: spec.cwdRelative ? workspaceFile(workspace.path, spec.cwdRelative) : workspace.path,
       env: {
@@ -327,19 +330,41 @@ export class ExternalExecution {
         facts.baseline.runMode,
         intent.envelope.toolPermissions?.trustedExecution === true,
       );
-      const command = this.commandFor(facts, workspace, spec, intent.envelope);
+      const { authorization, ...command } = this.commandFor(
+        facts,
+        workspace,
+        spec,
+        intent.envelope,
+      );
       const supervisor =
         this.supervisors.get(this.key(facts, intent)) ??
         (await this.openSession(facts, intent, workspace, signal));
-      // Recheck immediately before sending the command, including subsequent commands.
-      if (signal.aborted || this.row(facts, intent).stop_fence) {
-        throw new Error('Execution fenced before command');
+      const run = async (next: SupervisorCommand) => {
+        // Recheck after the last async operation, immediately before each command.
+        if (signal.aborted || this.row(facts, intent).stop_fence)
+          throw new Error('Execution fenced before command');
+        const result = await supervisor.run(next);
+        if (result.timedOut) this.store.markExternalUnknown(facts.runId, intent.attemptId);
+        return result;
+      };
+      for (const step of authorization ?? []) {
+        const result = await run({
+          ...step,
+          env: command.env,
+          cwd: command.cwd,
+          graceMs: this.graceMs,
+          authorizationOnly: true,
+        });
+        if (result.exitCode !== 0 || result.signal || result.timedOut) return result;
       }
-      const result = await supervisor.run(command);
-      if (result.timedOut) {
-        this.store.markExternalUnknown(facts.runId, intent.attemptId);
-      }
-      return result;
+      if (intent.envelope.toolPermissions?.trajectory !== 'development') return await run(command);
+      const prompt = Buffer.from(spec.stdin ?? intent.envelope.instructions ?? '');
+      const blob = await this.blobs.putBytes(prompt).catch(() => undefined);
+      return await run({
+        ...command,
+        discardStderr: true,
+        trajectory: { limit: trajectoryLimit, ...(blob && { promptDigest: blob.digest }) },
+      });
     } finally {
       this.runningCommands.delete(key);
     }

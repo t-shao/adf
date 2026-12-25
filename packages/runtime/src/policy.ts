@@ -262,6 +262,7 @@ export interface HostPolicy {
   readonly policy: PolicyProvider;
   readonly allowsExecutionNode?: (node: ExecStepNode, blobs: BlobStore | undefined) => boolean;
   readonly debugCredentials: AdapterDebugCredentials;
+  readonly allowDevelopmentTrajectories?: true;
   readonly trustedOnly?: TrustedOnlyPolicy;
   readonly unisolated?: UnisolatedDeployment;
 }
@@ -291,6 +292,7 @@ export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDige
     !Object.keys(raw).every(key =>
       [
         'trustedExecution',
+        'allowDevelopmentTrajectories',
         'trustedEvaluators',
         'debugCredentials',
         'deployment',
@@ -298,6 +300,9 @@ export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDige
         'memory',
       ].includes(key),
     ) ||
+    (raw.allowDevelopmentTrajectories !== undefined &&
+      (raw.allowDevelopmentTrajectories !== true ||
+        (raw.deployment ?? 'standard') !== 'standard')) ||
     (raw.deployment !== undefined &&
       raw.deployment !== 'standard' &&
       raw.deployment !== 'trusted-only' &&
@@ -324,6 +329,8 @@ export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDige
   const allowsExecutionNode = (node: ExecStepNode, blobs: BlobStore | undefined): boolean => {
     if (node.runner.id === 'builtin:router' && node.runner.version === 1) return true;
     if (!trustedNode(node, rules)) return false;
+    if (node.config.trajectory !== undefined && raw.allowDevelopmentTrajectories !== true)
+      return false;
     if (node.config.memory !== undefined) {
       if (!memory) return false;
       try {
@@ -359,6 +366,9 @@ export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDige
     policy,
     allowsExecutionNode,
     debugCredentials,
+    ...(raw.allowDevelopmentTrajectories === true && {
+      allowDevelopmentTrajectories: true as const,
+    }),
     ...(memory === undefined ? {} : { memory }),
     ...(unisolated === undefined ? {} : { unisolated }),
     ...(raw.deployment === 'trusted-only'

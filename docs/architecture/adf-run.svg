@@ -61,8 +61,8 @@
 
   <!-- Left callouts -->
   <rect x="34" y="284" width="414" height="72" rx="12" fill="#fff1d9" stroke="none"/>
-  <text x="241" y="315" fill="#975214" font-size="18" font-weight="700" text-anchor="middle">Codex 授权与建议</text>
-  <text x="241" y="341" fill="#17354d" font-size="14.5" font-weight="400" text-anchor="middle">逐次审批或按预授权范围运行 · 可注入人工建议</text>
+  <text x="241" y="315" fill="#975214" font-size="18" font-weight="700" text-anchor="middle">Codex / AGY 执行授权</text>
+  <text x="241" y="341" fill="#17354d" font-size="14.5" font-weight="400" text-anchor="middle">逐次审批或预授权 · 仅 Codex 支持人工建议</text>
 
   <rect x="34" y="376" width="414" height="72" rx="12" fill="#f2f6f9" stroke="none"/>
   <text x="241" y="407" fill="#466077" font-size="18" font-weight="700" text-anchor="middle">崩溃恢复</text>

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,22 +15,30 @@ import {
   MemoryRun,
   prepareCompilerHoldout,
   ReceiptStore,
+  readDevelopmentTrajectory,
   workflowWorker,
 } from '@adf/runtime/host';
 import { MemorySaver } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
 import { compilerValidation } from '../src/improvement/compiler.js';
+import { withCliArchive } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
 import { Workspace } from '../src/workspace.js';
+import { agyTranscript } from './agy-fixture.js';
 
 function createWorkflow(executable: string, topics: string[]) {
   writeFileSync(
     executable,
     `#!/bin/sh
 if [ "$1" = "--version" ]; then echo 'codex-cli 0.174.0'; exit 0; fi
+if [ "$2" = "--json" ]; then
+  echo '{"type":"thread.started","thread_id":"dev"}'
+  echo '{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"synthetic"}}'
+  echo '{"type":"turn.completed","usage":{"output_tokens":1}}'
+fi
 value=$(cat baseline)
 case "$value $*" in
   dev*|*"omit trailing newline"*) printf '%s' "$value" > candidate ;;
@@ -226,6 +235,107 @@ async function controlledWorker(
   return input;
 }
 
+it.each(['codex', 'agy'] as const)(
+  '[os-agent] [os-candidate] joins %s ATIF to its exact evaluator receipt for local GEPA',
+  async runner => {
+    const root = mkdtempSync(join(tmpdir(), 'adf-trajectory-eval-'));
+    try {
+      const { workflow, config, options } = setup(root);
+      const executable = runner === 'codex' ? workflow.generator.executable : join(root, 'agy');
+      if (runner === 'agy') {
+        writeFileSync(
+          executable,
+          `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "1.5.31"; exit; fi
+cat baseline > candidate
+${agyTranscript}
+`,
+          { mode: 0o700 },
+        );
+      }
+      const traced = {
+        ...workflow,
+        generator: {
+          runner,
+          executable,
+          prompt: workflow.generator.prompt,
+          trajectory: 'development',
+        },
+      };
+      const {
+        evalSpec,
+        threshold: _threshold,
+        ...nodes
+      } = compilerOptExecution(traced, new TemplateAssets({}));
+      const credentials =
+        runner === 'codex' ? { OPENAI_API_KEY: 'synthetic' } : { GEMINI_API_KEY: 'synthetic' };
+      writeFileSync(config, JSON.stringify(traced));
+      writeFileSync(
+        options.policyPath,
+        JSON.stringify({
+          allowDevelopmentTrajectories: true,
+          debugCredentials: { [runner]: credentials },
+          trustedEvaluators: [evalSpec.manifest.verifierDigest],
+          trustedExecution: Object.values(nodes).map(node => ({
+            runner: node.runner,
+            nodeDigest: digest(node),
+          })),
+        }),
+      );
+      const owner = { ...options, runners: { [runner]: { executable } }, runId: 'development' };
+      const start = await executeWorkflowHost({ ...owner, config, action: 'run' });
+      if (!start.approval?.id) throw new Error('Missing approval');
+      await executeWorkflowHost({
+        ...owner,
+        action: 'decide',
+        approval: start.approval.id,
+        decision: 'approve',
+      });
+      await withCliArchive(owner, archive => {
+        const attempts = archive.attempts();
+        const producer = attempts[1]!.attemptId;
+        const evaluator = attempts[2]!.attemptId;
+        const python = process.env.ADF_ATIF_PYTHON ?? join(root, 'missing-python');
+        expect(() =>
+          readDevelopmentTrajectory(archive, producer, {
+            python,
+            evaluationAttemptId: attempts[3]!.attemptId,
+          }),
+        ).toThrow();
+        const view = readDevelopmentTrajectory(archive, producer, {
+          python,
+          evaluationAttemptId: evaluator,
+        });
+        if (!process.env.ADF_ATIF_PYTHON) {
+          expect(view.status).toBe('sdk_unavailable');
+          return;
+        }
+        if (view.status !== 'available') throw new Error(view.status);
+        expect(view.report).toEqual(archive.attempt(evaluator).output('report'));
+        expect(view.report?.evalReport?.generatorEnvelopeDigest).toBe(view.evidence.envelopeDigest);
+        expect(view.report?.evalReport?.metrics.size).toBe(3);
+        expect(view.atif.toString()).not.toContain('private output');
+        const gepa = process.env.ADF_GEPA_PYTHON;
+        if (gepa) {
+          const consumer = fileURLToPath(new URL('./consume_atif.py', import.meta.url));
+          const received = execFileSync(gepa, ['-I', '-B', consumer], {
+            env: {},
+            cwd: root,
+            input: Buffer.concat([Buffer.from(`${JSON.stringify(view.report)}\n`), view.atif]),
+            encoding: 'utf8',
+            timeout: 15000,
+            stdio: ['pipe', 'pipe', 'ignore'],
+          });
+          expect(received.trim()).toBe(createHash('sha256').update(view.atif).digest('hex'));
+        }
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
+
 it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then independently pins it in a new run', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-compiler-rsi-'));
 
@@ -260,6 +370,13 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     await expect(prepareCompilerHoldout({ ...input, memory: writable })).rejects.toThrow(
       /writable/,
     );
+    const generate = {
+      ...nodes.generate,
+      config: { ...nodes.generate.config, trajectory: 'development' },
+    };
+    await expect(
+      prepareCompilerHoldout({ ...input, nodes: { ...nodes, generate } }),
+    ).rejects.toThrow(/capture is forbidden on holdouts/);
     expect(receipts.taskKeys()).toEqual([]);
     const comparison = await prepareCompilerHoldout(input);
     const { rsi } = project;

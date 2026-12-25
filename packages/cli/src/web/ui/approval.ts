@@ -187,7 +187,7 @@ export function agentPreview(agent: AgentPreview, run: RunSummary) {
       : agent.permissions === 'read-only'
         ? '只读访问工作区'
         : agent.permissions;
-  const runner = agent.runner.id === 'codex' ? 'Codex' : agent.runner.id;
+  const runner = agent.runner.id === 'codex' ? 'Codex' : agent.runner.id.toUpperCase();
   const model = agent.model === `${agent.runner.id} default` ? '默认模型' : agent.model;
   const section = el(
     'div',
@@ -201,6 +201,24 @@ export function agentPreview(agent: AgentPreview, run: RunSummary) {
       el('span', '', permission),
     ),
     el('p', 'muted', `将使用${inputs.join('、') || '预设任务资料'}。授权仅对本次调用有效。`),
+    agent.browserLogin &&
+      el(
+        'p',
+        'muted',
+        '本次将在浏览器中登录 Google。AGY 仅在这次尝试中使用临时授权目录，进程停止后清理。',
+      ),
+    agent.loginProfile &&
+      el(
+        'p',
+        'muted',
+        `本次复用 ADF 专用的 AGY 登录（${agent.loginProfile}）。使用新的隔离目录，仅允许文件工具。登录失效时停止。`,
+      ),
+    agent.trajectory === 'development' &&
+      el(
+        'p',
+        'muted',
+        '本次将在本机保留开发轨迹原件。指令、工具参数、返回、错误和 CLI 记录的推理内容可能含敏感信息。超过 16 MiB 时不保留原文。',
+      ),
     agent.archiveSession &&
       el('p', 'muted', '本次将保留助手公开的消息和工具执行状态，供本机复盘。'),
     agent.guidance &&

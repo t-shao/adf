@@ -46,6 +46,8 @@ export async function prepareLocalTrials(
     ![planId, revision].every(id => /^[a-f0-9]{64}$/.test(id))
   )
     throw new Error('Expected a standard owner policy and a frozen validation plan');
+  if (Object.values(roles).some(node => node.config.trajectory !== undefined))
+    throw new Error('Development trajectory capture is forbidden on holdouts');
   validateRunnerCredentials(policy.debugCredentials, runners);
   check();
   const dir = join(policy.memory.directory, 'validation', planId);
@@ -72,9 +74,12 @@ export async function prepareLocalTrials(
   try {
     const checkpointer = openCheckpoints(join(dir, 'graph.sqlite'));
     saver = checkpointer;
+    // The prepared plan can bind additional nodes. Never propagate the development
+    // capture grant to a validation worker, even if it shares the owner's policy.
+    const { allowDevelopmentTrajectories: _capture, ...validationPolicy } = policy;
     const runtime = createLocalWorker(
       createHostCompiler(blobs, runners, memory),
-      policy,
+      validationPolicy,
       blobs,
       receipts,
       runners,

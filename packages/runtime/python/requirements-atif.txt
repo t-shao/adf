@@ -1,0 +1,3 @@
+# Optional local reader only. Keep the SDK, adapter behavior and schema at one revision.
+atif[pydantic] @ git+https://github.com/harbor-framework/atif.git@8fae085020bd737a3fc712cfbcae032cb8433c49#subdirectory=sdks/python
+pydantic==2.14.4

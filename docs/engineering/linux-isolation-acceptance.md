@@ -119,4 +119,4 @@ LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false node benchmarks/workflow-tick
 
 完整矩阵见[原生验证工作流](../../.github/workflows/adf-linux-attributed-eval.yml)。记录宿主、版本、预检及失败用例。不得把缺失能力、跳过或合成夹具计为通过。
 
-旧 12 项及扩展后的 14 项系统检查、三语言结果和试验过程见[固定归档](legacy-archive.md)。2026-12-09 的 [Linux](https://github.com/t-shao/adf/actions/runs/48281171283/job/148223824422) 和 [macOS](https://github.com/t-shao/adf/actions/runs/48279297661/job/148217240300) 记录仅覆盖当时的版本与宿主。上文 AGY 目录描述保留适配器布局，工作流入口尚未开放 AGY。
+旧 12 项及扩展后的 14 项系统检查、三语言结果和试验过程见[固定归档](legacy-archive.md)。2026-12-09 的 [Linux](https://github.com/t-shao/adf/actions/runs/48281171283/job/148223824422) 和 [macOS](https://github.com/t-shao/adf/actions/runs/48279297661/job/148217240300) 记录仅覆盖当时的版本与宿主。上文 AGY 目录描述适配器布局。新增的[工作流准入](../design/agent-trajectories.md)仍需在 Linux 上独立验收真实 AGY 执行。

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   closeSync,
   constants,
@@ -7,6 +8,7 @@ import {
   openSync,
   readSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs';
@@ -244,7 +246,87 @@ function captureBoundedStdout(stream, fd, limit, transient) {
   });
 }
 
+// Keep the CLI's terminal result independent of the optional observation budget.
+// Only the supervisor can open files under the protected .adf-supervisor prefix.
+async function captureTrajectory(stream, fd, spec) {
+  trackPipe(stream);
+  const hash = createHash('sha256');
+  const limit = spec.trajectory.limit;
+  const terminalLimit = spec.stdoutByteLimit ?? 256 * 1024;
+  let bytes = 0;
+  const chunks = [];
+  const header = spec.transcript ? Buffer.alloc(64 * 1024) : undefined;
+  let headerSize = 0;
+  const line = Buffer.alloc(terminalLimit);
+  let used = 0;
+  let ended = false;
+  function observe(chunk) {
+    hash.update(chunk);
+    bytes += chunk.length;
+    if (bytes <= limit) chunks.push(chunk);
+    else chunks.length = 0;
+  }
+  for await (const chunk of stream) {
+    if (header) headerSize += chunk.copy(header, headerSize);
+    else observe(chunk);
+    // Keep exactly the last non-empty NDJSON row, even if earlier rows overflow.
+    let end = chunk.length;
+    while (end && (chunk[end - 1] === 10 || chunk[end - 1] === 13)) end--;
+    if (end) {
+      const newline = chunk.lastIndexOf(10, end - 1);
+      if (newline >= 0 || ended) used = 0;
+      if (used < terminalLimit) chunk.copy(line, used, newline + 1, end);
+      used += end - newline - 1;
+    }
+    ended = end < chunk.length;
+  }
+  const oversized = used > terminalLimit;
+  const tail = line.subarray(0, oversized ? 0 : used);
+  if (spec.stdoutPath && !oversized) writeFileSync(fd, tail);
+  return {
+    text: spec.stdoutPath || oversized ? '' : tail.toString('utf8'),
+    overflow: Boolean(spec.stdoutPath && oversized),
+    async seal(result) {
+      let source;
+      if (header) {
+        const newline = header.indexOf(10);
+        if (newline < 0) return;
+        const { observeAgyTranscript } = await import('../../dist/execution/agy-transcript.js');
+        source = observeAgyTranscript(
+          spec.cwd,
+          header.subarray(0, newline),
+          tail,
+          observe,
+        );
+      }
+      const status = bytes > limit ? 'oversize' : bytes ? 'captured' : 'empty';
+      const path = join(workspace, '.adf-supervisor-stream');
+      const fd = status === 'captured' ? openLog(path) : undefined;
+      try {
+        if (fd !== undefined) {
+          for (const chunk of chunks) writeFileSync(fd, chunk);
+          fsyncSync(fd);
+        }
+        writeDurable(join(workspace, '.adf-supervisor-observation.json'), {
+          ...result,
+          ...source,
+          status,
+          bytes,
+          digest: hash.digest('hex'),
+          promptDigest: spec.trajectory.promptDigest,
+        });
+      } catch (error) {
+        if (fd !== undefined) unlinkSync(path);
+        throw error;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+    },
+  };
+}
+
 async function runCommand(spec) {
+  const startedAt = spec.trajectory ? new Date().toISOString() : undefined;
   const started = performance.now();
   const suffix = commandIndex === 0 ? '' : `-${commandIndex}`;
   commandIndex++;
@@ -259,12 +341,14 @@ async function runCommand(spec) {
       cwd: spec.cwd,
       env: spec.env ?? process.env,
       shell: false,
-      stdio: [
-        spec.stdin === undefined ? 'ignore' : 'pipe',
-        spec.stdoutByteLimit === undefined ? stdout : 'pipe',
-        stderr,
-        'pipe',
-      ],
+      stdio: spec.authorizationOnly
+        ? ['ignore', 'ignore', 'ignore', 'pipe']
+        : [
+            spec.stdin === undefined ? 'ignore' : 'pipe',
+            spec.stdoutByteLimit === undefined && !spec.trajectory ? stdout : 'pipe',
+            spec.discardStderr ? 'ignore' : stderr,
+            'pipe',
+          ],
     });
     let inputFailed = false;
     if (child.stdin) {
@@ -273,9 +357,11 @@ async function runCommand(spec) {
       });
       child.stdin.end(spec.stdin, 'utf8');
     }
-    const captured = child.stdout
-      ? captureBoundedStdout(child.stdout, stdout, spec.stdoutByteLimit, spec.transientStdout)
-      : undefined;
+    const captured = spec.trajectory
+      ? captureTrajectory(child.stdout, stdout, spec)
+      : child.stdout
+        ? captureBoundedStdout(child.stdout, stdout, spec.stdoutByteLimit, spec.transientStdout)
+        : undefined;
     // Attach a rejection handler immediately while waiting for the process tree.
     captured?.catch(() => requestStop());
     const sentinel = child.stdio[3];
@@ -294,11 +380,19 @@ async function runCommand(spec) {
     if (captured) {
       fsyncSync(stdout);
     }
+    const durationMs = performance.now() - started;
+    if (capture?.seal && !captureUncertain) {
+      try {
+        await capture.seal({ ...result, startedAt, durationMs });
+      } catch {
+        // No seal means unavailable evidence, never a reason to change a verdict.
+      }
+    }
     return {
       ...result,
       ...(overflow || inputFailed ? { exitCode: 1 } : {}),
       ...(captureUncertain ? { captureUncertain: true } : {}),
-      durationMs: performance.now() - started,
+      durationMs,
       stdoutPreview: capture?.text ?? preview(stdout),
       ...(spec.transientStdout && capture?.overflow ? { stdoutTruncated: true } : {}),
       stderrPreview: preview(stderr),
@@ -342,7 +436,8 @@ async function runSession(lines) {
     const command = JSON.parse(line);
     lastResult = await runCommand(command);
     process.stdout.write(`${JSON.stringify(lastResult)}\n`);
-    if (command.transientStdout) lastResult.stdoutPreview = '';
+    if (command.stdoutByteLimit || command.trajectory) lastResult.stdoutPreview = '';
+    if (command.authorizationOnly) lastResult = undefined;
     if (stopRequested) {
       return false;
     }

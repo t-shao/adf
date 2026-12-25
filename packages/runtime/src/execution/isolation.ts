@@ -126,6 +126,10 @@ export function seatbeltProfile(request: AgentIsolationRequest): string {
       path => `(deny file-read* file-write* (prefix ${JSON.stringify(path)}))`,
     ),
     ...(request.readOnlyFiles ?? []).map(path => `(deny file-write* ${literal(path)})`),
+    ...(request.temporaryLogin ? ['(deny process-exec (literal "/usr/bin/security"))'] : []),
+    ...(request.noChildProcesses
+      ? ['(deny process-fork)', `(deny process-exec (require-not ${literal(request.executable)}))`]
+      : []),
     ...(request.denyNetwork ? ['(deny network*)'] : []),
   ].join('');
 }
@@ -138,6 +142,8 @@ export function isolatedAgentCommand(request: AgentIsolationRequest): {
   const backend = requireAgentIsolation();
   switch (backend) {
     case 'none':
+      if (request.noChildProcesses)
+        throw new Error('Restricting Agent child processes requires OS isolation');
       // Owner-signed unisolated deployment: no wrapper, so the Agent runs with the
       // Driver OS user and can reach every path that user can.
       return { executable: request.executable, args: request.args };

@@ -15,6 +15,7 @@ import { processState, type ReceiptStore } from '../storage/receipt-store.js';
 import { cancelProcessGroup } from './cancellation.js';
 import { type ArchivedContext, attemptInputs, describeArtifact } from './identity.js';
 import { ReconciliationRequired, TaskWorker } from './task-worker.js';
+import { archiveObservation, clearResult, trajectoryGrant } from './trajectory.js';
 import type {
   BackendTask,
   ExecutionBackend,
@@ -82,7 +83,7 @@ class LocalProcessBackend implements ExecutionBackend {
   }
 
   async cancelRun(runId: string) {
-    await cancelProcessGroup(this.blobs.dataDir, runId, this.store);
+    await cancelProcessGroup(this.blobs, runId, this.store);
     const phase = this.store.cancellation(runId);
     if (!phase) throw new Error('Cancellation fence missing');
     return phase;
@@ -136,10 +137,17 @@ class LocalProcessBackend implements ExecutionBackend {
   ) {
     const { binding, runId, attemptId, envelope, bindings, attributions } = task;
     const intent: StartIntent = { id: binding.key, kind: 'start', attemptId, envelope };
+    const adapter = agentAdapter(envelope.plugin);
+    if (mode === 'submit' && adapter?.checkSession)
+      adapter.checkSession(
+        String(envelope.payload.executable),
+        this.policy.debugCredentials[adapter.scope] ?? {},
+      );
     const context: ArchivedContext | undefined =
       task.role && task.nodeDigest && mode === 'submit'
         ? {
             role: task.role,
+            ...trajectoryGrant(envelope),
             nodeDigest: task.nodeDigest,
             manifestDigest: binding.manifestDigest,
             envelopeDigest: envelope.envelopeDigest,
@@ -181,21 +189,23 @@ class LocalProcessBackend implements ExecutionBackend {
       claim.state === 'new'
         ? await this.external.execute(facts, intent)
         : await this.external.recover(facts, intent, false);
-    if (
-      !result ||
-      result === 'restart' ||
-      result.unknown ||
-      this.store.execution(runId, attemptId)?.external_unknown
-    ) {
+    if (result && result !== 'restart' && envelope.toolPermissions?.trajectory === 'development')
+      await archiveObservation(this.blobs, this.store, runId, attemptId);
+    const current =
+      result && result !== 'restart' ? this.store.execution(runId, attemptId) : undefined;
+    if (!result || result === 'restart' || result.unknown || current?.external_unknown) {
       this.store.markTaskUnknown(binding);
-      if (result && result !== 'restart' && result.timedOut)
+      if (result && result !== 'restart' && result.timedOut) {
+        clearResult(this.blobs, current);
         throw new ReconciliationRequired(envelope.plugin.id);
+      }
       return;
     }
     if (result.result.status === 'failed') {
       // ExternalExecution has confirmed stop. Never persist raw plugin diagnostics.
-      if (this.store.execution(runId, attemptId)?.phase === 'launched') {
+      if (current?.phase === 'launched') {
         this.store.finishProcess(binding, row, { status: 'failed' });
+        clearResult(this.blobs, current);
       } else {
         this.store.markTaskUnknown(binding);
       }
@@ -210,5 +220,6 @@ class LocalProcessBackend implements ExecutionBackend {
       artifacts.push(await describeArtifact(this.blobs, output));
     }
     this.store.finishProcess(binding, row, normalized, artifacts);
+    clearResult(this.blobs, current);
   }
 }

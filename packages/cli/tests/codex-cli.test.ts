@@ -262,7 +262,8 @@ it('rejects invalid, duplicate and unadmitted runner grants before touching stat
     codex: { executable: '/path/with=sign' },
   });
   expect(() => parseRunnerFlags(['codex'])).toThrow(/ID=/);
-  expect(() => parseRunnerFlags(['agy=/fixture'])).toThrow(/Unsupported/);
+  expect(parseRunnerFlags(['agy=/fixture'])).toEqual({ agy: { executable: '/fixture' } });
+  expect(() => parseRunnerFlags(['other=/fixture'])).toThrow(/Unsupported/);
   expect(() => parseRunnerFlags(['codex=/a', 'codex=/b'])).toThrow(/Duplicate/);
   expect(() => runnerBindings(parseRunnerFlags(['codex=relative']))).toThrow(/absolute/);
 });

@@ -35,7 +35,7 @@
 
 1. **读取配置。** 宿主把 YAML 展开成输入、轮数和执行节点。策略按节点摘要授权，可另设验证器摘要白名单。若选用了已发布资产，先解析版本，再核对实际节点。宿主将输入写入 CAS，创建运行清单。
 2. **启动图。** 宿主以 `runId` 作为 LangGraph 的 `thread_id`，使用同步检查点。只有图决定下一条边。业务操作通过 `WorkflowWorker` 提交角色、操作键、节点和输入引用。内置图的选优和条件路由无需启动进程。
-3. **核对执行内容。** 宿主补上运行身份和清单摘要。Compiler 将节点与输入编译为执行信封（`CompiledEnvelope`）。Codex 每次调用前都要预览信封并暂停审批。获批后，TaskWorker 重新编译，比对已批准的摘要，任何变化都会阻止执行。
+3. **核对执行内容。** 宿主补上运行身份和清单摘要。Compiler 将节点与输入编译为执行信封（`CompiledEnvelope`）。Codex 和 AGY 按角色核对执行授权。默认暂停并展示信封供审批，AGY 单次浏览器登录即使有预授权也会暂停。复用[专用登录](../design/agent-trajectories.md#复用本机专用登录)时，审批显示登录标识，仍按现有规则核对角色预授权。获批后，TaskWorker 重新编译，比对已批准的摘要，任何变化都会阻止执行。
 4. **执行并回传。** TaskWorker 查询原任务。新任务由本机后端登记并调用插件，已有任务按回执处理。后端提交前校验结果，TaskWorker 读回后再校验输出。操作层记录产物身份、核对来源，并把引用或评测证据返回图。
 
 ## 内置模板
@@ -52,7 +52,7 @@
 
 ### bug-triage
 
-- `review` 审核诊断，使用 Shell 诊断时也会暂停。它与 Codex 的执行审批相互独立。拒绝任一审批都会以 `rejected` 结束。
+- `review` 审核诊断，使用 Shell 诊断时也会暂停。它与 Codex 或 AGY 的执行审批相互独立。拒绝任一审批都会以 `rejected` 结束。
 - `fix` 接收复现结果、诊断和可选的上轮候选。`verify` 退出码 0 表示 `verified`，1 表示未通过，有剩余轮数才重试。其他普通退出码表示验证器出错，返回 `aborted`，不写验证反馈。
 - **同名终态的含义不同。** 此处 `budget_exhausted` 返回的是最后一次未通过验证的候选，不能把它当成修复成功。见[退出码与旧回执兼容规则](../design/workflow-host.md#修复验证的退出码)。
 
@@ -95,7 +95,7 @@
 | 维度 | 目前可用 | 扩展边界与尚存限制 |
 |---|---|---|
 | 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。[本机适配表](../../packages/cli/src/templates/registry.ts)登记输入、角色、评测与可导出的轮次证据，[宿主执行入口](../../packages/runtime/src/host/graph-session.ts)供内置适配器与[自定义图](../../packages/runtime/tests/graph-session.test.ts)共用。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
-| 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。模板支持 `shell-exec@1`、`shell-evaluator@1` 和显式授权的 `codex@1` | AGY 和内置 Router 有实现，但未获工作流宿主准入。路由由图处理 |
+| 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。模板支持 `shell-exec@1`、`shell-evaluator@1` 和显式授权的 `codex@1`、`agy@1` | AGY 仅支持沙箱内文件输出。内置 Router 未获工作流宿主准入，路由由图处理 |
 | 03 Execution Backend | [WorkerPort](../../packages/runtime/src/worker/worker-port.ts) 提供执行、查询、恢复和整次运行取消。[本机后端](../../packages/runtime/src/worker/local-backend.ts) 监管进程与隔离 | 测试队列只验证契约。生产环境只接入本机，容器、远程节点和设备队列仍在规划中 |
 | 04 Evaluation | [Evaluator](../../packages/plugin-sdk/src/types.ts) 测量，宿主发布 EvaluationReport，[EvalGate](../../packages/experiment/src/gate.ts) 作出采纳决定 | 普通流程与[编译器 Prompt 对照](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)共用证据契约。当前生产适配器为 Shell 验证器，通用历史图分叉仍未开放 |
 
@@ -107,9 +107,11 @@
 
 1. **实现插件。** 按 `id@version` 实现 `validateConfig`、纯函数 `compile` 和 `execute`。可选 `dryRun` 只读，`collectResult` 只恢复结果，禁止重新执行。命令参数、输入资产和输出解析留在插件内。Shell 等普通命令由[注册表](../../packages/runtime/src/plugins/registry.ts)直接登记。
 2. **声明 Agent 的宿主适配。** 在[受信适配器目录](../../packages/runtime/src/plugins/agent-adapters.ts)登记插件、模板能力、凭据作用域、工具链探测、隔离启动与清理路径。编译器冻结工具链事实，执行器按同一版本准备进程，取消路径也按该描述清理。已知 Agent 的未知版本拒绝执行。宿主代码随构建发布，工作流无权加载新适配器或传入启动钩子。
-3. **单独授权。** [准入清单](../../packages/runtime/src/host/runner-identities.ts)固定 Runner 版本和允许的 `memory`、`textAssets` 输入。离线评审只读这份声明。宿主仅为获准使用 Memory 且本次已授权的 Agent 绑定 `withMemory` 适配器。[宿主准入规则](../../packages/runtime/src/host/runner-policy.ts)决定哪些版本可以执行和产生可评测候选。注册 AGY 可以验证、编译其配置，不能获得 Codex 授权。当前 Agent 只准入 `codex@1`。CLI、Inspector 和 stdio 统一按 Runner ID 绑定程序和凭据，见[本机授权与审批](../design/workflow-host.md#agent-授权与审批)。审批身份包含版本，运行清单另绑定路径和文件摘要。
+3. **单独授权。** [准入清单](../../packages/runtime/src/host/runner-identities.ts)固定 Runner 版本和允许的 `memory`、`textAssets` 输入。离线评审只读这份声明。宿主仅为获准使用 Memory 且本次已授权的 Agent 绑定 `withMemory` 适配器。[宿主准入规则](../../packages/runtime/src/host/runner-policy.ts)决定哪些版本可以执行和产生可评测候选。`codex@1` 和 `agy@1` 独立准入，授权不可互换。CLI、Inspector 和 stdio 统一按 Runner ID 绑定程序和凭据，见[本机授权与审批](../design/workflow-host.md#agent-授权与审批)。审批身份包含版本，运行清单另绑定路径和文件摘要。
 
-嵌入运行时使用 `new Compiler(registry, blobs, { toolchains: { codex: { executables: [path] } } })`。每个适配器的 `bind` 独立创建探测与启动函数，工具链只接受显式配置的程序。策略与 Git 验证器分别通过 `policy`、`gitVerifier` 选项传入。启动 Codex 时，TaskWorker 另需 `RunnerGrants` 中的 `{ codex: { executable: path } }` 授权。Shell 与评测器仍需通过宿主节点准入。
+嵌入运行时使用 `new Compiler(registry, blobs, { toolchains: { codex: { executables: [path] } } })`。每个适配器的 `bind` 独立创建探测与启动函数，工具链只接受显式配置的程序。策略与 Git 验证器分别通过 `policy`、`gitVerifier` 选项传入。启动 Agent 时，TaskWorker 另需 `RunnerGrants` 中按 ID 绑定的程序，例如 `{ agy: { executable: path } }`。Shell 与评测器仍需通过宿主节点准入。
+
+[开发轨迹](../design/agent-trajectories.md)在确认停写后封存 Codex 事件流或 AGY 同次会话的原生文件，沿用尝试索引和 CAS。[统一读取器](../../packages/runtime/src/host/trajectory.ts)按需调用 [ATIF SDK](../../packages/runtime/python/atif_trajectory.py)。图、审批、回执和评测均不依赖 Python 转换结果。
 
 新增适配器时扩展 [Runner 合约测试](../../packages/runtime/tests/runner-contract.test.ts)，覆盖无进程编译、摘要稳定、无效配置、版本冲突和拒绝越权。真实隔离、审批、取消与回执恢复仍由完整门禁验证。切换兼容 Agent 应保持图拓扑和评分口径不变。
 

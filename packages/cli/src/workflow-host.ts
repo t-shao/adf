@@ -32,6 +32,18 @@ export type WorkflowOwner = Pick<
   'dataDir' | 'policyPath' | 'runners' | 'runId' | 'checkTask' | 'publishEvidence'
 >;
 
+/** Owner-side archive for a standalone CLI run. A registered task always needs
+ * withRunArchive and its original workspace evidence grant. */
+export async function withCliArchive<T>(
+  owner: Pick<WorkflowOwner, 'dataDir' | 'policyPath' | 'runners'> & { runId: string },
+  project: (archive: RunArchive) => T | Promise<T>,
+): Promise<T> {
+  return new WorkflowInspector().withArchive(owner, (archive, { manifest }) => {
+    if (manifest.task) throw new RpcFault('invalid_params');
+    return project(archive);
+  });
+}
+
 /** Reuse executable digests only while inspecting one local workspace. Writes always hash afresh. */
 export class WorkflowInspector {
   private readonly fingerprints: Fingerprints = new Map();

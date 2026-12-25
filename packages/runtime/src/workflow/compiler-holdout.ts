@@ -30,6 +30,8 @@ export async function prepareCompilerHoldout(input: CompilerHoldoutInput) {
   const { prepareBaseline, generate, evaluate, consumeWinner } = input.nodes;
   const nodes = normalizeJsonValue({ prepareBaseline, generate, evaluate, consumeWinner });
   const { gate, source } = normalizeJsonValue({ gate: input.gate, source: input.source });
+  if (nodes.generate.config.trajectory !== undefined)
+    throw new Error('Development trajectory capture is forbidden on holdouts');
   if (
     !isDigest(controlsDigest) ||
     !isDigest(source.digest) ||

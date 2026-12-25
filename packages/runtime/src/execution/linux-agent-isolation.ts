@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AgentIsolationRequest, IsolationCapability } from './isolation-contract.js';
 
 const bubblewrap = '/usr/bin/bwrap';
@@ -142,9 +143,16 @@ export function linuxAgentArguments(request: AgentIsolationRequest): readonly st
       args.push('--ro-bind', path, path);
     }
   }
-  const files = [request.executable, ...(request.additionalReadFiles ?? [])];
+  // Only the reusable login needs this entry. It applies the process policy
+  // before executing the CLI inside this same mount namespace.
+  const entry = request.noChildProcesses
+    ? [fileURLToPath(new URL('../../dist/agent-no-children', import.meta.url)), request.executable]
+    : [request.executable];
+  const files = [...entry, ...(request.additionalReadFiles ?? [])];
   for (const [index, file] of files.entries()) {
-    if (index > 0 && !lstatSync(file, { throwIfNoEntry: false })) continue; // optional known adapter helper
+    // Only ordinary adapter helpers may be optional.
+    if (!request.noChildProcesses && index > 0 && !lstatSync(file, { throwIfNoEntry: false }))
+      continue;
     const path = canonical(file);
     if (
       !statSync(path).isFile() ||
@@ -170,7 +178,7 @@ export function linuxAgentArguments(request: AgentIsolationRequest): readonly st
     if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe protected Agent input');
     args.push('--ro-bind', path, path);
   }
-  args.push('--remount-ro', '/', '--chdir', workspace, '--', request.executable, ...request.args);
+  args.push('--remount-ro', '/', '--chdir', workspace, '--', ...entry, ...request.args);
   return args;
 }
 

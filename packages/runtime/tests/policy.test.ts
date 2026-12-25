@@ -13,6 +13,13 @@ it('rejects malformed or overbroad policy files without printing credential valu
       null,
       { trustedExecution: [], debugCredentials: { agy: { OPENAI_API_KEY: 'secret-fixture' } } },
       { trustedExecution: [], debugCredentials: { codex: { AGY_HOME: 'secret-fixture' } } },
+      { trustedExecution: [], allowDevelopmentTrajectories: 'true' },
+      {
+        trustedExecution: [],
+        allowDevelopmentTrajectories: true,
+        deployment: 'trusted-only',
+        trustedBundles: [],
+      },
       { trustedExecution: true },
       { trustedExecution: [{ runner: { id: 'shell-exec', version: 1 }, nodeDigest: '*' }] },
       { trustedExecution: [], trustedEvaluators: ['not-a-digest'] },

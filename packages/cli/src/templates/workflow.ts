@@ -1,5 +1,11 @@
 import type { ExecStepNode } from '@adf/kernel';
-import { commandRunner, generatorIds, generatorOptions, withMemory } from '@adf/runtime/host';
+import {
+  commandRunner,
+  generatorIds,
+  generatorOptions,
+  isAgyProfileId,
+  withMemory,
+} from '@adf/runtime/host';
 import type { TemplateAssets } from './assets.js';
 import { choice, object, positiveInteger, string, strings } from './validation.js';
 
@@ -103,11 +109,21 @@ export function generatorNode(
     'permissions',
     'inline',
     'archiveSession',
+    'browserLogin',
+    'loginProfile',
+    'trajectory',
     'executable',
     'model',
     'timeoutMs',
   ]);
   const prompt = string(config.prompt, `${nodeId}.prompt`);
+  if (config.browserLogin !== undefined && (runner !== 'agy' || config.browserLogin !== true))
+    throw new Error('Browser login requires an explicit AGY opt-in');
+  if (
+    config.loginProfile !== undefined &&
+    (runner !== 'agy' || !isAgyProfileId(config.loginProfile) || config.browserLogin)
+  )
+    throw new Error('Choose one AGY login mode and a valid local profile ID');
   const memories = strings(
     config.memories === undefined ? [] : config.memories,
     `${nodeId}.memories`,
@@ -117,6 +133,11 @@ export function generatorNode(
     (runner !== 'codex' || typeof config.archiveSession !== 'boolean')
   )
     throw new Error('Session capture requires a Codex node and an explicit boolean');
+  if (
+    config.trajectory !== undefined &&
+    (config.trajectory !== 'development' || config.archiveSession === true)
+  )
+    throw new Error('Choose development trajectory capture or a legacy summary');
   const inline = config.inline === true;
   if (config.inline !== undefined && typeof config.inline !== 'boolean')
     throw new Error('Expected a boolean inline mode');
@@ -141,6 +162,9 @@ export function generatorNode(
     outputs: { [output]: file },
     outcomes: ['ok'],
     config: {
+      ...(config.browserLogin === true && { browserLogin: true }),
+      ...(config.loginProfile && { loginProfile: config.loginProfile }),
+      ...(config.trajectory === 'development' && { trajectory: 'development' }),
       ...(config.archiveSession === true && { archiveSession: true }),
       promptRef: assets.asset(`${nodeId}-prompt`, 'prompt', prompt),
       memories: memories.map((memory, index) =>
