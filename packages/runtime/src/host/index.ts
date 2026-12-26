@@ -31,9 +31,14 @@ export type {
   TaskStatus,
   WorkerPort,
 } from '../worker/worker-port.js';
-export { createBugTriageGraph } from '../workflow/bug-triage.js';
+export { createBugTriageGraph, previewBugTriage } from '../workflow/bug-triage.js';
 export { prepareCompilerHoldout } from '../workflow/compiler-holdout.js';
-export { type CompilerOptSpec, createCompilerOptGraph } from '../workflow/compiler-opt.js';
+export {
+  type CompilerOptSpec,
+  createCompilerOptGraph,
+  previewCompilerOpt,
+} from '../workflow/compiler-opt.js';
+export { type StepMetadata, stepMetadata } from '../workflow/inspection.js';
 export {
   bugTriageWorkerOperations,
   compilerOptWorkerOperations,

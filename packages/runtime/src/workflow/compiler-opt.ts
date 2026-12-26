@@ -7,6 +7,7 @@ import {
 import { Annotation, type BaseCheckpointSaver, END, START, StateGraph } from '@langchain/langgraph';
 import { ExecutionDeclined } from '../host/review.js';
 import { traceNode } from '../observability/tracing.js';
+import { stepMetadata } from './inspection.js';
 import { compilerKey } from './keys.js';
 
 export { compilerKey };
@@ -102,6 +103,26 @@ export function createCompilerOptGraph(
     readonly start?: { readonly baseline: CompilerArtifact; readonly incumbent: Winner | null };
   } = {},
 ) {
+  return compilerDefinition(() => executor, options.start).compile({
+    checkpointer,
+    ...(options.interruptBeforeEvaluate ? { interruptBefore: ['evaluate'] } : {}),
+    ...(options.interruptAfterPrepare ? { interruptAfter: ['prepare'] } : {}),
+  });
+}
+
+export function previewCompilerOpt() {
+  return compilerDefinition(() => {
+    throw new Error('A preview has no compiler executor');
+  })
+    .compile()
+    .getGraphAsync();
+}
+
+function compilerDefinition(
+  operations: () => CompilerOptExecutor,
+  start?: { readonly baseline: CompilerArtifact; readonly incumbent: Winner | null },
+) {
+  const step = stepMetadata<typeof State.State>();
   return new StateGraph(State)
     .addNode(
       'prepare',
@@ -118,13 +139,17 @@ export function createCompilerOptGraph(
           throw new Error('Invalid compiler optimization specification');
         }
         return {
-          baseline:
-            options.start?.baseline ?? (await executor.prepare(operation(spec, 'prepare', 0))),
+          baseline: start?.baseline ?? (await operations().prepare(operation(spec, 'prepare', 0))),
           iteration: 0,
-          incumbent: options.start?.incumbent ?? null,
+          incumbent: start?.incumbent ?? null,
           endReason: null,
         };
       }),
+      step(
+        start ? 'state' : { worker: 'prepare' },
+        ['spec'],
+        ['baseline', 'iteration', 'incumbent', 'endReason'],
+      ),
     )
     .addNode(
       'generate',
@@ -133,7 +158,7 @@ export function createCompilerOptGraph(
         async ({ spec, iteration, baseline, incumbent }: typeof State.State, span) => {
           const nextIteration = iteration + 1;
           try {
-            const candidate = await executor.generate({
+            const candidate = await operations().generate({
               ...operation(spec, 'generate', nextIteration),
               iteration: nextIteration,
               baseline,
@@ -149,11 +174,16 @@ export function createCompilerOptGraph(
           }
         },
       ),
+      step(
+        { worker: 'generate' },
+        ['spec', 'baseline', 'incumbent', 'iteration'],
+        ['candidate', 'iteration', 'endReason'],
+      ),
     )
     .addNode(
       'evaluate',
       traceNode('evaluate', async ({ spec, iteration, candidate }: typeof State.State, span) => {
-        const evaluation = await executor.evaluate({
+        const evaluation = await operations().evaluate({
           ...operation(spec, 'evaluate', iteration),
           iteration,
           candidate,
@@ -162,6 +192,7 @@ export function createCompilerOptGraph(
         span.setAttribute('adf.outcome', evaluation.hardPassed ? 'passed' : 'hard_gate_failed');
         return { evaluation };
       }),
+      step({ worker: 'evaluate' }, ['spec', 'candidate', 'iteration'], ['evaluation']),
     )
     .addNode(
       'select',
@@ -186,12 +217,17 @@ export function createCompilerOptGraph(
           return { incumbent: best };
         },
       ),
+      step(
+        'state',
+        ['spec', 'candidate', 'evaluation', 'incumbent', 'iteration'],
+        ['incumbent', 'endReason'],
+      ),
     )
     .addNode(
       'consume',
       traceNode('consume', async ({ spec, iteration, incumbent }: typeof State.State) => {
         if (!incumbent) throw new Error('Compiler optimization has no winner');
-        const consumed = await executor.consume({
+        const consumed = await operations().consume({
           ...operation(spec, 'consume', iteration),
           winner: incumbent,
         });
@@ -199,26 +235,23 @@ export function createCompilerOptGraph(
           throw new Error('Consumed compiler winner mismatch');
         return { consumed };
       }),
+      step({ worker: 'consume' }, ['spec', 'incumbent', 'iteration'], ['consumed']),
     )
     .addEdge(START, 'prepare')
     .addEdge('prepare', 'generate')
-    .addConditionalEdges('generate', ({ endReason }) => (endReason ? END : 'evaluate'), [
-      END,
-      'evaluate',
-    ])
+    .addConditionalEdges(
+      'generate',
+      ({ endReason }) => (endReason ? 'generation_declined' : 'candidate_ready'),
+      { generation_declined: END, candidate_ready: 'evaluate' },
+    )
     .addEdge('evaluate', 'select')
     .addConditionalEdges(
       'select',
       ({ endReason }) => {
-        if (endReason === 'no_valid_candidate') return END;
-        return endReason === null ? 'generate' : 'consume';
+        if (endReason === 'no_valid_candidate') return 'no_winner';
+        return endReason === null ? 'next_round' : 'deliver_winner';
       },
-      [END, 'generate', 'consume'],
+      { no_winner: END, next_round: 'generate', deliver_winner: 'consume' },
     )
-    .addEdge('consume', END)
-    .compile({
-      checkpointer,
-      ...(options.interruptBeforeEvaluate ? { interruptBefore: ['evaluate'] } : {}),
-      ...(options.interruptAfterPrepare ? { interruptAfter: ['prepare'] } : {}),
-    });
+    .addEdge('consume', END);
 }

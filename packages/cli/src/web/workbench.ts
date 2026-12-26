@@ -16,12 +16,14 @@ import { type Profile, submissionId, Workspace, type WorkspaceWriter } from '../
 import type { Action, Dashboard, Grants } from './contracts.js';
 import type { ExplorationSubmitter } from './launch.js';
 import { compare, describePreset, detail } from './projection.js';
+import { previewCatalog, type WorkflowPreviewSource } from './workflows.js';
 
 function usesPresetInput(profile: Profile) {
   return !profile.task || Object.keys(profile.task.inputs).length === 0;
 }
 
 export class Workbench {
+  readonly workflows: ReturnType<typeof previewCatalog>;
   private readonly active = new Set<string>();
   private readonly catalog: RunCatalog;
   private readonly workspace?: Workspace;
@@ -31,7 +33,9 @@ export class Workbench {
     readonly grants: Grants,
     private readonly submitter?: ExplorationSubmitter,
     plans: readonly ValidationPlan[] = [],
+    previews: readonly WorkflowPreviewSource[] = [],
   ) {
+    this.workflows = previewCatalog(previews);
     this.catalog = new RunCatalog(scope, this.active);
     if (scope instanceof Workspace) {
       this.workspace = scope;
@@ -179,8 +183,8 @@ export class Workbench {
 
   async compare(left: string, right: string) {
     if (left === right) throw new RpcFault('invalid_params');
-    const first = await this.catalog.inspect(this.catalog.binding(left));
-    const second = await this.catalog.inspect(this.catalog.binding(right));
+    const first = await this.catalog.inspect(this.catalog.binding(left), true);
+    const second = await this.catalog.inspect(this.catalog.binding(right), true);
     return compare(first, second);
   }
 

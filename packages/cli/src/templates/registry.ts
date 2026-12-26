@@ -1,7 +1,14 @@
 import { computeCanonicalDigest as digest, type ExecStepNode } from '@adf/kernel';
-import { type BoundWorkflow, compilerSpec, type RoundReader } from '@adf/runtime/host';
+import {
+  type BoundWorkflow,
+  compilerSpec,
+  previewBugTriage,
+  previewCompilerOpt,
+  type RoundReader,
+} from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import type { RunSummary } from '../analysis/run.js';
+import type { Drawable } from '../analysis/workflow-map.js';
 import type { TemplateAssets } from './assets.js';
 import { bugTriageExecutionNodes } from './bug-triage.js';
 import { compilerOptExecution } from './compiler-opt.js';
@@ -11,6 +18,7 @@ import { parseTemplateYaml } from './yaml.js';
 /** Owner-built adapters. Templates supply parameters, never graph code or routing. */
 const templates = {
   'bug-triage': {
+    preview: previewBugTriage,
     fields: ['reproduce', 'diagnose', 'fix', 'verify'],
     generators: ['diagnose', 'fix'],
     state: false,
@@ -18,6 +26,7 @@ const templates = {
       ({ kind: 'bug-triage', nodes: bugTriageExecutionNodes(raw, assets) }) as const,
   },
   'compiler-opt': {
+    preview: previewCompilerOpt,
     fields: ['generator', 'evalSpec', 'routerThreshold'],
     generators: ['generator'],
     state: true,
@@ -27,6 +36,7 @@ const templates = {
 } satisfies Record<
   BoundWorkflow['steps']['kind'],
   {
+    preview(): Promise<Drawable>;
     fields: string[];
     generators: string[];
     state: boolean;
@@ -34,6 +44,13 @@ const templates = {
   }
 >;
 const kinds = Object.keys(templates) as (keyof typeof templates)[];
+export function templatePreviews() {
+  return kinds.map(id => ({ id, getGraphAsync: templates[id].preview }));
+}
+
+export function isTemplateKind(kind: unknown): kind is keyof typeof templates {
+  return typeof kind === 'string' && Object.hasOwn(templates, kind);
+}
 type Steps = ReturnType<(typeof templates)[keyof typeof templates]['build']>;
 type Extend = (role: string) => ExecStepNode;
 
@@ -94,7 +111,9 @@ export function templateBindings(steps: Steps) {
     workers: [steps.prepareBaseline, generate, evaluate, steps.consumeWinner],
     memory: { generate },
     tools: [toolchain.verifierExecutable],
-    evaluator: evalSpec.digest,
+    // The same EvalSpec can be bound with different auxiliary evaluation
+    // inputs. Keep this comparison identity out of the persisted manifest.
+    evaluator: digest([evalSpec.digest, evaluate]),
     objective: { metric, direction, ...(threshold === undefined ? {} : { target: threshold }) },
     conditions: [
       evalSpec.digest,

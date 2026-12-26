@@ -1,8 +1,9 @@
 import { baseView, type Scalar, type View } from '../../analysis/model.js';
-import type { Analysis, Comparison, Dashboard, RunDetail } from '../contracts.js';
+import type { Analysis, Comparison, Dashboard, RunDetail, WorkflowPreview } from '../contracts.js';
 import { type client, explain, RequestError } from './client.js';
 import { pair } from './compare.js';
 import { decode } from './files.js';
+import { comparisonAvailable } from './language.js';
 import { families } from './lineage.js';
 import { type Filter, preferred } from './lists.js';
 import { currentView } from './results.js';
@@ -10,7 +11,7 @@ import { returnPath, via } from './routes.js';
 import type { Page } from './shell.js';
 
 type Reader = Pick<ReturnType<typeof client>, 'dashboard' | 'compare' | 'read' | 'artifact'> &
-  Partial<Pick<ReturnType<typeof client>, 'learning' | 'analyze'>>;
+  Partial<Pick<ReturnType<typeof client>, 'learning' | 'analyze' | 'workflows'>>;
 export interface Diagnosis {
   text: string;
   ready: boolean;
@@ -21,6 +22,8 @@ export interface Screen {
   page: Page;
   run?: RunDetail;
   comparison?: Comparison;
+  workflows?: WorkflowPreview[];
+  preview?: string;
   report?: Analysis;
   learning?: Awaited<ReturnType<NonNullable<Reader['learning']>>>;
   diagnosis?: Diagnosis;
@@ -75,6 +78,8 @@ function currentSummary(run: RunDetail) {
     releases,
     history,
     executions,
+    flow,
+    trend,
     guidance,
     explore,
     ...summary
@@ -144,6 +149,19 @@ export async function readScreen(
       if (!(error instanceof RequestError && error.status === 400)) throw error;
     }
     return view;
+  }
+  if (!data.single && path === 'workflows' && api.workflows) {
+    const workflows = await api.workflows(signal);
+    const preset = data.presets.find(item => item.revision && item.revision === first);
+    const id =
+      workflows.find(item => item.id === (preset?.workflow ?? first))?.id ?? workflows[0]?.id;
+    const preview = preset?.revision ?? id;
+    return {
+      data,
+      page: 'workflows',
+      workflows,
+      ...(preview && { preview, canonical: `#/workflows/${preview}` }),
+    };
   }
   if (!data.single && path === 'presets') return { data, page: 'presets' };
   if (!data.single && path === 'compare') {
@@ -215,6 +233,7 @@ export function screenKeys(view: Screen, developer: boolean, activeView: View = 
   const { data, page, run, comparison, diagnosis } = view;
   const { runs, ...settings } = data;
   const rows = JSON.stringify([runs, run?.id, settings]);
+  const canCompare = comparisonAvailable(runs);
   const includesRows = ['compare', 'performance', 'results', 'learning'].includes(page);
   const family =
     run && !data.single
@@ -224,7 +243,7 @@ export function screenKeys(view: Screen, developer: boolean, activeView: View = 
     family,
     frame: JSON.stringify([
       page,
-      page === 'learning' && view.canonical,
+      (page === 'learning' || page === 'workflows' || (!developer && canCompare)) && view.canonical,
       view.fromResults,
       view.fromResults && run?.id,
       view.fromResults && view.focusRound,
@@ -235,12 +254,15 @@ export function screenKeys(view: Screen, developer: boolean, activeView: View = 
       data.access,
       data.grants,
       data.presets.length > 0,
+      canCompare,
     ]),
     rows,
     content:
       JSON.stringify([
         run,
         comparison,
+        view.workflows,
+        view.preview,
         view.report,
         view.learning,
         family,

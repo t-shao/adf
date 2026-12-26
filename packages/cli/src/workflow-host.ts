@@ -265,7 +265,11 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
               snapshot,
               history,
               !cancellation && decisionRecorded,
-              { ...inspect, expose },
+              {
+                ...inspect,
+                expose,
+                ...(!inspect.analysis && !inspect.capture && { compiled: state }),
+              },
               policy.memory,
             )
           : undefined,

@@ -76,6 +76,7 @@ export async function executeBoundWorkflow(
     const { gate, snapshot } = state;
     return {
       ...state,
+      getGraphAsync: () => graph.getGraphAsync(),
       result: {
         runId,
         workflow: steps.kind,
@@ -120,6 +121,7 @@ export async function executeBoundWorkflow(
   const { snapshot, gate } = state;
   return {
     ...state,
+    getGraphAsync: () => graph.getGraphAsync(),
     result: {
       runId,
       workflow: steps.kind,

@@ -1,10 +1,17 @@
+import { taskNode } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
-import { inputName, materialName, roleName } from '../src/templates/presentation.js';
-import { finalGeneration } from '../src/templates/registry.js';
+import { visitAncestry } from '../src/analysis/checkpoint-history.js';
+import { historyTrend, rounds } from '../src/analysis/trend.js';
+import { WorkflowTrace } from '../src/analysis/workflow-map.js';
+import { inputIdentity } from '../src/task-request.js';
+import { TemplateAssets } from '../src/templates/assets.js';
+import { compilerOptExecution } from '../src/templates/compiler-opt.js';
+import { inputName, materialName, nodeInfo, roleName } from '../src/templates/presentation.js';
+import { finalGeneration, templateBindings } from '../src/templates/registry.js';
 import type { Experience, RunDetail, StepEvidence } from '../src/web/contracts.js';
 import { compare, detail, summarize, type ViewedRun } from '../src/web/projection.js';
-import { rounds, tickIndexes, tickLabels } from '../src/web/ui/chart.js';
+import { tickIndexes, tickLabels } from '../src/web/ui/chart.js';
 import { insights, pair } from '../src/web/ui/compare.js';
 import { stepState } from '../src/web/ui/detail.js';
 import { inRoundOrder, primaryInsights, readCount } from '../src/web/ui/experience.js';
@@ -23,6 +30,7 @@ import {
 } from '../src/web/ui/language.js';
 import { storageStatus } from '../src/web/ui/learning.js';
 import { filterRuns, preferred } from '../src/web/ui/lists.js';
+import { interval } from '../src/web/ui/measurements.js';
 import {
   feedbackSummary,
   guidance,
@@ -33,7 +41,9 @@ import {
 } from '../src/web/ui/memory-text.js';
 import { activitySummary } from '../src/web/ui/records.js';
 import { changes, diffContext } from '../src/web/ui/rounds.js';
-import { explanation, groups, initialStep, interval } from '../src/web/ui/timeline.js';
+import { explanation, groups, initialStep } from '../src/web/ui/timeline.js';
+import { alignTrend, trendScale } from '../src/web/ui/trend-plot.js';
+import { visits } from '../src/web/ui/workflow-path.js';
 import { inspectHistory } from '../src/workflow-inspection.js';
 
 function snapshot(
@@ -55,6 +65,83 @@ function snapshot(
 async function* history(...events: StateSnapshot[]) {
   yield* events;
 }
+
+it('projects the observed LangGraph path without counting a pending approval or an unrelated branch', async () => {
+  const compiled = {
+    async getGraphAsync() {
+      return {
+        nodes: { analyze: { private: 'host-only' }, review: {}, report: {}, __end__: {} },
+        edges: [
+          { source: 'analyze', target: 'review', data: 'host-only' },
+          { source: 'review', target: 'report', conditional: true },
+          { source: 'report', target: '__end__' },
+        ],
+        drawMermaid: () => 'graph TD',
+      };
+    },
+  };
+  const begin = {
+    ...snapshot('hidden-root', undefined, 'analyze', { code: 'host-only' }),
+    next: ['analyze', 'analyze'],
+  };
+  const review = snapshot('hidden-review', 'hidden-root', 'review');
+  const pending = snapshot('hidden-head', 'hidden-review', 'report');
+  const other = snapshot('hidden-fork', 'hidden-root', 'report');
+  const all = () => history(pending, other, review, begin);
+  const project = async (head: StateSnapshot, load: typeof all) => {
+    const trace = await WorkflowTrace.open(compiled);
+    const complete = await visitAncestry(head, load(), (parent, child) => {
+      trace?.record(parent, child);
+      return true;
+    });
+    return trace?.finish(head, !complete);
+  };
+  const truncated = await project(pending, () => history(pending, review));
+  expect(truncated).toMatchObject({ partial: true, steps: [{ nodes: ['review'] }] });
+  const flow = (await project(pending, all))!;
+  expect(flow).toMatchObject({
+    partial: false,
+    steps: [{ nodes: ['analyze', 'analyze'] }, { nodes: ['review'] }],
+    next: ['report'],
+  });
+  expect(JSON.stringify(flow)).not.toMatch(/hidden-|host-only|checkpoint_id/);
+  const trace = visits(flow, 2);
+  expect(trace.nodes).toEqual(
+    new Map([
+      ['analyze', 2],
+      ['review', 1],
+    ]),
+  );
+  expect(trace.edges).toEqual(new Map([['analyze/review', 1]]));
+  const done = snapshot('final', 'hidden-head', '');
+  const delivered = (await project(done, () => history(done, pending, other, review, begin)))!;
+  expect(visits(delivered, 2).nodes.has('__end__')).toBe(false);
+  expect(visits(delivered, 3).edges.get('report/__end__')).toBe(1);
+  const failed = {
+    async getGraphAsync(): Promise<never> {
+      throw new Error('unavailable');
+    },
+  };
+  expect(await WorkflowTrace.open(failed)).toBeUndefined();
+});
+
+it('aligns unequal searches by the actual round, with no carry forward', () => {
+  const first = { round: 1, metrics: null };
+  const third = { round: 3, metrics: null };
+  const columns = alignTrend([{ points: [first] }, { points: [first, third] }]);
+  expect(columns.map(column => column.round)).toEqual([1, 3]);
+  expect(columns[1]?.points).toEqual([undefined, third]);
+});
+
+it('keeps axis labels legible for near ties and zero', () => {
+  const close = trendScale([0.99543, 0.99894, 1]);
+  expect(new Set(close.labels).size).toEqual(close.ticks.length);
+  const tied = trendScale([1, 1 + Number.EPSILON]);
+  expect(tied.ticks).toEqual([1, 1 + Number.EPSILON]);
+  expect(tied.labels[0]).not.toBe(tied.labels[1]);
+  expect(tied.y(1)).toBeGreaterThan(tied.y(1 + Number.EPSILON));
+  expect(trendScale([0, 0]).y(0)).toBe(99);
+});
 
 it('follows only the observed checkpoint ancestry and omits failed or missing scores', async () => {
   const begin = snapshot('begin', undefined, 'generate');
@@ -199,6 +286,116 @@ function run(id: string, score: number): ViewedRun {
   const summary = summarize({ status, inspection }, { id, title: '索引压缩' }, false, 'session');
   return { status, inspection, summary };
 }
+
+it('shares trend projections across runs without overlaying incompatible or incomplete evidence', () => {
+  const withHistory = (id: string, value: number): ViewedRun => {
+    const view = run(id, value);
+    return {
+      ...view,
+      inspection: {
+        ...view.inspection,
+        history: {
+          partial: false,
+          events: [
+            { stage: 'evaluate', round: 1, result: 'failed', score: -999 },
+            { stage: 'evaluate', round: 2, result: 'passed', score: value },
+            { stage: 'evaluate', round: 3, result: 'passed', score: Number.NaN },
+          ],
+        },
+      },
+    };
+  };
+  const left = withHistory('prior', 100);
+  const right = withHistory('current', 0);
+  const paired = compare(left, right);
+  expect(paired.trends?.[1]).toMatchObject({
+    metrics: [{ unit: '字节', target: 211, direction: 'minimize' }],
+    points: [
+      { round: 1, metrics: { value: null } },
+      { round: 2, metrics: { value: 0 }, selected: true },
+      { round: 3, metrics: { value: null } },
+    ],
+  });
+  const labels = { bytes: { label: '输出大小', unit: 'KiB' } };
+  const incompatible = compare(left, { ...right, summary: { ...right.summary, labels } });
+  expect(incompatible.trends).toBeUndefined();
+  expect(incompatible.delta).toBeUndefined();
+  expect(insights(incompatible)).toContain('单位不同');
+  expect(
+    compare(left, { ...right, inspection: { ...right.inspection, source: 'another input' } })
+      .trends,
+  ).toBeUndefined();
+  const partial = { ...right.inspection.history!, partial: true };
+  expect(
+    compare(left, { ...right, inspection: { ...right.inspection, history: partial } }).trends,
+  ).toBeUndefined();
+  expect(historyTrend(right.summary, partial)?.points.some(point => point.selected)).toBe(false);
+  const complete = right.inspection.history!;
+  for (const chart of [
+    historyTrend({ ...right.summary, delivery: 'failed' }, complete),
+    historyTrend({ ...right.summary, phase: 'cancelled' }, complete),
+    historyTrend(right.summary, { ...complete, rounds: [] }),
+  ])
+    expect(chart?.points.some(point => point.selected)).toBe(false);
+  const scale = trendScale([-Number.MAX_VALUE, 0, Number.MAX_VALUE]);
+  expect(scale.ticks.every(value => Number.isFinite(scale.y(value)))).toBe(true);
+  expect(scale.y(0)).toBeCloseTo(98.5);
+});
+
+it('marks a published winner only when the evidence agrees, even with tied scores', () => {
+  const summary = run('same', 211).summary;
+  const events: StepEvidence[] = [1, 2].map(round => ({
+    round,
+    stage: 'evaluate',
+    result: 'passed',
+    score: 211,
+  }));
+  const evidence = [
+    { round: 2, selected: true, verdict: 'passed' as const, candidate: 'published' },
+  ];
+  const history = { events, rounds: evidence, partial: false };
+  const points = (digest: string) =>
+    historyTrend(summary, history, [{ kind: 'candidate', digest }])?.points;
+  expect(
+    points('published')
+      ?.filter(point => point.selected)
+      .map(point => point.round),
+  ).toEqual([2]);
+  expect(points('different')?.some(point => point.selected)).toBe(false);
+  const inherited = {
+    ...summary,
+    origin: { mode: 'state' as const, parent: 'old', offset: 3, round: 3 },
+  };
+  expect(
+    historyTrend(inherited, { events, partial: false })?.points.some(point => point.selected),
+  ).toBe(false);
+});
+
+it('keeps repair timing and shared node names specific to the workflow', () => {
+  expect(nodeInfo('bug-triage', 'review').label).toBe('确认诊断');
+  expect(nodeInfo('unregistered', 'review').label).toBe('review');
+  const repair = { id: 'case', title: '修复', workflow: 'bug-triage', phase: 'verified' as const };
+  const chart = historyTrend(repair, {
+    partial: false,
+    events: [
+      { stage: 'fix', result: 'completed', round: 1, intervalMs: 0 },
+      { stage: 'verify', result: 'failed', round: 1 },
+      { stage: 'fix', result: 'completed', round: 2, intervalMs: 43 },
+      { stage: 'verify', result: 'passed', round: 2, intervalMs: 37 },
+    ],
+  });
+  expect(chart?.metrics.map(metric => metric.node)).toEqual(['fix', 'verify']);
+  expect(chart?.points).toEqual([
+    { round: 1, metrics: { fix: 0, verify: null }, note: '验证未通过' },
+    { round: 2, metrics: { fix: 43, verify: 37 }, note: '验证通过' },
+  ]);
+  expect(
+    historyTrend(repair, {
+      partial: false,
+      events: [{ stage: 'verify', result: 'passed', round: 1 }],
+    }),
+  ).toBeUndefined();
+});
 
 it('keeps prior rounds separate from the active step and handles a declined retry', () => {
   const events: StepEvidence[] = [
@@ -601,4 +798,57 @@ it('keeps the frozen input relation and names only the reported scenario measure
   );
   expect(sourceLabel('Same input. passed.', 'passed.')).toBe('相同输入');
   expect(sourceLabel('Same input. columns=95, offset=0. passed.', 'passed.', metrics)).toBe('来源');
+});
+
+it('separates evaluator bindings in rankings and overlays even when input bytes are identical', () => {
+  const generator = {
+    runner: 'shell-exec',
+    command: { executable: '/bin/cp', args: ['{{input.baseline}}', '{{output.candidate}}'] },
+  };
+  const evalSpec = {
+    metric: 'bytes',
+    direction: 'minimize',
+    aggregation: 'exact',
+    toolchainVersion: 'fixture',
+    compilerArgs: [],
+    verifierExecutable: '/bin/test',
+    verifier: { text: 'check' },
+    testSet: { text: 'sample' },
+    referenceOutput: { text: 'expected' },
+  };
+  const initial = compilerOptExecution({ generator, evalSpec }, new TemplateAssets({}));
+  function bound(id: string, role: 'generate' | 'evaluate') {
+    const file = {
+      roles: [role],
+      name: 'table',
+      entry: false,
+      kind: 'text',
+      mode: 'snapshot',
+      sha256: 'a'.repeat(64),
+      verified: true,
+    } as const;
+    const source = inputIdentity('source', [file]);
+    const { evaluator } = templateBindings({
+      kind: 'compiler-opt',
+      ...initial,
+      generate: taskNode(initial.generate, 'generate', { table: file }),
+      evaluate: taskNode(initial.evaluate, 'evaluate', { table: file }),
+    });
+    const { status, inspection: base } = run(id, 200);
+    const event = { stage: 'evaluate', round: 1, result: 'passed', score: 200 } as const;
+    const inspection = { ...base, source, evaluator, history: { partial: false, events: [event] } };
+    const summary = summarize({ status, inspection }, { id, title: 'run' }, false, 'test-session');
+    return { status, inspection, summary };
+  }
+  const left = bound('left', 'generate');
+  const right = bound('right', 'evaluate');
+  const result = compare(left, right);
+  expect(result.same.source).toBe(true);
+  expect(result.same.evaluator).toBe(false);
+  expect(result.trends).toBeUndefined();
+  expect(result.delta).toBeUndefined();
+  expect(left.summary.comparisonGroup).not.toBe(right.summary.comparisonGroup);
+  const other = bound('other', 'generate');
+  expect(other.summary.comparisonGroup).toBe(left.summary.comparisonGroup);
+  expect(compare(left, other).trends).toHaveLength(2);
 });

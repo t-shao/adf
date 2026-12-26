@@ -7,7 +7,7 @@ import { FileLock, type RoundEvidence, type RoundSource } from '@adf/runtime/hos
 import { type WorkflowOwner as Owner, WorkflowInspector } from '../workflow-host.js';
 import { Workspace } from '../workspace.js';
 import { analyze, type Observation } from './ability.js';
-import { query, type View } from './model.js';
+import { metricUnit, query, type View } from './model.js';
 import type { Phase, ReportLink, RunSummary } from './run.js';
 
 type Inspected = Awaited<ReturnType<WorkflowInspector['read']>>;
@@ -149,6 +149,7 @@ export function summarize(
           inspection.evaluator,
           objective.metric,
           objective.direction,
+          metricUnit(status.task ?? {}, objective.metric) ?? null,
         ]).slice(0, 24)
       : undefined;
   return {

@@ -1,5 +1,8 @@
 import type { SavedView } from '../analysis/model.js';
 import type { History, RunSummary } from '../analysis/run.js';
+import type { TrendSeries } from '../analysis/trend.js';
+import type { WorkflowBindings } from '../analysis/workflow-bindings.js';
+import type { WorkflowDefinition, WorkflowMap } from '../analysis/workflow-map.js';
 /** JSON boundary. Browser modules import only these types, never host runtime objects. */
 import type { ForkMode, ForkRequest } from '../exploration.js';
 
@@ -20,6 +23,12 @@ export type Grants = Readonly<
   }
 >;
 
+export interface WorkflowPreview {
+  id: string;
+  title?: string;
+  definition?: WorkflowDefinition;
+}
+
 export interface Preset {
   name: string;
   title: string;
@@ -31,6 +40,7 @@ export interface Preset {
   input?: 'file' | 'embedded';
   memory?: boolean;
   pinned?: boolean;
+  bindings?: WorkflowBindings;
   issue?: 'configuration' | 'runner';
 }
 
@@ -96,6 +106,7 @@ export interface Experience {
 }
 
 export interface Output {
+  name?: string;
   kind: 'candidate' | 'report' | 'result';
   digest: string;
 }
@@ -118,6 +129,8 @@ export type Exploration = Pick<ForkRequest, 'mode' | 'round' | 'budget' | 'guida
   key: string;
 };
 export interface RunDetail extends RunSummary {
+  flow?: WorkflowMap;
+  trend?: TrendSeries;
   explore?: { modes: readonly ForkMode[]; maxRounds: number };
   guidance?: Guidance;
   outputs: Output[];
@@ -141,6 +154,7 @@ export interface Comparison {
     releases: boolean | null;
   };
   delta?: number;
+  trends?: [TrendSeries, TrendSeries];
 }
 
 export type { Analysis } from '../analysis/ability.js';

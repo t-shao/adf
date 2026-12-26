@@ -275,12 +275,21 @@ function presetRows(presets: Preset[], open: OpenPreset, enabled: boolean, dialo
             'small',
             'muted',
             preset.workflow
-              ? `${workflowInfo(preset.workflow).name} · 最多 ${preset.limit} 轮${preset.agent ? ' · 逐步授权助手' : ''}`
+              ? `${workflowInfo(preset.workflow).name} · 最多 ${preset.limit} 轮${preset.agent ? ' · 使用助手' : ''}`
               : preset.issue === 'runner'
                 ? '助手未获本机授权，请检查运行配置。'
                 : '预设暂不可用，请检查本机模板和权限文件。',
           ),
         ),
+        !dialog &&
+          preset.revision &&
+          preset.workflow &&
+          link(
+            `workflows/${preset.revision}`,
+            'text-link preview-link',
+            icon('branch', 16),
+            '预览流程',
+          ),
         enabled && preset.revision && pick,
       ),
     );

@@ -4,6 +4,7 @@ import {
   type CompilerOptExecutor,
   type CompilerOptSpec,
   createCompilerOptGraph,
+  previewCompilerOpt,
 } from '../src/workflow/compiler-opt.js';
 import { createCompilerPromptCohort } from '../src/workflow/compiler-prompt-pair.js';
 
@@ -42,6 +43,34 @@ function fixture(scores: readonly number[], hardFailure: readonly number[] = [])
     ),
   };
 }
+
+it('describes inherited preparation as a state update without invoking the worker', async () => {
+  const executor = fixture([]);
+  const graph = createCompilerOptGraph(executor, new MemorySaver(), {
+    start: { baseline: ref('inherited'), incumbent: null },
+    interruptAfterPrepare: true,
+  });
+  const prepared = await graph.invoke({ spec }, config);
+  expect(prepared.baseline.id).toBe('inherited');
+  expect(executor.prepare).not.toHaveBeenCalled();
+  const native = await graph.getGraphAsync();
+  expect(native.nodes.prepare?.metadata).toMatchObject({ adfStep: { kind: 'state' } });
+  const preview = await previewCompilerOpt();
+  expect(preview.nodes.prepare?.metadata).toMatchObject({
+    adfStep: { kind: 'worker', role: 'prepare' },
+  });
+});
+
+it('previews the native compiler topology without invoking an operation or reading a run', async () => {
+  const executor = fixture([]);
+  const graph = createCompilerOptGraph(executor, new MemorySaver());
+  const native = await graph.getGraphAsync();
+  const preview = await previewCompilerOpt();
+  expect(Object.keys(preview.nodes)).toEqual(Object.keys(native.nodes));
+  expect(preview.edges).toEqual(native.edges);
+  expect(preview.drawMermaid()).toBe(native.drawMermaid());
+  for (const operation of Object.values(executor)) expect(operation).not.toHaveBeenCalled();
+});
 
 it('preserves first tied accepted candidate and does not promote hard failure', async () => {
   const executor = fixture([1, 2, 2, 100], [4]);

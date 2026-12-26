@@ -1,12 +1,14 @@
 import type { Dashboard } from '../contracts.js';
 import { help } from './dialogs.js';
 import { button, el, type Icon, icon, iconButton, link, svg } from './elements.js';
+import { comparisonAvailable } from './language.js';
 import { backLabel, fromHere } from './routes.js';
 
 export type Page =
   | 'firstRun'
   | 'results'
   | 'overview'
+  | 'workflows'
   | 'presets'
   | 'run'
   | 'performance'
@@ -16,6 +18,7 @@ export const captions: Record<Page, string> = {
   firstRun: '工作台',
   overview: '运行',
   results: '成果',
+  workflows: '工作流',
   presets: '任务预设',
   run: '任务详情',
   compare: '运行对比',
@@ -27,10 +30,10 @@ let collapsed = false;
 let resultsHome = 'results';
 let libraryHome = 'learning';
 
-function activePage(page: Page, developer: boolean, fromResults: boolean, back?: string): Page {
+function activePage(page: Page, showCompare: boolean, fromResults: boolean, back?: string): Page {
   if (page === 'performance') return 'results';
   if (page === 'run') return fromResults ? 'results' : 'overview';
-  if (page === 'compare' && !developer) return back?.startsWith('run/') ? 'overview' : 'results';
+  if (page === 'compare' && !showCompare) return back?.startsWith('run/') ? 'overview' : 'results';
   return page === 'firstRun' ? 'overview' : page;
 }
 
@@ -57,7 +60,8 @@ export function shell(
 ) {
   const nav = el('nav', 'nav');
   nav.setAttribute('aria-label', '主导航');
-  const active = activePage(page, developer, fromResults, back);
+  const showCompare = developer || comparisonAvailable(data.runs);
+  const active = activePage(page, showCompare, fromResults, back);
   if (page === 'results') resultsHome = location.hash === '#/relations' ? 'relations' : 'results';
   if (
     page === 'learning' &&
@@ -73,8 +77,12 @@ export function shell(
     entry('results', 'daily', resultsHome);
     entry('overview', 'inbox', runPath ? fromHere(runPath) : 'overview');
     if (data.grants.memory) entry('learning', 'opt', libraryHome);
+    entry('workflows', 'branch');
     if (data.presets.length) entry('presets', 'layouts');
-    if (developer) entry('compare', 'compare');
+    if (showCompare) {
+      const target = page === 'compare' ? location.hash.slice(2) : fromHere('compare');
+      entry('compare', 'compare', developer ? 'compare' : target);
+    }
   }
   const options = el('div', 'workspace-options');
   options.popover = 'auto';
