@@ -7,6 +7,7 @@ import { type ArtifactRef, computeCanonicalDigest as digest } from '@adf/kernel'
 import { hostPython } from '@adf/runtime';
 import { stepMetadata } from '@adf/runtime/host';
 import { Annotation, END, interrupt, Send, START, StateGraph } from '@langchain/langgraph';
+import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { handle } from '../src/analysis/catalog.js';
 import {
@@ -312,6 +313,43 @@ it('does not reserve a plain preset key when its adapter is missing, and accepts
   );
   expect(open().runs()).toEqual([]);
   expect((await start('one')).status.status).toBe('waiting_approval');
+});
+
+it('recovers a final unmerged SQLite write from the workbench without repeating the node', async () => {
+  const ran = vi.fn();
+  const { start, open } = fixture({
+    ...example,
+    graph() {
+      return new StateGraph(state)
+        .addNode('finish', () => {
+          ran();
+          return { accepted: true };
+        })
+        .addEdge(START, 'finish')
+        .addEdge('finish', END);
+    },
+    complete: values => ({ status: values.accepted ? 'completed' : 'aborted' }),
+  });
+  const put = SqliteSaver.prototype.put;
+  const failure = vi.spyOn(SqliteSaver.prototype, 'put').mockImplementation(async function (
+    this: SqliteSaver,
+    ...args
+  ) {
+    if (args[1].channel_values.accepted) throw new Error('before commit');
+    return put.apply(this, args);
+  });
+  try {
+    await expect(start('last-write')).rejects.toThrow('before commit');
+  } finally {
+    failure.mockRestore();
+  }
+  const workspace = open();
+  const id = handle(workspace.runs()[0]!);
+  const app = new Workbench(workspace, grants);
+  expect(await app.read(id, true)).toMatchObject({ phase: 'interrupted', canResume: true });
+  await app.act(id, 'resume');
+  expect(await app.read(id, true)).toMatchObject({ phase: 'completed', canResume: false });
+  expect(ran).toHaveBeenCalledOnce();
 });
 
 it('can apply a recorded decision after a failure inside a node with consecutive interrupts', async () => {

@@ -46,7 +46,8 @@ const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
 ```
 
 - `status` 只读。首次 `run` 或在首个检查点前中断的 `resume` 才调用输入工厂。工厂需能重复读取同一份已固定输入。
-- 每个 `interrupt` 请求是带独立 ID、不含 `decision` 字段的 JSON 对象。`decide` 接受当前 `approval` 和 `approve` 或 `reject`。同一节点可依次请求多次。并行中断逐个确认，收齐答复后由 LangGraph 按 ID 恢复，图得到原请求与决定。已提交决定而图尚未推进时，用 `resume` 核对原决定和已应用的答复。冲突或未知写入停止推进。
+- 每个 `interrupt` 请求是带独立 ID、不含 `decision` 字段的 JSON 对象。`decide` 接受当前 `approval` 和 `approve` 或 `reject`。同一节点可依次请求多次。并行中断逐个确认，收齐答复后由 LangGraph 按 ID 恢复，图得到原请求与决定。恢复时，宿主按任务、提问顺序和中断 ID 核对答复，分别读取父图和子图的原生检查点。相同的提问文字不会共用审批。冲突或未知写入停止推进。
+- 决定已提交或节点已写入结果，但最终检查点尚未提交时，用 `resume` 恢复。宿主交由 LangGraph 合并待提交的写入，状态读取不会推进图。
 - 调用方负责授权、运行写锁、清单绑定、预算和受信执行端。外部操作必须使用按操作键核验回执的 Worker。裸图的状态和 `history()` 只供受信进程读取。CLI 的两个内置适配器通过 `executeBoundWorkflow` 使用同一机制，按任务交付前调用 `verifyWorkflowDelivery` 核对候选血缘。客户端不能上传可执行图。
 
 ### 登记本机适配器

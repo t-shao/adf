@@ -18,7 +18,7 @@ export interface GraphSession {
 }
 
 interface GraphConfig {
-  configurable: { thread_id: string };
+  configurable: { thread_id: string; checkpoint_ns?: string };
   durability: 'sync';
   recursionLimit: number;
 }
@@ -65,78 +65,135 @@ function binding(session: GraphSession, value: unknown) {
   return { key: session.runId, inputDigest: digest(value), manifestDigest: session.manifestDigest };
 }
 
-// The saver persists the indexed Command and the task's ordered prefix separately.
-// Only the latter has reached interrupt(). A crash can leave the Command alone.
-async function appliedDecisions(
-  session: GraphSession,
-  checkpointer: BaseCheckpointSaver,
-  config: GraphConfig,
-  snapshot: StateSnapshot,
-) {
-  const tuple = await checkpointer.getTuple(config);
-  const writes = tuple?.pendingWrites?.filter(([, channel]) => channel === '__resume__') ?? [];
-  const tasks = new Map(snapshot.tasks.map(task => [task.id, task]));
-  const pendingIds = new Set(snapshot.tasks.flatMap(task => task.interrupts.map(gate => gate.id)));
+function reconciliation() {
+  return new Error('Approval requires reconciliation; no action was repeated');
+}
+
+// A Command indexes answers by interrupt ID. LangGraph persists the responses seen
+// by interrupt() as an ordered prefix per task, without IDs. Bind each position
+// before delivering the Command so two identical questions can never swap answers.
+function answerPosition(session: GraphSession, task: string, position: number) {
+  const key = digest(['adf.graph-answers/v1', session.runId, task]);
+  const receipt = { ...binding(session, position), key };
+  const revision = String(position);
+  return {
+    read: () => session.receipts.readDecision(receipt, revision),
+    record: (id: string) => session.receipts.recordDecision(receipt, revision, id),
+  };
+}
+
+type Task = StateSnapshot['tasks'][number];
+
+interface Checkpoints {
+  saver: BaseCheckpointSaver;
+  subgraph(namespace: string): Promise<StateSnapshot>;
+}
+
+function childNamespace(snapshot: StateSnapshot, task: Task): string | undefined {
+  if (task.result !== undefined || !task.interrupts.length) return;
+  if (task.state && !('tasks' in task.state)) {
+    const child = task.state.configurable?.checkpoint_ns;
+    if (typeof child === 'string' && child) return child;
+  }
+  // LangGraph 1.8 omits task.state on errors. Look up the same native namespace
+  // before deciding whether the answer reached the failed node or its child.
+  if (task.error) {
+    const parent = snapshot.config.configurable?.checkpoint_ns;
+    return [parent, `${task.name}:${task.id}`].filter(Boolean).join('|');
+  }
+}
+
+async function savedAnswers(session: GraphSession, checkpoints: Checkpoints, head: StateSnapshot) {
   const indexed = new Map<string, string>();
-  const invalid = () => new Error('Approval requires reconciliation; no action was repeated');
-  for (const [id, , values] of writes) {
-    if (tasks.has(id)) continue;
-    if (!Array.isArray(values) || !values.length) throw invalid();
-    // LangGraph can nest the same indexed answer on redelivery of a Command.
-    for (const answer of values.flat(Infinity)) {
-      if (!answer || typeof answer !== 'object' || !('decision' in answer)) throw invalid();
-      const { decision, ...value } = answer;
-      const recorded = session.receipts.readDecision(binding(session, value), id);
-      if (!recorded || recorded !== decision) throw invalid();
-      indexed.set(id, digest(answer));
+  const prefixes = new Map<string, unknown[]>();
+  const tasks: Task[] = [];
+  async function visit(snapshot: StateSnapshot) {
+    const tuple = await checkpoints.saver.getTuple(snapshot.config);
+    const ids = new Set(snapshot.tasks.map(task => task.id));
+    for (const [id, channel, values] of tuple?.pendingWrites ?? []) {
+      if (channel !== '__resume__') continue;
+      if (!Array.isArray(values) || !values.length) throw reconciliation();
+      if (ids.has(id)) {
+        prefixes.set(id, values);
+        continue;
+      }
+      // A redelivered Command may nest copies of the same answer.
+      const answers = values.flat(Infinity);
+      if (!answers.length) throw reconciliation();
+      for (const answer of answers) {
+        if (!answer || typeof answer !== 'object' || !('decision' in answer))
+          throw reconciliation();
+        const { decision, ...value } = answer;
+        const recorded = session.receipts.readDecision(binding(session, value), id);
+        if (!recorded || recorded !== decision) throw reconciliation();
+        indexed.set(id, digest(answer));
+      }
+    }
+    for (const task of snapshot.tasks) {
+      // A subgraph forwards its interrupts to the root, but stores its own prefix.
+      const namespace = childNamespace(snapshot, task);
+      if (namespace) {
+        const child = await checkpoints.subgraph(namespace);
+        if (child.config.configurable?.checkpoint_id) {
+          if (child.config.configurable.checkpoint_ns !== namespace) throw reconciliation();
+          await visit(child);
+          continue;
+        }
+      }
+      tasks.push(task);
     }
   }
-  // A completed sibling can retain its last interrupt while another task asks
-  // a second question. Reserve answers for those exact tasks before matching
-  // any historical prefix. Identical prompt text is not a task identity.
+  await visit(head);
+  return { indexed, prefixes, tasks };
+}
+
+async function resumeAnswers(
+  session: GraphSession,
+  checkpoints: Checkpoints,
+  snapshot: StateSnapshot,
+  approvals: ReturnType<typeof pending>,
+) {
+  const { indexed, prefixes, tasks } = await savedAnswers(session, checkpoints, snapshot);
   const applied = new Set<string>();
-  const earlier: string[] = [];
-  const possible = new Map<string, string>();
-  for (const [id, , answers] of writes) {
-    const task = tasks.get(id);
-    if (!task) continue;
-    if (!Array.isArray(answers)) throw invalid();
-    for (const [position, answer] of answers.entries()) {
-      const identity = digest(answer);
-      const current =
-        position === answers.length - 1
-          ? task.interrupts.find(gate => gate.id && indexed.get(gate.id) === identity)?.id
-          : undefined;
-      if (!current) earlier.push(identity);
-      else if (task.result !== undefined || task.error) applied.add(current);
-      else possible.set(current, identity);
+  const positions = new Map<string, ReturnType<typeof answerPosition>>();
+  for (const task of tasks) {
+    const prefix = prefixes.get(task.id) ?? [];
+    for (const [position, answer] of prefix.entries()) {
+      // Before ordered approvals, a node could have one identified request.
+      const legacy =
+        position === 0 && task.interrupts.length === 1 ? task.interrupts[0]?.id : undefined;
+      const id = answerPosition(session, task.id, position).read() ?? legacy;
+      if (!id || indexed.get(id) !== digest(answer) || applied.has(id)) throw reconciliation();
+      applied.add(id);
+    }
+    for (const gate of task.interrupts) {
+      if (!gate.id) throw reconciliation();
+      // SQLite can retain the previous prefix when the final task writes
+      // include output. An error, in contrast, does not prove completion.
+      if (task.result !== undefined && indexed.has(gate.id)) applied.add(gate.id);
+      positions.set(gate.id, answerPosition(session, task.id, prefix.length));
     }
   }
-  const previous = new Map<string, number>();
-  for (const [id, identity] of indexed) {
-    if (!pendingIds.has(id)) previous.set(identity, (previous.get(identity) ?? 0) + 1);
+  const resume: Record<string, unknown> = Object.create(null);
+  for (const { id, gate, decision } of approvals) {
+    if (applied.has(id)) continue;
+    const position = positions.get(id);
+    // A nested checkpoint can be ahead of the parent interrupt. Ask the graph
+    // to propagate that state without sending a second copy of the answer.
+    if (!position && indexed.has(id)) continue;
+    if (!position) throw reconciliation();
+    position.record(id);
+    resume[id] = { ...(gate.value as object), decision };
   }
-  function consumePrevious(identity: string) {
-    const count = previous.get(identity);
-    if (!count) return false;
-    previous.set(identity, count - 1);
-    return true;
-  }
-  for (const identity of earlier) {
-    if (!consumePrevious(identity)) throw invalid();
-  }
-  for (const [id, identity] of possible) {
-    if (!consumePrevious(identity)) applied.add(id);
-  }
-  if (Array.from(previous.values()).some(count => count > 0)) throw invalid();
-  return applied;
+  return Object.keys(resume).length
+    ? new Command<Record<string, unknown>, never, never>({ resume })
+    : null;
 }
 
 /** A durable decision can precede both the resume write and the next checkpoint. */
 async function resumeCommand(
   session: GraphSession,
-  checkpointer: BaseCheckpointSaver,
-  config: GraphConfig,
+  checkpoints: Checkpoints,
   snapshot: StateSnapshot,
   request: GraphAction,
 ) {
@@ -144,7 +201,9 @@ async function resumeCommand(
   const current = currentGate(approvals);
   if (request.action === 'decide' && (!current || current.id !== request.approval))
     throw new RpcFault('stale_conflict', 'Stale approval');
-  if (!current) return snapshot.next.length ? null : undefined;
+  // getState can project completed task writes before the saver commits the
+  // next checkpoint. Reapply those writes with a null input, never the source.
+  if (!current) return snapshot.tasks.length || snapshot.next.length ? null : undefined;
   if (request.decision) {
     if (request.claimDecision && current.decision)
       throw new RpcFault('stale_conflict', 'Decision already recorded. Resume the run.');
@@ -155,14 +214,7 @@ async function resumeCommand(
   // Parallel interrupts share a superstep. Persist one decision per request and
   // let LangGraph resume all branches together once every interrupt is answered.
   if (approvals.some(item => !item.decision)) return;
-  const applied = await appliedDecisions(session, checkpointer, config, snapshot);
-  const resume: Record<string, unknown> = Object.create(null);
-  for (const { id, gate, decision } of approvals) {
-    if (!applied.has(id)) resume[id] = { ...(gate.value as object), decision };
-  }
-  return Object.keys(resume).length
-    ? new Command<Record<string, unknown>, never, never>({ resume })
-    : null;
+  return resumeAnswers(session, checkpoints, snapshot, approvals);
 }
 
 /** Advance a native compiled graph to its next interrupt or terminal state.
@@ -198,7 +250,15 @@ export async function advanceGraph<Input>(
     await graph.invoke(await initial(), config);
     snapshot = await graph.getState(config);
   } else if (action === 'resume' || action === 'decide') {
-    const command = await resumeCommand(session, checkpointer, config, snapshot, request);
+    const checkpoints: Checkpoints = {
+      saver: checkpointer,
+      subgraph: namespace =>
+        graph.getState({
+          ...config,
+          configurable: { ...config.configurable, checkpoint_ns: namespace },
+        }),
+    };
+    const command = await resumeCommand(session, checkpoints, snapshot, request);
     if (command !== undefined) {
       await graph.invoke(command, config);
       snapshot = await graph.getState(config);

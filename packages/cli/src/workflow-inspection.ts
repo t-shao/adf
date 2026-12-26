@@ -7,7 +7,7 @@ import {
   type RoundSource,
 } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
-import { visitAncestry } from './analysis/checkpoint-history.js';
+import { hasPendingWrites, visitAncestry } from './analysis/checkpoint-history.js';
 import { type RatioMetric, ratioMetric } from './analysis/paired.js';
 import { recordedTrend } from './analysis/recording.js';
 import { type History, type Stage, type StepEvidence, stages } from './analysis/run.js';
@@ -226,7 +226,10 @@ async function inspectGraph(
     at: snapshot.createdAt,
     next: registration ? undefined : next(snapshot),
     ...(registration && {
-      pending: frontier.next.length > 0 || !snapshot.config.configurable?.checkpoint_id,
+      pending:
+        frontier.next.length > 0 ||
+        hasPendingWrites(snapshot) ||
+        !snapshot.config.configurable?.checkpoint_id,
     }),
     ...(activity && { activity }),
     error: snapshot.tasks.some(task => Boolean(task.error)),
