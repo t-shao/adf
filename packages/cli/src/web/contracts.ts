@@ -76,6 +76,7 @@ export interface AgentPreview {
 }
 export type Review =
   | { approval: string; agent: AgentPreview }
+  | { approval: string; request: { title: string; detail: string } }
   | { approval: string; diagnosis: string };
 
 export interface Experience {
@@ -155,6 +156,7 @@ export interface Comparison {
     releases: boolean | null;
   };
   delta?: number;
+  unmatched?: true;
   /** Matched observations, separate from the delta of delivered scores. */
   paired?: {
     label: string;

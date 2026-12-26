@@ -1,0 +1,6 @@
+template: text-export
+revision: v1
+budget:
+  maxIterations: 1
+input:
+  text: "Hello ADF"

@@ -39,14 +39,11 @@ function bind(input: CompilerValidation, cache: Fingerprints) {
     throw new Error('Expected an owner-bound compiler validation');
   const { runners } = profile;
   validateRunnerCredentials(policy.debugCredentials, runners);
-  const registered = readWorkflow(
-    profile.config,
-    profileFiles(profile).source,
-    runners,
+  const registered = readWorkflow(profile.config, profileFiles(profile).source, runners, {
     owner,
-    profile.task,
-    'scope',
-  );
+    task: profile.task,
+    selection: 'scope',
+  });
   if (!('generate' in registered.roles) || !registered.roles.generate.config.memory)
     throw new Error('Expected a registered compiler generator with Memory');
   const node = registered.roles.generate;

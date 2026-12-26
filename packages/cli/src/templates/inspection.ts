@@ -87,7 +87,9 @@ export function presetBindings(
   };
 }
 
-export function runBindings(workflow: Descriptor): WorkflowBindings {
+export function runBindings(
+  workflow: Pick<Descriptor, 'maxIterations' | 'steps'>,
+): WorkflowBindings {
   const { steps, maxIterations: limit } = workflow;
   const workers: Record<string, WorkerBinding> = {};
   if (steps.kind === 'compiler-opt') {
@@ -108,11 +110,12 @@ export function runBindings(workflow: Descriptor): WorkflowBindings {
       },
     };
   }
-  if (steps.kind !== 'bug-triage') throw new Error('Unsupported workflow');
+
   for (const [key, node] of Object.entries(steps.nodes)) if (node) workers[key] = admitted(node);
   return {
     source: 'run',
     limit,
     workers,
+    ...(steps.kind === 'registered' && steps.objective && { objective: steps.objective }),
   };
 }

@@ -1,0 +1,8 @@
+{
+  "trustedExecution": [
+    {
+      "runner": { "id": "shell-exec", "version": 1 },
+      "nodeDigest": "5331ef6b8d92c15563af89cb6b1449aa77e76e782ac53097730e1072f56e9deb"
+    }
+  ]
+}

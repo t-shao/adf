@@ -8,14 +8,22 @@ import {
 } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import { visitAncestry } from './analysis/checkpoint-history.js';
+import { type RatioMetric, ratioMetric } from './analysis/paired.js';
+import { recordedTrend } from './analysis/recording.js';
 import { type History, type Stage, type StepEvidence, stages } from './analysis/run.js';
-import { type Compiled, elapsedBetween, WorkflowTrace } from './analysis/workflow-map.js';
+import {
+  type Compiled,
+  elapsedBetween,
+  type WorkflowMap,
+  WorkflowTrace,
+} from './analysis/workflow-map.js';
 import type { ForkPoint } from './exploration.js';
 import { runBindings } from './templates/inspection.js';
 import { branchLabels } from './templates/presentation.js';
 import { roundInspector, templateBindings } from './templates/registry.js';
 import type { Descriptor, Fingerprints } from './workflow-definition.js';
 import type { WorkflowManifest } from './workflow-directory.js';
+import type { RegisteredWorkflow } from './workflows/registration.js';
 
 export function publishedRound(history: History | undefined, sha: string) {
   return (
@@ -104,10 +112,38 @@ export async function inspectHistory(
   };
 }
 
+/** Custom graphs can reuse a built-in stage name, fan out or join. Do not infer
+ * a built-in verdict, report or role from any of those transitions. */
+async function registeredHistory(
+  head: StateSnapshot,
+  history: AsyncIterable<StateSnapshot>,
+  trace?: WorkflowTrace,
+): Promise<History> {
+  const complete = await visitAncestry(head, history, (parent, child) => {
+    trace?.record(parent, child, iteration(child) || undefined);
+    return true;
+  });
+  return { events: [], partial: !complete };
+}
+
 interface Capture {
   readonly round: number;
   readonly state: boolean;
   record(selection: Pick<ForkPoint, 'round' | 'checkpoint' | 'seed'>): void;
+}
+
+function registeredTrend(
+  flow: WorkflowMap,
+  snapshot: StateSnapshot,
+  definition: RegisteredWorkflow,
+) {
+  try {
+    const series = definition.trend?.(snapshot.values);
+    return series && recordedTrend(series, flow);
+  } catch {
+    // Optional presentation must never block an approval or recovery.
+    return undefined;
+  }
 }
 
 async function inspectGraph(
@@ -116,10 +152,14 @@ async function inspectGraph(
   history?: AsyncIterable<StateSnapshot>,
   proof?: { reader: RoundReader; runId: string; includeSource: boolean; capture?: Capture },
   compiled?: Compiled,
+  registration?: RegisteredWorkflow,
 ) {
   const { steps, maxIterations } = workflow;
   const sources = new Map<number, RoundSource>();
-  const inspector = proof && roundInspector(workflow, proof.reader, proof.runId);
+  const inspector =
+    proof &&
+    steps.kind !== 'registered' &&
+    roundInspector({ ...workflow, steps }, proof.reader, proof.runId);
   const verify =
     proof && inspector
       ? async (checkpoint: StateSnapshot) => {
@@ -144,10 +184,39 @@ async function inspectGraph(
       : undefined;
   const { objective, evaluator } = templateBindings(steps);
   const trace =
-    history && compiled ? await WorkflowTrace.open(compiled, Object.keys(branchLabels)) : undefined;
-  const timeline = history
-    ? await inspectHistory(snapshot, history, objective?.metric, verify, trace)
-    : undefined;
+    history && compiled
+      ? await WorkflowTrace.open(
+          compiled,
+          registration ? registration.publicRoutes : Object.keys(branchLabels),
+          registration?.nodeLabels,
+        )
+      : undefined;
+  // A repeated interrupt can have persisted resume writes and no snapshot.next.
+  // Project only still-interrupted tasks. Do not infer completion from that empty list.
+  const interrupted =
+    registration && !snapshot.next.length
+      ? snapshot.tasks
+          .filter(task => task.interrupts.length && task.result === undefined)
+          .map(task => task.name)
+      : [];
+  const frontier = interrupted.length ? { ...snapshot, next: interrupted } : snapshot;
+  const timeline =
+    history &&
+    (registration
+      ? await registeredHistory(frontier, history, trace)
+      : await inspectHistory(snapshot, history, objective?.metric, verify, trace));
+  const flow = trace &&
+    timeline && { ...trace.finish(frontier, timeline.partial), bindings: runBindings(workflow) };
+  const trend = flow && registration && registeredTrend(flow, snapshot, registration);
+  const current = registration && frontier.next[0];
+  const activity =
+    current && /^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,95}$/u.test(current)
+      ? frontier.next.length > 1
+        ? `并行任务 × ${frontier.next.length}`
+        : registration?.nodeLabels && Object.hasOwn(registration.nodeLabels, current)
+          ? registration.nodeLabels[current]
+          : current
+      : undefined;
   return {
     source: workflow.source.digest,
     evaluator,
@@ -155,15 +224,17 @@ async function inspectGraph(
     limit: maxIterations,
     iteration: iteration(snapshot),
     at: snapshot.createdAt,
-    next: next(snapshot),
+    next: registration ? undefined : next(snapshot),
+    ...(registration && {
+      pending: frontier.next.length > 0 || !snapshot.config.configurable?.checkpoint_id,
+    }),
+    ...(activity && { activity }),
     error: snapshot.tasks.some(task => Boolean(task.error)),
     objective,
     ...(proof && { sources }),
     history: timeline,
-    ...(trace &&
-      timeline && {
-        flow: { ...trace.finish(snapshot, timeline.partial), bindings: runBindings(workflow) },
-      }),
+    ...(flow && { flow }),
+    ...(trend && { trend }),
   };
 }
 
@@ -204,6 +275,15 @@ function taskDetails(manifest: WorkflowManifest, receipts: ReceiptStore) {
   };
 }
 
+function privateMetric(metric: RatioMetric) {
+  try {
+    return ratioMetric(metric);
+  } catch {
+    // Keep delivery readable, but never silently drop invalid samples and compare the rest.
+    return null;
+  }
+}
+
 export async function inspectRun(
   manifest: WorkflowManifest,
   receipts: ReceiptStore,
@@ -211,7 +291,12 @@ export async function inspectRun(
   snapshot: StateSnapshot,
   history: () => AsyncIterable<StateSnapshot>,
   decisionRecorded: boolean,
-  options: InspectionOptions & { expose: boolean; compiled?: Compiled },
+  options: InspectionOptions & {
+    expose: boolean;
+    compiled?: Compiled;
+    registration?: RegisteredWorkflow;
+    metric?: RatioMetric;
+  },
   memoryOwner?: { project: string; directory: string },
 ) {
   const { workflow, task, memory, runId } = manifest;
@@ -239,10 +324,12 @@ export async function inspectRun(
     options.history ? history() : undefined,
     proof,
     options.compiled,
+    options.registration,
   );
   return {
     ...graph,
     ...taskDetails(manifest, receipts),
+    ...(options.metric && { metric: privateMetric(options.metric) }),
     ...(memory &&
       memoryOwner && { memoryDomain: digest([memoryOwner.project, memoryOwner.directory]) }),
     ...(decisionRecorded ? { decisionRecorded: true } : {}),

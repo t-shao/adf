@@ -22,6 +22,7 @@ import {
   workflowOutputs,
 } from './workflow-host.js';
 import { publishedRound } from './workflow-inspection.js';
+import { WorkflowRegistry } from './workflows/registry.js';
 import { submissionId, Workspace } from './workspace.js';
 
 type Params = Readonly<Record<string, unknown>>;
@@ -53,9 +54,15 @@ function text(body: Params, key: string): string {
 }
 
 class WorkflowRpcHandler implements RpcMethodHandler {
-  readonly extensionMethods = extensions;
+  readonly extensionMethods;
   private readonly catalog: RunCatalog;
-  constructor(private readonly workspace: Workspace) {
+  constructor(
+    private readonly workspace: Workspace,
+    private readonly allowCancel: boolean,
+  ) {
+    this.extensionMethods = allowCancel
+      ? { ...extensions, 'workflow.cancel': 'write' as const }
+      : extensions;
     this.catalog = new RunCatalog(workspace);
   }
   async handle(method: string, params: Params, context: RpcContext) {
@@ -71,6 +78,7 @@ class WorkflowRpcHandler implements RpcMethodHandler {
         capabilities: {
           workflow: WORKFLOW_VERSION,
           tasks: 'adf.task/v1',
+          ...(this.allowCancel && { cancellation: 'adf.cancellation/v1' as const }),
           views: 'adf.view/v1',
           analysis: 'adf.analysis/v1',
           guidance: 'adf.guidance/v1',
@@ -133,13 +141,22 @@ class WorkflowRpcHandler implements RpcMethodHandler {
       const { name } = this.workspace.binding(runId);
       return { runId, profile: name };
     }
-    if (!Object.hasOwn(extensions, method)) throw new RpcFault('method_not_found');
+    if (!Object.hasOwn(this.extensionMethods, method)) throw new RpcFault('method_not_found');
     const runId = text(params, 'runId');
     const { owner } = this.workspace.binding(runId);
-    if (method === 'workflow.status' || method === 'workflow.resume') {
+    if (
+      method === 'workflow.status' ||
+      method === 'workflow.resume' ||
+      method === 'workflow.cancel'
+    ) {
       only(params, ['runId']);
       return executeWorkflowHost({
-        action: method === 'workflow.status' ? 'status' : 'resume',
+        action:
+          method === 'workflow.cancel'
+            ? 'cancel'
+            : method === 'workflow.status'
+              ? 'status'
+              : 'resume',
         ...owner,
       });
     }
@@ -196,24 +213,28 @@ class WorkflowRpcHandler implements RpcMethodHandler {
 }
 
 /** Process-owner supplied configuration only. No listener, uploads or remote policy mutation. */
-export async function serveStdio(args: readonly string[]): Promise<number> {
+export async function serveStdio(
+  args: readonly string[],
+  workflows = new WorkflowRegistry(),
+): Promise<number> {
   const { values } = parseArgs({
     args: [...args],
     options: {
       registry: { type: 'string' },
       'data-dir': { type: 'string' },
+      'allow-cancel': { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
   if (values.help) {
-    process.stdout.write('adf serve-stdio --registry FILE --data-dir DIR\n');
+    process.stdout.write('adf serve-stdio --registry FILE --data-dir DIR [--allow-cancel]\n');
     return 0;
   }
   if (!values.registry || !values['data-dir'])
     throw new Error('serve-stdio requires --registry and --data-dir');
-  const workspace = await Workspace.open(values['data-dir'], values.registry, true);
+  const workspace = await Workspace.open(values['data-dir'], values.registry, true, workflows);
   await new StdioRpcTransport(
-    new RpcServer(new WorkflowRpcHandler(workspace)),
+    new RpcServer(new WorkflowRpcHandler(workspace, values['allow-cancel'] === true)),
     process.stdin,
     process.stdout,
   ).serve();

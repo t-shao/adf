@@ -4,7 +4,7 @@
 
 ## Workflow Host CLI
 
-第一次使用可从[本机审批示例](quickstart.md)开始。构建后在仓库根目录用 `node packages/cli/dist/bin.js` 代替下文的 `adf`。本页只适用于两个内置模板。[工单脚本](../../benchmarks/workflow-ticket-import/langgraph/README.md)使用独立的 `--resume` 参数。
+第一次使用可从[本机审批示例](quickstart.md)开始。构建后在仓库根目录用 `node packages/cli/dist/bin.js` 代替下文的 `adf`。外部工作流请将 `adf` 替换成[所有者登记了图的启动程序](#登记本机适配器)。[工单脚本](../../benchmarks/workflow-ticket-import/langgraph/README.md)使用独立的 `--resume` 参数。
 
 先准备模板与独立的宿主策略。下例假设使用 Shell 节点，`state` 路径尚不存在。宿主会在已有父目录下创建仅当前用户可访问的运行目录。
 
@@ -15,7 +15,7 @@ adf status --data-dir state --policy owner-policy.json
 
 | 看到的状态 | 下一步 |
 |---|---|
-| `waiting_approval` | 核对诊断或 Agent 执行内容，取当前 `approval.id`。用 `adf decide --data-dir state --policy owner-policy.json --approval ID --outcome approve` 批准，或将结果改成 `reject`。决定会直接推进图 |
+| `waiting_approval` | 核对诊断或 Agent 执行内容，取当前 `approval.id`。用 `adf decide --data-dir state --policy owner-policy.json --approval ID --outcome approve` 批准，或将结果改成 `reject`。并行请求全部答复后推进图 |
 | `pending` | 先确认原执行进程是否仍在工作。原宿主退出后，用 `adf resume --data-dir state --policy owner-policy.json` 继续。尚未作出的审批仍需人工决定 |
 | `cancel_requested` / `cancel_needs_recovery` | 已禁止推进。按[取消步骤](#查看和取消)再次核实停写 |
 | 模板终态或 `cancelled` | 检查[终态含义](../architecture/implementation.md#内置模板)和产物。新任务使用新目录 |
@@ -26,7 +26,7 @@ adf status --data-dir state --policy owner-policy.json
 
 | 配置 | 约束 |
 |---|---|
-| 公共字段 | `template`、`input`、`budget.maxIterations` 必填。输入在 `{text: ...}` 与 `{path: ...}` 中二选一，相对路径以模板所在目录为准。轮数为 1 至 64。可省略 `runMode` 或填 `debug`，`parameters` 仅允许空对象 |
+| 公共字段 | `template`、`input`、`budget.maxIterations` 必填。输入在 `{text: ...}` 与 `{path: ...}` 中二选一，相对路径以模板所在目录为准。轮数为 1 至 64。可省略 `runMode` 或填 `debug`，内置模板的 `parameters` 仅允许空对象。登记的外部工作流还要求 `revision`，由所有者定义 `parameters` 的内容 |
 | [bug-triage](../../packages/cli/src/templates/bug-triage.ts) | `reproduce` 和 `verify` 直接填命令，`diagnose` 和 `fix` 选择 Runner。诊断后有独立人工审核 |
 | [compiler-opt](../../packages/cli/src/templates/compiler-opt.ts) | `generator` 选择 Runner，对应工作流角色 `generate`。`evalSpec` 固定验证器、测试集、参考输出、工具链与指标。可选 `routerThreshold` 控制早停。准备基线与复制胜者也要授权 |
 | [宿主策略](../../packages/runtime/src/policy.ts) | 部署省略或填 `standard`。必填的 `trustedExecution` 按 Runner ID、版本和完整节点的 `nodeDigest` 匹配。可选的 `trustedEvaluators` 额外限制验证器内容摘要，空列表会拒绝所有评测器 |
@@ -46,16 +46,36 @@ const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
 ```
 
 - `status` 只读。首次 `run` 或在首个检查点前中断的 `resume` 才调用输入工厂。工厂需能重复读取同一份已固定输入。
-- 每个检查点支持一个带身份的中断。请求是没有 `decision` 字段的 JSON 对象。`decide` 要求当前 `approval` 和 `approve` 或 `reject`。图得到原请求与决定。决定已提交而图尚未推进时，`decisionRecorded` 为真，使用 `resume` 核对原决定。冲突或未知写入停止推进。
+- 每个 `interrupt` 请求是带独立 ID、不含 `decision` 字段的 JSON 对象。`decide` 接受当前 `approval` 和 `approve` 或 `reject`。同一节点可依次请求多次。并行中断逐个确认，收齐答复后由 LangGraph 按 ID 恢复，图得到原请求与决定。已提交决定而图尚未推进时，用 `resume` 核对原决定和已应用的答复。冲突或未知写入停止推进。
 - 调用方负责授权、运行写锁、清单绑定、预算和受信执行端。外部操作必须使用按操作键核验回执的 Worker。裸图的状态和 `history()` 只供受信进程读取。CLI 的两个内置适配器通过 `executeBoundWorkflow` 使用同一机制，按任务交付前调用 `verifyWorkflowDelivery` 核对候选血缘。客户端不能上传可执行图。
 
 ### 登记本机适配器
 
-嵌入方可直接使用自己的原生图。要让同一流程也能由 Python、CLI 和工作台调用，当前版本在构建宿主时登记适配器。本机内置 `compiler-opt` 和 `bug-triage`。
+要在 CLI、Python 和工作台运行自己的 LangGraph 图，使用独立的 JS/TS 入口登记 [RegisteredWorkflow](../../packages/cli/src/workflows/registration.ts)。[文本导出示例](../../examples/registered-workflow/README.md)可以直接运行。仓库自带的 `adf` 保持原有的两个模板。
 
-- 在[运行时](../../packages/runtime/src/host/bound-run.ts)绑定原生图、受信操作、预算、审批和交付证明。执行逻辑只放在图和工作流代码中。
-- 在[本机适配表](../../packages/cli/src/templates/registry.ts)声明允许的模板字段、角色与可选分支能力。从绑定后的节点得到需要核验的命令、评测条件和轮次证据。模板和客户端均不能传入模块路径。已有任务的节点顺序、摘要和回执约定保持不变。
-- 用户定义的元数据、指标名、展示单位和视图不要求新增适配器。工作台按宿主返回的事实展示成果和建议。只给已知流程补充本地化名称和步骤提示，未知标识原样保留。
+```ts
+import { executeCli } from "@adf/cli"
+import { workflow } from "./my-workflow.js"
+
+process.exitCode = await executeCli(process.argv.slice(2), { workflows: [workflow] })
+```
+
+已有的工作台宿主也可调用 `serveWorkbench(args, { workflows, histories, previews })`。`workflows` 提供可运行图和预览，`histories` 提供独立的只读快照，`previews` 只提供图。可运行图与同名历史记录共存。不要给同一 ID 重复注册预览。旧快照不会因此取得审批、恢复、产物读取或重跑权限。
+
+**接入和恢复**
+
+- 登记代码在宿主进程内执行，拥有该进程的权限。只加载所有者审查过的模块。配置、RPC 和网页均不接收可执行模块路径。每个宿主实例只允许一个同名版本，不能覆盖内置模板。
+- 在 YAML 中用 `template` 和 `revision` 选择已登记的实现。清单保存版本、参数和准入后的节点，按摘要绑定运行。重启时使用同一入口。缺少登记或版本不一致会拒绝恢复。`revision` 是所有者的版本承诺，建议用不可变构建摘要，保留能打开旧运行的版本。框架不会自动检测同名同版本的代码改动。
+- `bind(parameters, assets)` 校验参数并返回角色到执行节点的映射。列举预设时，本地文件只分配不透明引用。不要用其内容或摘要决定执行器与授权。无外部任务时可以省略。所有者通过 `initial` 传入已固定的源文件引用、轮数预算与参数。图自行实现业务停止条件。可选状态字段 `iteration` 表示已用轮数，必须是预算范围内的非负整数。
+- `graph(operations)` 返回原生 `StateGraph`。预览和执行使用同一工厂，宿主在运行时注入持久化检查点。图构造、`bind`、读取和投影均应无外部副作用。分支、并行与循环仍由 LangGraph 调度。`nodeLabels`、`publicRoutes` 和 [stepMetadata](../../packages/runtime/src/host/index.ts) 仅描述公开名称、分支和节点的输入输出。
+- 节点用 `operations.execute({ role, key, inputs })` 调用已绑定执行器。每个逻辑操作使用稳定的独立键。`resources()` 提供运行归档与产物读写。复用现有授权、Agent 审批、隔离和取消规则。按需捕获 `@adf/runtime/host` 的 `ExecutionDeclined`，在图中明确拒绝分支。
+- `operations.confirm({ title, detail })` 以布尔值返回人工选择。已有原生 `interrupt` 的图可以通过 `review` 投影公开标题和正文。重复进入节点时保持提问顺序，副作用必须可按键重放。
+
+**结果和证据**
+
+- `complete(values, evidence)` 在终态和每次重新读取时核验业务证据。无文件的正常完成返回 `completed`。其余未交付终态可选 `rejected`、`aborted`、`no_valid_candidate`。`verified` 要求至少一个输出，用 `{ role, key, port }` 指向已成功提交的执行回执。宿主核对角色、节点、端口和文件摘要。`outputs[0]` 是主交付物。
+- `objective` 声明指标、方向和可选目标，`score` 来自交付验证。`trend(values)` 只返回允许公开的轮次和指标。`ratioMetric` 可随已验证结果提供逐样本正数读数，样本 ID 和原始配对表留在宿主。样本、单位或方向不匹配时仅并列展示。
+- 默认按输入、工作流版本、参数、绑定节点与执行程序指纹判断可比性。若只有生成策略在变，`evaluation(parameters)` 可明确列出评测角色和其余固定条件。遗漏评测条件会令结果失去可比性。重跑从新运行开始。内置模板的历史轮次证明和 `task.explore` 不会自动套用在自定义图上。
 
 ### 本机 stdio
 
@@ -65,7 +85,7 @@ const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
 adf serve-stdio --registry profiles.json --data-dir service
 ```
 
-服务根目录保存 `stdio-receipts.sqlite` 和 profile 绑定。实际运行位于 `service/runs/<runId>`。stdio 没有取消方法，需要从 CLI 或工作台操作时使用该运行子目录与原 profile 对应的策略和程序绑定。重复提交或审批仅在原记录已完成时复用响应，收到 `driver_busy` 时先对账，勿更换幂等键重发。
+服务根目录保存 `stdio-receipts.sqlite` 和 profile 绑定。实际运行位于 `service/runs/<runId>`。启动时显式传入 `--allow-cancel` 才会声明 `capabilities.cancellation = adf.cancellation/v1` 并开放 `workflow.cancel`。Python 使用 `Client.local(..., allow_cancel=True)`。重复提交或审批仅在原记录已完成时复用响应，收到 `driver_busy` 时先对账，勿更换幂等键重发。
 
 ### 按任务绑定输入
 
@@ -103,6 +123,7 @@ adf serve-stdio --registry profiles.json --data-dir service
 adf describe --registry registry.json --profile bytecode
 adf submit --registry registry.json --data-dir state --request request.json
 adf status --registry registry.json --data-dir state --run-id ID
+adf decide --registry registry.json --data-dir state --run-id ID --approval ID --outcome approve --idempotency-key KEY
 adf resume --registry registry.json --data-dir state --run-id ID
 ```
 

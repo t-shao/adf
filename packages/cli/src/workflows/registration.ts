@@ -1,0 +1,122 @@
+import type { ArtifactRef, ExecStepNode } from '@adf/kernel';
+import type {
+  advanceGraph,
+  BlobStore,
+  RunArchive,
+  SucceededWorkerStep,
+  WorkflowWorker,
+} from '@adf/runtime/host';
+import type { BaseCheckpointSaver } from '@langchain/langgraph';
+import type { RatioMetric } from '../analysis/paired.js';
+import type { TrendSeries } from '../analysis/trend.js';
+import type { WorkflowBindings } from '../analysis/workflow-bindings.js';
+import type { Compiled } from '../analysis/workflow-map.js';
+import type { TemplateAssets } from '../templates/assets.js';
+import type { Config } from '../templates/validation.js';
+
+export interface WorkflowInput {
+  readonly runId: string;
+  readonly source: ArtifactRef;
+  readonly maxIterations: number;
+  readonly parameters: Readonly<Config>;
+}
+
+export interface WorkflowReview {
+  title: string;
+  detail: string;
+}
+
+/** Scoped evidence for custom verifiers. The archive can resolve only this run's attempts. */
+export interface WorkflowEvidence extends WorkflowInput {
+  readonly manifestDigest: string;
+  readonly archive: RunArchive;
+  readonly read: BlobStore['read'];
+}
+
+export interface WorkflowResources extends WorkflowEvidence {
+  readonly putBytes: BlobStore['putBytes'];
+  readonly recordIdentity: WorkflowWorker['recordIdentity'];
+}
+
+/** A graph can select a bound role, never a runner, executable, policy or storage directory. */
+export interface WorkflowOperations {
+  execute(step: {
+    role: string;
+    key: string;
+    inputs: Readonly<Record<string, ArtifactRef>>;
+  }): Promise<SucceededWorkerStep>;
+  /** Available in a node, never during a preview. */
+  resources(): WorkflowResources;
+  confirm(request: WorkflowReview): boolean;
+}
+
+export interface WorkflowOutput {
+  role: string;
+  key: string;
+  port: string;
+  name?: string;
+  kind?: 'result' | 'report' | 'candidate';
+}
+
+export type WorkflowCompletion =
+  | { status: 'completed' | 'rejected' | 'aborted' | 'no_valid_candidate' }
+  | {
+      status: 'verified';
+      outputs: readonly WorkflowOutput[];
+      score?: number;
+      /** Verified per-sample readings. Only aggregate comparisons leave the host. */
+      ratioMetric?: RatioMetric;
+    };
+
+type Runnable = Parameters<typeof advanceGraph<Config>>[0] & Compiled;
+type Workers = Readonly<Record<string, ExecStepNode>>;
+
+/** Trusted code in the owner's entry point. Only the data returned by bind is persisted.
+ * The same StateGraph factory is used for preview, execution and inspection. */
+export interface RegisteredWorkflow {
+  readonly id: string;
+  readonly revision: string;
+  readonly title?: string;
+  readonly publicRoutes?: readonly string[];
+  readonly nodeLabels?: Readonly<Record<string, string>>;
+  readonly objective?: WorkflowBindings['objective'];
+  bind?(parameters: Readonly<Config>, assets: TemplateAssets): Workers;
+  /** Optional narrower comparison scope. Include every evaluator role and non-worker condition. */
+  evaluation?(parameters: Readonly<Config>): {
+    roles: readonly string[];
+    conditions: Readonly<Config>;
+  };
+  graph(operations: WorkflowOperations): {
+    compile(options: { checkpointer?: BaseCheckpointSaver }): Runnable;
+  };
+  initial?(input: WorkflowInput): Config | Promise<Config>;
+  review?(value: unknown, values: Readonly<Config>, evidence: WorkflowEvidence): WorkflowReview;
+  complete(values: Readonly<Config>, evidence: WorkflowEvidence): WorkflowCompletion;
+  trend?(values: Readonly<Config>): TrendSeries | undefined;
+}
+
+/** JSON-only part of a registered workflow. No function or package locator in the manifest. */
+export interface RegisteredSteps {
+  kind: 'registered';
+  id: string;
+  revision: string;
+  parameters: Config;
+  nodes: Workers;
+  executables?: Readonly<Record<string, string>>;
+  evaluation?: ReturnType<NonNullable<RegisteredWorkflow['evaluation']>>;
+  objective?: NonNullable<WorkflowBindings['objective']>;
+}
+
+export function workflowId(steps: RegisteredSteps | { kind: 'bug-triage' | 'compiler-opt' }) {
+  return steps.kind === 'registered' ? steps.id : steps.kind;
+}
+
+function unavailable(): never {
+  throw new Error('Workflow operations require a running graph');
+}
+
+export const previewOperations: WorkflowOperations = Object.freeze({
+  execute: unavailable,
+  resources: unavailable,
+  confirm: unavailable,
+});

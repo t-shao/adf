@@ -9,6 +9,7 @@ export type Phase =
   | 'publishing'
   | 'interrupted'
   | 'uncertain'
+  | 'completed'
   | 'verified'
   | 'target_met'
   | 'budget_exhausted'
@@ -31,6 +32,7 @@ export interface RunSummary extends Facts {
   rerunOf?: string;
   decisionRecorded?: boolean;
   stage?: Stage;
+  activity?: string;
   limit?: number;
 }
 

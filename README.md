@@ -39,6 +39,7 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 | 体验多任务自主运行、历史探索与跨任务工作台 | [自主运行与工作台示例](examples/autonomous-runs/README.md) · [原生编译优化示例](examples/native-compiler/README.md) | 确定性演示无需模型账号；Apple Silicon 另提供真实 Codex + Hindsight 算子优化示例 |
 | 不用模型账号，跑通一次导入和验证 | [工单导入](#快速上手) | 仓库自带的独立示例，输出 `report.json` |
 | 审核诊断后再修复，或迭代优化算子代码 | [本机 Workflow Host](docs/design/workflow-host.md) | `bug-triage` 或 `compiler-opt` 模板，支持 CLI、stdio 和本机工作台 |
+| 在 CLI、Python 和工作台运行自己的 LangGraph 图 | [外部工作流示例](examples/registered-workflow/README.md) · [接入契约](docs/design/workflow-host.md#登记本机适配器) | 受信宿主登记图，复用运行、审批、恢复和回放 |
 | 编写新流程，或在自己的宿主内执行 | [StateGraph 示例](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) · [宿主基础库 API](packages/runtime/src/host/index.ts) | JS/TS 定义图，宿主负责授权、审批和持久化 |
 | 用历史结果改进后续运行与稳定资产 | [Memory 与 Recall](docs/design/workflow-memory.md) · [RSI 资产发布](docs/design/workflow-rsi.md) | 按角色冻结经验，或由受信宿主做独立测试集对照并发布 Prompt / Skill |
 

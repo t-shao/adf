@@ -45,12 +45,13 @@ export function pair(runs: RunSummary[], current?: string, reference?: string) {
   return left ? { left: left.id, right: right.id } : undefined;
 }
 
-export function insights({ left, right, delta, same, paired, trends }: Comparison) {
+export function insights({ left, right, delta, same, paired, trends, unmatched }: Comparison) {
+  if (unmatched) return '样本或测量口径无法逐一匹配，仅并列展示。';
+  if (paired) {
+    const value = paired.ratio.toLocaleString('zh-CN', { maximumSignificantDigits: 5 });
+    return `${paired.label} · 对照相对基准 ${value}×`;
+  }
   if (left.recording) {
-    if (paired) {
-      const value = paired.ratio.toLocaleString('zh-CN', { maximumSignificantDigits: 5 });
-      return `${paired.label} · 对照相对基准 ${value}×`;
-    }
     if (trends) return '两条记录来自同一对照组，按轮次对齐。';
     if (left.workflow !== right.workflow) return '工作流不同，仅并列展示。';
     if (same.source === null) return '缺少对比条件，仅并列展示。';
@@ -77,7 +78,7 @@ export function insights({ left, right, delta, same, paired, trends }: Compariso
     return '目标指标或优化方向不同，无法计算可比的差值。';
   if (metricUnit(left) !== metricUnit(right)) return '指标单位不同，仅并列展示两次运行的成绩。';
   if (delta === undefined) return '两次运行都交付有效成绩后，才能计算差值。';
-  if (delta === 0) return `两次运行的最佳${metricName(right)}相同。`;
+  if (delta === 0) return `两次运行的${metricName(right)}相同。`;
   return `对照运行的${changeInScore(right, delta, left.score)}。`;
 }
 
@@ -201,7 +202,7 @@ function comparisonTable({ left, right }: Comparison) {
     row('记录摘要', run => run.recording?.note ?? '—');
   if (right.objective || left.objective) {
     row('目标', run => (run.objective ? `${metricName(run)}${goal(run)}` : '—'));
-    row('最佳成绩', run => (run.score === undefined ? '—' : measure(run)));
+    row('交付成绩', run => (run.score === undefined ? '—' : measure(run)));
   }
   if (left.strategy || right.strategy) {
     row('方案摘要', run =>
@@ -290,11 +291,13 @@ export function comparePage(data: Dashboard, result?: Comparison, back?: string)
   );
   const branch = right.origin?.parent === left.id || left.origin?.parent === right.id;
   const { paired } = result;
+  const bars = scoreBars(result);
   const finding = el(
     'section',
     'compare-result',
     el('h2', 'summary-sentence', insights(result)),
-    scoreBars(result),
+    paired && bars && el('p', 'muted', metricName(right)),
+    bars,
     el(
       'p',
       'muted',

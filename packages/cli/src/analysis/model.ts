@@ -62,7 +62,7 @@ export const baseView: View = {
 };
 
 export function outcome(run: Facts) {
-  if (run.phase === 'recorded') return 'recorded';
+  if (run.phase === 'recorded' || run.phase === 'completed') return run.phase;
   if (['pending', 'publishing', 'starting'].includes(run.phase)) return 'running';
   if (
     [

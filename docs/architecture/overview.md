@@ -54,7 +54,8 @@ ADF 纵向分为五层：前两层负责接入和宿主管控，后三层拆为�
 2. **02 宿主管控层（Host）**：重点区分图中的上下两块——
    - **`@adf/runtime/host` 是宿主基础库（SDK）**：打包了策略加载、权限校验、图会话入口（`advanceGraph`）、`RunArchive`、执行器创建、内置图工厂以及 Memory/RSI 接口，本身不是独立运行的程序；
    - **`Workflow Host`（位于 `@adf/cli`）是基于该基础库搭好的官方内置宿主**：负责读 YAML 模板、管理 stdio 的 `profile` 登记、多任务工作区、历史分支探索与审批取消，供 CLI / Python / 浏览器工作台开箱即用；
-   - 如果你要在自有 JS/TS 程序里编排自定义流程图、对接新执行后端，或深度定制 RSI 闭环，只需**跳过 CLI 直接调用 `@adf/runtime/host`** 组装自己的受信宿主。
+   - 自有 JS/TS 入口可[登记外部 StateGraph](../design/workflow-host.md#登记本机适配器)，复用 CLI、Python、工作台、审批和回执。工作流包负责业务路由和结果核验，宿主负责版本绑定、执行授权和交付物核对。
+   - 需要对接新执行后端或定制宿主时，可直接调用 `@adf/runtime/host` 组装自己的受信宿主。
    - 无论哪种方式，核心原则不变：**调用方只能选任务或已登记的 profile，宿主决定权限**——客户端无权指定任意可执行文件、凭据、记忆目录或放宽隔离。
 3. **03 编排与资产层（Workflow & Assets）**：左侧 LangGraph `StateGraph` 负责条件分支、轮次上限、审批暂停以及从已完成轮次发起的[历史探索分支](../design/workflow-host.md#历史探索)（`artifact` / `state` 模式），操作层负责衔接输入输出、生成去重编号并核对产物来源；右侧 `Memory` 和 `ProjectRsi` 负责冻结历史经验快照、筛选有效做法并管理资产的 `stable` 稳定指向、历史版本与撤销。
 4. **04 执行与验收层（Execution & Eval）**：`TaskWorker` 在启动进程前核对授权与待跑内容摘要，本机后端监管进程并调用 `Shell`、`Codex`、`AGY` 或评测器插件。**Agent 与待测候选代码分别运行在独立的 OS 沙箱中**（Linux 为 Bubblewrap 与 Bubblewrap + Landlock，macOS 为 Seatbelt）。开启记忆时，Codex 通过**本机只读 MCP** 按编号调取详情或获授权的归档原件。右侧 A/B 对照直接复用左侧同套图与隔离评测器，支持数值型 `EvalGate` 与工作流自定义验收规则。
