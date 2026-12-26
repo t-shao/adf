@@ -2,6 +2,7 @@
 
 export { Compiler } from '../compiler.js';
 export { isAgyProfileId } from '../execution/agy-toolchain.js';
+export { parseEvalManifest } from '../execution/eval-manifest.js';
 export type { AgentSession, SessionEvent } from '../execution/session.js';
 export { executableFingerprint, type Fingerprints } from '../execution/trusted-executables.js';
 export { withWorkflowOtel } from '../observability/otel.js';

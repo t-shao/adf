@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import { admittedRunner, type RunnerGrants } from '@adf/runtime/host';
 import { choice } from './templates/validation.js';
 import { executeWorkflowHost } from './workflow-host.js';
+import { WorkflowRegistry } from './workflows/registry.js';
 
 const usage =
   'adf run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
@@ -26,7 +27,10 @@ export function parseRunnerFlags(flags: readonly string[] = []): RunnerGrants {
   return Object.fromEntries(runners);
 }
 
-export async function executeWorkflowCli(args: readonly string[]): Promise<number> {
+export async function executeWorkflowCli(
+  args: readonly string[],
+  workflows = new WorkflowRegistry(),
+): Promise<number> {
   const parsed = parseArgs({
     args: [...args],
     allowPositionals: true,
@@ -65,6 +69,7 @@ export async function executeWorkflowCli(args: readonly string[]): Promise<numbe
     outcome === undefined ? undefined : choice(outcome, 'outcome', ['approve', 'reject'] as const);
   const result = await executeWorkflowHost({
     action,
+    workflows,
     policyPath,
     dataDir: parsed.values['data-dir'],
     ...(config === undefined ? {} : { config }),

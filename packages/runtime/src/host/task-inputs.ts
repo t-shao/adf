@@ -20,6 +20,8 @@ import {
 } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import { workspaceFile } from '../execution/capabilities.js';
+import { isEvaluator } from '../plugins/evaluators.js';
+import { normalizeSafeRelative } from '../plugins/process-envelope.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { openedPath } from '../storage/paths.js';
 import { gitFiles } from './task-git.js';
@@ -258,11 +260,13 @@ export function taskNode(node: ExecStepNode, role: string, ports: TaskPorts): Ex
   if (!entries.length) return node;
   if (node.config.inline === true)
     throw new Error('Inline Agent cannot mount additional task files');
+  if (entries.some(([name]) => Object.hasOwn(node.inputs, `task_${name}`)))
+    throw new Error('A task input cannot replace an existing worker port');
   const added = Object.fromEntries(
     entries.map(([name]) => [`task_${name}`, { kind: 'file' as const, required: true }]),
   );
   const paths = Object.fromEntries(
-    entries.map(([name]) => [`task_${name}`, destination(name, role === 'evaluate')]),
+    entries.map(([name]) => [`task_${name}`, destination(name, isEvaluator(node.runner))]),
   );
   return {
     ...node,
@@ -273,31 +277,39 @@ export function taskNode(node: ExecStepNode, role: string, ports: TaskPorts): Ex
 
 /** Only the requested binding can materialize a tree or owner reference. No host path is mounted. */
 export function taskMaterializer(inputs: readonly TaskInput[], blobs: BlobStore) {
-  const paths = new Map<string, { input: TaskInput; port: string; ref: ArtifactRef }>();
-  for (const input of inputs) {
-    const ref = taskArtifact(input);
-    if (input.entry) paths.set('source', { input, port: 'source', ref });
-    for (const role of input.roles)
-      paths.set(destination(input.name, role === 'evaluate'), {
-        input,
-        port: `task_${input.name}`,
-        ref,
-      });
-  }
-  return (bindings: readonly Binding[], sha256: string, dest: string, workspace: string) => {
-    const expected = paths.get(dest);
-    if (!expected) return false;
-    const { input, port, ref } = expected;
-    if (
-      ref.digest !== sha256 ||
-      !bindings.some(
-        binding =>
-          binding.consumerPort === port &&
-          binding.ref.id === ref.id &&
-          binding.ref.digest === sha256,
-      )
-    )
-      return false;
+  const sources = new Map(
+    inputs.map(input => {
+      const ref = taskArtifact(input);
+      return [ref.id, { input, ref }];
+    }),
+  );
+  return (
+    bindings: readonly Binding[],
+    sha256: string,
+    dest: string,
+    workspace: string,
+    inputFiles?: Readonly<Record<string, string>>,
+  ) => {
+    // The compiled inputFiles map is part of the admitted node. An external
+    // graph can bind the entry to another port or to a nested path.
+    const binding = bindings.find(({ consumerPort, ref }) => {
+      if (ref.digest !== sha256) return false;
+      const source = sources.get(ref.id);
+      if (!source || source.ref.digest !== sha256) return false;
+      const { input } = source;
+      const auxiliary = consumerPort === `task_${input.name}` && input.roles.length > 0;
+      if (!input.entry && !auxiliary) return false;
+      if (inputFiles) {
+        if (!Object.hasOwn(inputFiles, consumerPort)) return false;
+        const path = inputFiles[consumerPort];
+        return path === dest || normalizeSafeRelative(path) === dest;
+      }
+      return auxiliary
+        ? dest === destination(input.name, false)
+        : consumerPort === 'source' && dest === 'source';
+    });
+    if (!binding) return false;
+    const { input } = sources.get(binding.ref.id)!;
     function write(path: string, expected: string) {
       const resource = input.resource;
       const bytes = resource

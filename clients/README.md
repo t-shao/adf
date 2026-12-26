@@ -14,13 +14,16 @@ frame limit. It does not negotiate an IR version. The Python client checks
 
 - `workflow.submit` takes `profile` and `idempotencyKey`. Profiles with a [task contract](../docs/design/workflow-host.md#按任务绑定输入) also accept `inputs`, `metadata` and `budget` when `capabilities.tasks == "adf.task/v1"`.
 - `workflow.status` / `workflow.resume`: `runId`.
+- `workflow.cancel` accepts `runId` only when the owner enables `serve-stdio --allow-cancel` and advertises `capabilities.cancellation == "adf.cancellation/v1"`. Use `Client.local(..., allow_cancel=True)` to opt in, then `client.cancel(run_id)`.
 - `workflow.decide`: `runId`, `approval`, `outcome`, `idempotencyKey`.
 - `workflow.artifact`: `runId`, `digest`; bounded inline data for a published output.
 
 The [two-process example](../examples/autonomous-runs/run.py) creates an isolated local workspace.
 Use one client per concurrent call. With no explicit registry, the client reads
 `registry.json` next to the workspace directory. `executable` accepts a command name or a list
-such as `["node", "packages/cli/dist/bin.js"]`.
+such as `["node", "packages/cli/dist/bin.js"]`. For a [registered external graph](../examples/registered-workflow/README.md),
+use its owner launcher as `executable` for every connection. The launcher supplies the trusted
+workflow implementation and revision. The client still selects a profile by name.
 
 ```python
 import adf_client as adf

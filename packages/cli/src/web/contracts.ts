@@ -76,6 +76,7 @@ export interface AgentPreview {
 }
 export type Review =
   | { approval: string; agent: AgentPreview }
+  | { approval: string; request: { title: string; detail: string } }
   | { approval: string; diagnosis: string };
 
 export interface Experience {
@@ -147,13 +148,23 @@ export interface Comparison {
   left: RunSummary;
   right: RunSummary;
   same: {
-    source: boolean;
-    evaluator: boolean;
+    source: boolean | null;
+    evaluator: boolean | null;
+    cohort?: boolean | null;
     definition: boolean;
     memory: boolean | null;
     releases: boolean | null;
   };
   delta?: number;
+  unmatched?: true;
+  /** Matched observations, separate from the delta of delivered scores. */
+  paired?: {
+    label: string;
+    ratio: number;
+    better: number;
+    tied: number;
+    worse: number;
+  };
   trends?: [TrendSeries, TrendSeries];
 }
 

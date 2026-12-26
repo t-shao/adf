@@ -8,13 +8,14 @@ import { openBrowser, webSessionUrl } from '../browser.js';
 import type { ValidationPlan } from '../improvement/validation.js';
 import { parseRunnerFlags } from '../workflow-cli.js';
 import { executeWorkflowHost, type WorkflowHostStatus, workflowOutputs } from '../workflow-host.js';
+import type { RegisteredWorkflow } from '../workflows/registration.js';
+import { WorkflowRegistry } from '../workflows/registry.js';
 import { Workspace } from '../workspace.js';
 import { attachment, jsonBody, maxDownloadBytes, readChoice, workspaceRequest } from './api.js';
 import { type ExplorationSubmitter, localSubmitter } from './launch.js';
 import { availableApproval, inspectorSnapshot } from './projection.js';
 import { exactOrigin, hasOwnerSession, send } from './session.js';
-import { Workbench } from './workbench.js';
-import type { WorkflowPreviewSource } from './workflows.js';
+import { Workbench, type WorkbenchSources } from './workbench.js';
 
 const page = readFileSync(new URL('./static/inspector.html', import.meta.url));
 const stylesheet = readFileSync(new URL('./static/style.css', import.meta.url));
@@ -154,15 +155,21 @@ function singleRun(
   };
 }
 
-export interface WorkbenchOptions {
+export interface WorkbenchOptions extends WorkbenchSources {
+  workflows?: readonly RegisteredWorkflow[];
   submitter?: ExplorationSubmitter | undefined;
   plans?: readonly ValidationPlan[];
-  previews?: readonly WorkflowPreviewSource[];
 }
 
 export async function serveInspector(
   args: readonly string[],
-  { submitter, plans = [], previews = [] }: WorkbenchOptions = {},
+  {
+    submitter,
+    plans = [],
+    previews = [],
+    histories = [],
+    workflows: registrations = [],
+  }: WorkbenchOptions = {},
 ) {
   const { values } = parseArgs({
     args: [...args],
@@ -229,9 +236,11 @@ export async function serveInspector(
   };
   const port = Number(values.port ?? 0);
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error('Invalid web port');
+  const workflows = new WorkflowRegistry(registrations);
   const scope = values.registry
-    ? await Workspace.open(directory, values.registry, grants.run)
+    ? await Workspace.open(directory, values.registry, grants.run, workflows)
     : {
+        workflows,
         policyPath: values.policy!,
         dataDir: realpathSync(directory),
         runners: parseRunnerFlags(values['runner-executable']),
@@ -240,7 +249,7 @@ export async function serveInspector(
     values.registry && grants.explore
       ? (submitter ?? localSubmitter(directory, values.registry))
       : undefined;
-  const workbench = new Workbench(scope, grants, launch, plans, previews);
+  const workbench = new Workbench(scope, grants, launch, plans, { previews, histories });
   const legacy: Partial<ReturnType<typeof singleRun>> =
     scope instanceof Workspace ? {} : singleRun(scope, workbench);
   await legacy.status?.();

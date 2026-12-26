@@ -747,3 +747,60 @@ it('launches built-out explorations or submits externally without registering a 
   expect(await (await local.post(launch, request)).json()).toEqual(child);
   expect(state.runs()).toHaveLength(2);
 }, 25000);
+
+it('serves registered histories as read-only instances without creating a local binding', async () => {
+  const { workspace, registry } = fixture();
+  const state = await Workspace.open(workspace, registry, true);
+  const history = {
+    key: 'private-reference',
+    title: 'Report',
+    workflow: 'external',
+    graph: { nodes: { sample: {} }, edges: [] },
+    steps: [{ nodes: ['sample'], round: 1 }],
+    next: [],
+    partial: false,
+  };
+  const histories = [history, { ...history, key: 'other' }];
+  const host = await serve(
+    new Workbench(state, { ...grants, explore: true, guidance: true }, undefined, [], {
+      histories,
+    }),
+  );
+  const { runs, presets } = await host.dashboard();
+  expect(runs).toHaveLength(2);
+  expect(presets.map(preset => preset.name)).toEqual(['repair', 'inactive']);
+  const id = runs[0]!.id;
+  const path = `/runs/${id}`;
+  expect((await fetch(host.url + path)).status).toBe(403);
+  expect(await (await host.get(path)).json()).not.toHaveProperty('flow');
+  expect(await (await host.get(`${path}/history`)).json()).toMatchObject({
+    flow: { steps: history.steps },
+    recording: { state: 'finished' },
+    outputs: [],
+    canCancel: false,
+    canResume: false,
+  });
+  const result = await (await host.get(`${path}/compare/${runs[1]!.id}`)).json();
+  expect(result).toMatchObject({ same: { source: null, evaluator: null }, left: { id } });
+  expect(JSON.stringify(result)).not.toContain('private-reference');
+  expect((await host.get(`${path}/compare/${'a'.repeat(24)}`)).status).toBe(404);
+  expect((await host.get(`${path}/artifact/${'a'.repeat(64)}`)).status).toBe(404);
+  for (const action of ['decide', 'resume', 'cancel', 'suggest', 'explore']) {
+    expect((await host.post(`${path}/${action}`, {})).status).toBe(405);
+  }
+  expect(
+    (
+      await host.post('/runs', {
+        key: randomUUID(),
+        profile: 'repair',
+        revision: presets[0]!.revision,
+        rerunOf: id,
+      })
+    ).status,
+  ).toBe(400);
+  const other = await serve(new Workbench(state, readonly));
+  expect((await other.get(path)).status).toBe(404);
+  expect((await other.dashboard()).runs).toEqual([]);
+  expect(state.runs()).toEqual([]);
+  expect(readdirSync(join(workspace, 'runs'))).toEqual([]);
+});

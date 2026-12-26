@@ -1,0 +1,8 @@
+{
+  "export": {
+    "title": "文本导出",
+    "config": "preset.yaml",
+    "policy": "policy.json",
+    "task": {}
+  }
+}

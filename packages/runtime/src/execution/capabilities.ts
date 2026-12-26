@@ -57,7 +57,10 @@ export type ExecutionContext = Pick<
       Pick<
         RunFactsProjection['attempts'][string],
         'createdSeq' | 'status' | 'runner' | 'bindings'
-      > & { readonly compiledContext?: { readonly envelopeDigest: string } }
+      > & {
+        readonly compiledContext?: { readonly envelopeDigest: string };
+        readonly inputFiles?: Readonly<Record<string, string>>;
+      }
     >
   >;
 };
@@ -68,6 +71,7 @@ export interface ExecutionAssets {
     digest: string,
     dest: string,
     workspace: string,
+    inputFiles?: Readonly<Record<string, string>>,
   ): boolean;
   checkout(ref: ArtifactRef, destination: string): string;
   snapshot(
@@ -108,8 +112,9 @@ export function createCapabilities(
     materializeBlobToWorkspace: async (digest, dest, options) => {
       writable();
       const path = workspaceFile(workspace.path, dest, true);
-      const bindings = facts.attempts[attemptId]?.bindings ?? [];
-      if (assets.materializeInput?.(bindings, digest, dest, workspace.path)) return path;
+      const { bindings = [], inputFiles } = facts.attempts[attemptId] ?? {};
+      if (assets.materializeInput?.(bindings, digest, dest, workspace.path, inputFiles))
+        return path;
       writeFileSync(path, blobs.read(digest), {
         flag: 'wx',
         mode: options?.readOnly ? 0o400 : 0o600,

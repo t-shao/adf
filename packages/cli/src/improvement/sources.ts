@@ -12,6 +12,7 @@ import {
 } from '@adf/runtime/host';
 import type { RunCatalog } from '../analysis/catalog.js';
 import { readWorkflow } from '../workflow-definition.js';
+import { workflowId } from '../workflows/registration.js';
 import { profileFiles, type Workspace } from '../workspace.js';
 import type { Origin, Scope } from './model.js';
 
@@ -30,15 +31,13 @@ export function sources(workspace: Workspace) {
       const owner = loadHostPolicy(profile.policyPath).memory;
       if (!owner) continue;
       const { source, revision } = profileFiles(profile);
-      const { roles, original, assets } = readWorkflow(
-        profile.config,
-        source,
-        profile.runners,
+      const { roles, original, assets } = readWorkflow(profile.config, source, profile.runners, {
         owner,
-        profile.task,
-        'scope',
-      );
-      const workflow = original.steps.kind;
+        task: profile.task,
+        selection: 'scope',
+        workflows: workspace.workflows,
+      });
+      const workflow = workflowId(original.steps);
       const registered: Source[] = [];
       for (const [role, node] of Object.entries(roles)) {
         if (!('memory' in node.config) || !node.config.memory) continue;

@@ -9,6 +9,8 @@ import {
 import type { StateSnapshot } from '@langchain/langgraph';
 import type { RunSummary } from '../analysis/run.js';
 import type { Drawable } from '../analysis/workflow-map.js';
+import type { RegisteredSteps } from '../workflows/registration.js';
+import type { WorkflowRegistry } from '../workflows/registry.js';
 import type { TemplateAssets } from './assets.js';
 import { bugTriageExecutionNodes } from './bug-triage.js';
 import { compilerOptExecution } from './compiler-opt.js';
@@ -51,16 +53,20 @@ export function templatePreviews() {
 export function isTemplateKind(kind: unknown): kind is keyof typeof templates {
   return typeof kind === 'string' && Object.hasOwn(templates, kind);
 }
-type Steps = ReturnType<(typeof templates)[keyof typeof templates]['build']>;
+type Steps = ReturnType<(typeof templates)[keyof typeof templates]['build']> | RegisteredSteps;
 type Extend = (role: string) => ExecStepNode;
 
 /** Validate the workflow boundary before opening any owner-managed assets or releases. */
-export function parseWorkflowTemplate(text: string) {
+export function parseWorkflowTemplate(text: string, workflows?: WorkflowRegistry) {
   const config = parseTemplateYaml(text);
   validateJson(config);
   const raw = object(config, 'config');
-  const kind = choice(raw.template, 'template', kinds);
-  const template = templates[kind];
+  const kind =
+    workflows && !isTemplateKind(raw.template)
+      ? 'registered'
+      : choice(raw.template, 'template', kinds);
+  const template =
+    kind === 'registered' ? workflows!.template(raw.template, raw.revision) : templates[kind];
   object(config, 'config', [
     'template',
     'budget',
@@ -71,18 +77,53 @@ export function parseWorkflowTemplate(text: string) {
   ]);
   if (raw.runMode !== undefined && raw.runMode !== 'debug')
     throw new Error('Workflow host requires debug mode');
-  if (Object.keys(object(raw.parameters ?? {}, 'parameters')).length)
+  if (Object.keys(object(raw.parameters ?? {}, 'parameters')).length && kind !== 'registered')
     throw new Error('Workflow host does not support extra template parameters yet');
   const maxIterations = positiveInteger(
     object(raw.budget, 'budget', ['maxIterations']).maxIterations,
     'maxIterations',
   );
   if (maxIterations > 64) throw new Error('Workflow budget cannot exceed 64 iterations');
-  return { raw, kind, maxIterations, template };
+  return { raw, kind, maxIterations, template } as const;
+}
+
+function registeredBindings(steps: RegisteredSteps) {
+  const { id, revision, parameters, nodes, objective, evaluation } = steps;
+  const roles = evaluation?.roles ?? Object.keys(nodes).sort();
+  const evaluators = roles.map(role => {
+    const node = nodes[role]!;
+    const path =
+      steps.verifiers && Object.hasOwn(steps.verifiers, role)
+        ? steps.verifiers[role]
+        : node.config.executable;
+    const fingerprint = typeof path === 'string' ? steps.executables?.[path] : undefined;
+    return [role, node, fingerprint ?? null];
+  });
+  const conditions = [
+    id,
+    revision,
+    evaluation?.conditions ?? parameters,
+    evaluators,
+    objective ?? null,
+  ];
+  return {
+    roles: nodes,
+    workers: Object.values(nodes),
+    memory: nodes,
+    tools: Object.values(steps.verifiers ?? {}),
+    evaluator: digest(conditions),
+    conditions,
+    objective,
+    bind: (extend: (role: string) => ExecStepNode) => ({
+      ...steps,
+      nodes: Object.fromEntries(Object.keys(nodes).map(role => [role, extend(role)])),
+    }),
+  };
 }
 
 /** Bindings are derived from the admitted descriptor, never added to the persisted manifest. */
 export function templateBindings(steps: Steps) {
+  if (steps.kind === 'registered') return registeredBindings(steps);
   if (steps.kind === 'bug-triage') {
     const { nodes } = steps;
     return {

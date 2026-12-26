@@ -4,7 +4,7 @@
 
 ## Workflow Host CLI
 
-第一次使用可从[本机审批示例](quickstart.md)开始。构建后在仓库根目录用 `node packages/cli/dist/bin.js` 代替下文的 `adf`。本页只适用于两个内置模板。[工单脚本](../../benchmarks/workflow-ticket-import/langgraph/README.md)使用独立的 `--resume` 参数。
+第一次使用可从[本机审批示例](quickstart.md)开始。构建后在仓库根目录用 `node packages/cli/dist/bin.js` 代替下文的 `adf`。外部工作流请将 `adf` 替换成[所有者登记了图的启动程序](#登记本机适配器)。[工单脚本](../../benchmarks/workflow-ticket-import/langgraph/README.md)使用独立的 `--resume` 参数。
 
 先准备模板与独立的宿主策略。下例假设使用 Shell 节点，`state` 路径尚不存在。宿主会在已有父目录下创建仅当前用户可访问的运行目录。
 
@@ -15,7 +15,7 @@ adf status --data-dir state --policy owner-policy.json
 
 | 看到的状态 | 下一步 |
 |---|---|
-| `waiting_approval` | 核对诊断或 Agent 执行内容，取当前 `approval.id`。用 `adf decide --data-dir state --policy owner-policy.json --approval ID --outcome approve` 批准，或将结果改成 `reject`。决定会直接推进图 |
+| `waiting_approval` | 核对诊断或 Agent 执行内容，取当前 `approval.id`。用 `adf decide --data-dir state --policy owner-policy.json --approval ID --outcome approve` 批准，或将结果改成 `reject`。并行请求全部答复后推进图 |
 | `pending` | 先确认原执行进程是否仍在工作。原宿主退出后，用 `adf resume --data-dir state --policy owner-policy.json` 继续。尚未作出的审批仍需人工决定 |
 | `cancel_requested` / `cancel_needs_recovery` | 已禁止推进。按[取消步骤](#查看和取消)再次核实停写 |
 | 模板终态或 `cancelled` | 检查[终态含义](../architecture/implementation.md#内置模板)和产物。新任务使用新目录 |
@@ -26,7 +26,7 @@ adf status --data-dir state --policy owner-policy.json
 
 | 配置 | 约束 |
 |---|---|
-| 公共字段 | `template`、`input`、`budget.maxIterations` 必填。输入在 `{text: ...}` 与 `{path: ...}` 中二选一，相对路径以模板所在目录为准。轮数为 1 至 64。可省略 `runMode` 或填 `debug`，`parameters` 仅允许空对象 |
+| 公共字段 | `template`、`input`、`budget.maxIterations` 必填。输入在 `{text: ...}` 与 `{path: ...}` 中二选一，相对路径以模板所在目录为准。轮数为 1 至 64。可省略 `runMode` 或填 `debug`，内置模板的 `parameters` 仅允许空对象。登记的外部工作流还要求 `revision`，由所有者定义 `parameters` 的内容 |
 | [bug-triage](../../packages/cli/src/templates/bug-triage.ts) | `reproduce` 和 `verify` 直接填命令，`diagnose` 和 `fix` 选择 Runner。诊断后有独立人工审核 |
 | [compiler-opt](../../packages/cli/src/templates/compiler-opt.ts) | `generator` 选择 Runner，对应工作流角色 `generate`。`evalSpec` 固定验证器、测试集、参考输出、工具链与指标。可选 `routerThreshold` 控制早停。准备基线与复制胜者也要授权 |
 | [宿主策略](../../packages/runtime/src/policy.ts) | 部署省略或填 `standard`。必填的 `trustedExecution` 按 Runner ID、版本和完整节点的 `nodeDigest` 匹配。可选的 `trustedEvaluators` 额外限制验证器内容摘要，空列表会拒绝所有评测器 |
@@ -46,16 +46,38 @@ const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
 ```
 
 - `status` 只读。首次 `run` 或在首个检查点前中断的 `resume` 才调用输入工厂。工厂需能重复读取同一份已固定输入。
-- 每个检查点支持一个带身份的中断。请求是没有 `decision` 字段的 JSON 对象。`decide` 要求当前 `approval` 和 `approve` 或 `reject`。图得到原请求与决定。决定已提交而图尚未推进时，`decisionRecorded` 为真，使用 `resume` 核对原决定。冲突或未知写入停止推进。
+- 每个 `interrupt` 请求是带独立 ID、不含 `decision` 字段的 JSON 对象。`decide` 接受当前 `approval` 和 `approve` 或 `reject`。同一节点可依次请求多次。并行中断逐个确认，收齐答复后由 LangGraph 按 ID 恢复，图得到原请求与决定。恢复时，宿主按任务、提问顺序和中断 ID 核对答复，分别读取父图和子图的原生检查点。相同的提问文字不会共用审批。冲突或未知写入停止推进。
+- 决定已提交或节点已写入结果，但最终检查点尚未提交时，用 `resume` 恢复。宿主交由 LangGraph 合并待提交的写入，状态读取不会推进图。
 - 调用方负责授权、运行写锁、清单绑定、预算和受信执行端。外部操作必须使用按操作键核验回执的 Worker。裸图的状态和 `history()` 只供受信进程读取。CLI 的两个内置适配器通过 `executeBoundWorkflow` 使用同一机制，按任务交付前调用 `verifyWorkflowDelivery` 核对候选血缘。客户端不能上传可执行图。
 
 ### 登记本机适配器
 
-嵌入方可直接使用自己的原生图。要让同一流程也能由 Python、CLI 和工作台调用，当前版本在构建宿主时登记适配器。本机内置 `compiler-opt` 和 `bug-triage`。
+要在 CLI、Python 和工作台运行自己的 LangGraph 图，使用独立的 JS/TS 入口登记 [RegisteredWorkflow](../../packages/cli/src/workflows/registration.ts)。[文本导出示例](../../examples/registered-workflow/README.md)可以直接运行。仓库自带的 `adf` 保持原有的两个模板。
 
-- 在[运行时](../../packages/runtime/src/host/bound-run.ts)绑定原生图、受信操作、预算、审批和交付证明。执行逻辑只放在图和工作流代码中。
-- 在[本机适配表](../../packages/cli/src/templates/registry.ts)声明允许的模板字段、角色与可选分支能力。从绑定后的节点得到需要核验的命令、评测条件和轮次证据。模板和客户端均不能传入模块路径。已有任务的节点顺序、摘要和回执约定保持不变。
-- 用户定义的元数据、指标名、展示单位和视图不要求新增适配器。工作台按宿主返回的事实展示成果和建议。只给已知流程补充本地化名称和步骤提示，未知标识原样保留。
+```ts
+import { executeCli } from "@adf/cli"
+import { workflow } from "./my-workflow.js"
+
+process.exitCode = await executeCli(process.argv.slice(2), { workflows: [workflow] })
+```
+
+已有的工作台宿主也可调用 `serveWorkbench(args, { workflows, histories, previews })`。`workflows` 提供可运行图和预览，`histories` 提供独立的只读快照，`previews` 只提供图。可运行图与同名历史记录共存。不要给同一 ID 重复注册预览。旧快照不会因此取得审批、恢复、产物读取或重跑权限。
+
+**接入和恢复**
+
+- 登记代码在宿主进程内执行，拥有该进程的权限。只加载所有者审查过的模块。配置、RPC 和网页均不接收可执行模块路径。每个宿主实例只允许一个同名版本，不能覆盖内置模板。
+- 在 YAML 中用 `template` 和 `revision` 选择已登记的实现。清单保存版本、参数和准入后的节点，按摘要绑定运行。重启时使用同一入口。缺少登记或版本不一致会拒绝恢复。`revision` 是所有者的版本承诺，建议用不可变构建摘要，保留能打开旧运行的版本。框架不会自动检测同名同版本的代码改动。
+- `bind(parameters, assets)` 校验参数并返回角色到执行节点的映射。列举预设时，本地文件只分配不透明引用。不要用其内容或摘要决定执行器与授权。无外部任务时可以省略。所有者通过 `initial` 传入已固定的源文件引用、轮数预算与参数。图自行实现业务停止条件。可选状态字段 `iteration` 表示已用轮数，必须是预算范围内的非负整数。
+- `graph(operations)` 返回原生 `StateGraph`。预览和执行使用同一工厂，宿主在运行时注入持久化检查点。图构造、`bind`、读取和投影均应无外部副作用。分支、并行与循环仍由 LangGraph 调度。`nodeLabels`、`publicRoutes` 和 [stepMetadata](../../packages/runtime/src/host/index.ts) 仅描述公开名称、分支和节点的输入输出。
+- 节点用 `operations.execute({ role, key, inputs })` 调用已绑定执行器。每个逻辑操作使用稳定的独立键。并行分支共享本次运行的本机执行槽，轮到某个调用时重新核对其授权。跨运行的设备配额仍由执行端管理。`resources()` 提供运行归档与产物读写。复用现有授权、Agent 审批、隔离和取消规则。按需捕获 `@adf/runtime/host` 的 `ExecutionDeclined`，在图中明确拒绝分支。
+- 使用 `shell-evaluator` 时，在 `bind` 中通过 `assets` 固定 EvalSpec 及其引用文件。宿主将实际的验证解释器纳入程序指纹，包括未指定路径时选用的 Python。更换解释器后须重新核对授权。
+- `operations.confirm({ title, detail })` 以布尔值返回人工选择。已有原生 `interrupt` 的图可以通过 `review` 投影公开标题和正文。重复进入节点时保持提问顺序，副作用必须可按键重放。
+
+**结果和证据**
+
+- `complete(values, evidence)` 在终态和每次重新读取时核验业务证据。无文件的正常完成返回 `completed`。其余未交付终态可选 `rejected`、`aborted`、`no_valid_candidate`。`verified` 要求至少一个输出，用 `{ role, key, port }` 指向已成功提交的执行回执。宿主核对角色、节点、端口和文件摘要。`outputs[0]` 是主交付物。
+- `objective` 声明指标、方向和可选目标，`score` 来自交付验证。`trend(values)` 只返回允许公开的轮次和指标。`ratioMetric` 可随已验证结果提供逐样本正数读数，样本 ID 和原始配对表留在宿主。样本、单位或方向不匹配时仅并列展示。
+- 默认按输入、工作流版本、参数、绑定节点与执行程序指纹判断可比性。若只有生成策略在变，`evaluation(parameters)` 可明确列出评测角色和其余固定条件。遗漏评测条件会令结果失去可比性。重跑从新运行开始。内置模板的历史轮次证明和 `task.explore` 不会自动套用在自定义图上。
 
 ### 本机 stdio
 
@@ -65,7 +87,7 @@ const state = await advanceGraph(graph, session, { action: 'run' }, () => input)
 adf serve-stdio --registry profiles.json --data-dir service
 ```
 
-服务根目录保存 `stdio-receipts.sqlite` 和 profile 绑定。实际运行位于 `service/runs/<runId>`。stdio 没有取消方法，需要从 CLI 或工作台操作时使用该运行子目录与原 profile 对应的策略和程序绑定。重复提交或审批仅在原记录已完成时复用响应，收到 `driver_busy` 时先对账，勿更换幂等键重发。
+服务根目录保存 `stdio-receipts.sqlite` 和 profile 绑定。实际运行位于 `service/runs/<runId>`。启动时显式传入 `--allow-cancel` 才会声明 `capabilities.cancellation = adf.cancellation/v1` 并开放 `workflow.cancel`。Python 使用 `Client.local(..., allow_cancel=True)`。重复提交或审批仅在原记录已完成时复用响应，收到 `driver_busy` 时先对账，勿更换幂等键重发。
 
 ### 按任务绑定输入
 
@@ -103,12 +125,14 @@ adf serve-stdio --registry profiles.json --data-dir service
 adf describe --registry registry.json --profile bytecode
 adf submit --registry registry.json --data-dir state --request request.json
 adf status --registry registry.json --data-dir state --run-id ID
+adf decide --registry registry.json --data-dir state --run-id ID --approval ID --outcome approve --idempotency-key KEY
 adf resume --registry registry.json --data-dir state --run-id ID
 ```
 
-- 各输入端口必须全部提供，最多 32 个。`entry` 指定一个文件型起点，可覆盖模板默认输入。其余端口必须列出 `roles`。允许的消费角色由工作流声明，当前编译流程为 `generate`、`evaluate`，修复流程为 `reproduce`、`diagnose`、`fix`、`verify`。额外输入绑定为 `task_名称`，在该步骤的 `task/名称` 下可读，评测器相对于 `build` 目录读取。业务字段只用于观察、分组和比较，不自动发给 Agent。
+- 各输入端口必须全部提供，最多 32 个。`entry` 指定一个文件型起点，可覆盖模板默认输入。其余端口必须列出 `roles`。允许的消费角色由工作流声明，当前编译流程为 `generate`、`evaluate`，修复流程为 `reproduce`、`diagnose`、`fix`、`verify`。额外输入使用保留的 `task_名称` 端口，在该步骤的 `task/名称` 下可读。评测器相对于 `build` 目录读取，挂载位置取决于执行器类型，与角色名无关。业务字段只用于观察、分组和比较，不自动发给 Agent。
 - `text` 收字符串，`json` 收规范化 JSON。其他类型须在登记中给出所有者控制的 `root`。文件与目录分别用 `file`、`directory`，请求传 `{"path":"相对路径","sha256":"可选的小写摘要"}`。目录按相对路径和文件内容摘要组成清单，跳过空目录，拒绝符号链接、硬链接、特殊文件和路径越界。输入总量上限 64 MiB 和 4096 个文件，内联数据还受 RPC 帧限制，元数据上限 16 KiB。
 - 默认 `mode: snapshot`，内容进入运行 CAS。`git` 只接受登记的本地仓库与 `{"path":"src","commit":"完整提交号"}`，读取原始 Git 对象，拒绝分支、子模块和链接。文件和目录也可选择 `mode: reference`，清单只固定目录、相对路径和内容身份。每次使用时核对内容，在独立工作目录提供只读副本，原目录不交给进程。工作流自己产生的产物可能包含输入。未提供版本摘要的引用允许普通运行，`task.reproducible` 标为假，不能作为严格对照。指定版本仍须保持外部资源可用。
+- 登记图可以把引用型入口绑定到任意已声明的文件端口，执行器按已授权的 `inputFiles` 路径提供副本。引用在 CAS 中只保存内容描述，直接读取 CAS 或使用内联文本输入时请选 `snapshot`。引用型入口缺少文件映射时会拒绝执行。
 - `budget.rounds` 是正整数，至多为模板的 `maxIterations`。请求绑定覆盖输入描述、元数据、预算、配置、策略、角色与程序身份。已完成请求重放不重新解析可变输入，同键异参冲突。任务清单摘要由本次运行回执核对，执行和恢复必须经原登记入口。
 - 任务的 `status.delivery` 区分运行中、已交付和失败，给出本次使用的轮数，交付时带产物摘要和可选指标。编译流程在预算结束后仍消费最佳合格候选；定义目标时单列 `targetMet`。全不合格以 `no_valid_candidate` 结束。修复流程仅在 `verified` 时交付。取消和人工中断可直接查看 `status` 与审批详情。
 
@@ -230,11 +254,51 @@ await serveWorkbench(["--registry", registry, "--data-dir", directory], {
 - 宿主应选用可公开的节点标识符、标题和状态字段。节点名允许字母、数字、下划线及非首位的点和短横线，最多 96 个字符。只有列入 `publicRoutes` 的条件标签才会展示。路由、角色和字段名以 ASCII 字母开头，后续可用字母、数字、下划线和短横线，最多 64 个字符。
 - 可将 `stepMetadata<typeof State.State>()`（从 `@adf/runtime/host` 导入）返回的函数用于 `addNode` 第三个参数，例如 `step({ worker: "check" }, ["input"], ["report"])`。它只声明节点类型、角色和读写字段名。缺少注解时仍可看拓扑。
 - 仅工作区模式提供预览目录。工作台按需并发读取定义，每项异步读取最多等待 2 秒。超时的读取会继续，刷新时可使用迟到的结果。工作台实例缓存成功的投影，单项失败不影响其他图。宿主须提供只读、不会阻塞事件循环的回调，更改定义后重启工作台。
-- 注册只提供图的预览，不会创建预设、接入外部运行记录或授予执行和审批权限。
+- `previews` 只提供图的预览，不会创建预设、接入外部运行记录或授予执行和审批权限。预览和历史都可提供 `nodeLabels`，将节点 ID 映射到最多 64 个字符的公开短名称。图的连接和回放仍按原 ID 解析。
 
 运行详情中的「工作流图」沿当前检查点的父链回放。`flow.steps` 保留同一步的节点列表，`next` 单独列出待处理项。任务已经写入结果、后继检查点尚未提交时，标记 `partial` 并等待下次刷新。沿用历史基线的准备节点按状态处理展示。一个超级步可以包含多项并行任务。重复派发的任务数与跨轮执行次数分开显示。待处理节点不计入已完成步骤，历史缺失会提示。多个分支无法从检查点唯一判定时，不标记推测路径。回放不参与调度、恢复和验收。
 
 「性能趋势」按轮次展示有效指标。`trend.metrics` 描述指标、单位和可选方向及目标，`points` 按 `round` 提供读数和可选的选中标记。失败或缺失的读数留空，零值有效。叠加趋势需要满足上面的可比条件并具备完整历史。修复任务可比较相邻检查点的耗时，包含排队或审批等待，不产生优化成绩差值。轮次证据与产物继续遵守各自的授权。
+
+#### 接入外部运行历史
+
+受信宿主可以给工作区传入 `histories`。每项是一条只读记录。宿主负责核对外部运行的来源、版本与访问范围，从已提交的检查点提取可公开的步骤。下面的 `compiled` 对应当次运行的图，`registry` 和 `directory` 指向已初始化的工作区。只展示外部记录时，可以用内容为 `{}` 的登记表和空目录运行一次 `adf serve-stdio --registry profiles.json --data-dir workspace < /dev/null` 初始化，然后以只读方式启动工作台。
+
+```ts
+import { serveWorkbench, type WorkflowHistory } from "@adf/cli"
+
+const sample: WorkflowHistory = {
+  workflow: "sampling",
+  key: "trial-7",
+  title: "采样实验 · 第七次",
+  graph: await compiled.getGraphAsync(),
+  nodeLabels: { sample: "采样", check: "复核" },
+  steps: [
+    { nodes: ["__start__"] },
+    { nodes: ["sample", "sample"], round: 1, observation: "完成两次采样" }
+  ],
+  next: ["check"],
+  paused: true,
+  partial: false,
+  trend: {
+    metrics: [{ key: "latency", label: "耗时", unit: "ms", direction: "minimize", node: "sample" }],
+    points: [{ round: 1, metrics: { latency: 6 } }]
+  },
+  match: { source: "input-v1", evaluator: "timer-v2", cohort: "batch-3" },
+  ratioMetric: {
+    key: "latency", label: "相对速度", unit: "ms", direction: "minimize",
+    samples: { first: 4, second: 8 }
+  }
+}
+
+await serveWorkbench(["--registry", registry, "--data-dir", directory], { histories: [sample] })
+```
+
+- `workflow` 遵守预览 ID 规则，不能占用内置模板名。同一工作流的 `key` 必须唯一。新旧版本可以共用工作流名。预览和历史可分别注册，旧记录始终显示它自己的图。注册时复制公开字段，重复键或非法数据会使启动失败。`partial`、`paused`、`failed` 等标记只接受布尔值。重启宿主可替换这批记录。
+- 回放时，`steps` 中的每个元素对应一个已提交的 LangGraph 超步。保留并行任务的重复节点名。`next` 单列尚未完成的节点，`paused` 表示中断，`failed` 表示错误。缺失父链或仍有未合并写入时置 `partial: true`。可选 `updated` 为时间戳，`limit` 为轮次上限。`note`、`observation`、节点名、字段名和指标文字会显示给工作台用户，不能包含私有信息。
+- 仅在宿主能确认输入、评测规则和配对组时提供 `match`。两条记录的工作流和三项条件均一致、轨迹完整且无错误时，才按相同指标键、单位和方向叠加趋势。趋势轮次严格递增，第 0 轮表示基线。保留未运行和缺测的区别。缺少可比条件时只并列展示摘要。
+- 可选 `ratioMetric` 用独立的样本读数比较两次运行。样本按标识匹配，读数必须是有限正数。若任一侧声明该指标，双方的指标键、单位、方向及样本集合必须一致。越小越好的指标逐例计算基准值除以对照值，越大越好的指标取倒数。`paired` 返回几何平均、改善数、持平数和回退数。大于 1 表示对照改善。允许比较仍待确认的完整观测，不推断交付或验收结果。
+- 浏览器只获得公开投影和配对汇总。`key`、配对条件原文、样本标识和逐样本读数留在宿主。`phase: "recorded"` 的记录只在本工作台可见，不写入工作区回执，不计入交付进度或自主表现。即使工作区可写，也不能审批、取消、恢复、派生、重跑或下载这些记录的产物。外部记录和本地运行分别对比。
 
 #### 成果视图
 
@@ -244,7 +308,7 @@ await serveWorkbench(["--registry", registry, "--data-dir", directory], {
 - `adf.view/v1` 只声明如何查看结果。Python 可通过 [View](../../clients/README.md#result-views) 保存基础视图，网页可切换、搜索、筛选、排序或调整列。只有工作区开启 `--allow-views` 后才可另存个人视图。名称相同也不会覆盖原定义，按内容与类型区分，同内容重试返回同一标识。工作区为本机单用户，个人副本可被同一所有者的其他客户端读取。
 - 字段包括 `metadata.*`、`metrics.*`、`usage.rounds`、`outcome`、`profile`、`workflow`、`title`、`phase`、`score`、`targetMet`、`registered`、`updated` 和 `revision`。元数据按层读取自有属性，指标名保留点号。仅支持标量过滤，条件之间取交集。排序时空值在末尾。列和分组字段分别至多 12 个和 6 个，图表支持 `bar` 和 `dot`。
 - `groupBy` 的字段组合定义稳定任务身份。字段不完整或为空时，运行单列并计入 `ungrouped`，不合并为同一任务。未指定分组时只统计运行。先应用视图筛选，统计全部匹配记录，再分页。未启动的登记不进入结果统计。预算用尽时按宿主核验的交付状态判定成败，不能从工作流名称或已有分数推断。旧格式沿用交付文件和验证状态。已交付、失败、需处理、已停止和进行中分开计数，得分为零和缺少得分分别呈现。首次自主能力的评估使用独立口径。
-- 开启 `bestPerTask: true`（Python `best_per_task=True`）需要非空任务标识。在每项任务中仅合并工作流、输入、评测、指标和方向一致的可复现交付，按主指标方向保留最佳行。并列时先登记者优先，同一登记时间以稳定的运行标识排序。可展开全部同组交付。缺少标识、无法比较、未交付和需要操作的运行分别展示。默认返回全部运行。此选项只影响展示和分页，不改变自主表现。
+- 开启 `bestPerTask: true`（Python `best_per_task=True`）需要非空任务标识。在每项任务中仅合并工作流、输入、评测、指标和方向一致的可复现交付，按主指标方向保留最佳行。若提供 `ratioMetric`，还要求指标键、单位、方向和样本 ID 集合相同。样本顺序可以不同。非法读数、缺少一侧样本或样本不匹配时分别展示。并列时先登记者优先，同一登记时间以稳定的运行标识排序。可展开全部同组交付。缺少标识、无法比较、未交付和需要操作的运行分别展示。默认返回全部运行。此选项只影响展示和分页，不改变自主表现。
 - `summary.runs`、`summary.delivered` 按原始运行统计。`summary.deliveredTasks` 为至少交付过一次且身份完整的任务数，`summary.visible` 为分页前可见行数。收拢的行附带 `best.count` 和 `best.ties`，分别表示该组交付数、并列最佳的数量。选优在分页之前完成。
 - 登记项可通过 `task.metrics` 指定每个指标的 `label`、可选 `unit`、`direction` 和同一份验证报告内的 `baseline` 指标名。交付指标来自获选候选，基线缺失时不填零。没有配置原始基线时可显示明确标注的首轮变化。预设、用户元数据和指标都是同一所有者可查看的内容，勿写敏感信息。
 
@@ -268,7 +332,7 @@ await serveWorkbench(["--registry", registry, "--data-dir", directory], {
 | `POST /api/workspace/analysis` | 传 `view` 和可选 `pair`，最多 64 KiB，按首次运行重新统计，只读 |
 | `POST /api/workspace/views` | `view` 视图定义，最多 64 KiB，另存为个人副本 |
 | `GET /api/workspace/runs/:id`、`…/:id/history` | 详情。历史请求可附带时间线、`flow` 和 `trend`。仅可审批时返回待审正文或诊断引用 |
-| `GET …/:id/compare/:other` | 两次运行的结果和条件核对，可比且有完整数据时附带 `trends` |
+| `GET …/:id/compare/:other` | 两次运行的结果和条件核对，可比且有完整数据时附带 `trends`，外部记录可另带 `paired` |
 | `GET …/:id/artifact/:digest` | 当前获准的文件，最多 1 MiB |
 | `POST /api/workspace/runs` | `profile`、`revision`、`key`。登记成功返回 202 和运行句柄，执行结果看后续状态 |
 | `POST …/:id/explore` | 发送 `mode`、`round`、请求 `key` 和可选预算、建议。上限 4 KiB，返回新句柄或已提交到外部队列 |

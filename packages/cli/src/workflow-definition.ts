@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { computeCanonicalDigest as digest, type ExecStepNode } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
+import { hostPython } from '@adf/runtime';
 import {
   admittedAgent,
   admittedRunner,
@@ -10,6 +11,7 @@ import {
   loadHostPolicy,
   MemoryHost,
   type MemoryPolicy,
+  parseEvalManifest,
   prepareTaskInputs,
   type ReleaseSelector,
   type RunnerGrants,
@@ -27,6 +29,8 @@ import {
 } from './task-request.js';
 import { TemplateAssets } from './templates/assets.js';
 import { parseWorkflowTemplate, templateBindings } from './templates/registry.js';
+import { type RegisteredSteps, workflowId } from './workflows/registration.js';
+import type { WorkflowRegistry } from './workflows/registry.js';
 
 export type { Fingerprints } from '@adf/runtime/host';
 
@@ -45,6 +49,44 @@ export function bindRunners(runners: RunnerGrants, cache?: Fingerprints) {
   );
 }
 
+export function toolIdentities(
+  nodes: readonly ExecStepNode[],
+  additionalTools: readonly string[] = [],
+  cache?: Fingerprints,
+) {
+  const commands = nodes.flatMap(node =>
+    typeof node.config.executable === 'string' ? [node.config.executable] : [],
+  );
+  commands.push(...additionalTools);
+  return Object.fromEntries(
+    [...new Set(commands)].map(path => {
+      if (resolve(path) !== path) throw new Error('Task commands require absolute paths');
+      return [path, executableFingerprint(realpathSync(path), cache)];
+    }),
+  );
+}
+
+// Evaluation uses the interpreter from the frozen manifest. Bind the actual
+// executable for both admission and comparison, including the default Python.
+export function registeredTools(
+  steps: RegisteredSteps,
+  read: (digest: string) => Uint8Array,
+  cache?: Fingerprints,
+) {
+  const verifiers = Object.fromEntries(
+    Object.entries(steps.nodes).flatMap(([role, node]) => {
+      if (resolveRunnerRole(node.runner, {}) !== 'evaluator') return [];
+      const sha = String(node.config.evalSpecDigest);
+      const manifest = parseEvalManifest(Buffer.from(read(sha)), sha);
+      return [[role, manifest.toolchain.verifierExecutable ?? hostPython()]];
+    }),
+  );
+  return {
+    executables: toolIdentities(Object.values(steps.nodes), Object.values(verifiers), cache),
+    ...(Object.keys(verifiers).length && { verifiers }),
+  };
+}
+
 /** Resume verifies the original execution scope without consulting today's stable versions. */
 type Selection = 'scope' | Readonly<Record<string, string>>;
 
@@ -52,11 +94,16 @@ export function readWorkflow(
   file: string,
   sourceText: string,
   runners: RunnerGrants,
-  owner?: MemoryPolicy,
-  task?: TaskProfile,
-  selection?: Selection,
+  options: {
+    owner?: MemoryPolicy | undefined;
+    task?: TaskProfile | undefined;
+    selection?: Selection | undefined;
+    workflows?: WorkflowRegistry | undefined;
+    cache?: Fingerprints | undefined;
+  } = {},
 ) {
-  const { raw, kind, maxIterations, template } = parseWorkflowTemplate(sourceText);
+  const { owner, task, selection, workflows, cache } = options;
+  const { raw, maxIterations, template } = parseWorkflowTemplate(sourceText, workflows);
   if (task?.explore?.includes('state') && !template.state)
     throw new Error('This workflow cannot export a selection state');
   const requested = new Map<string, ReleaseSelector>();
@@ -75,7 +122,18 @@ export function readWorkflow(
   const source = Object.values(ports).some(port => port.entry)
     ? assets.entry({ text: '' })
     : assets.entry(raw.input);
-  const { roles, bind } = templateBindings(template.build(raw, assets));
+  const built = template.build(raw, assets);
+  const readAsset = (sha: string) => {
+    const asset = assets.blobs.get(sha);
+    if (!asset) throw new Error('Expected evaluator manifest in workflow assets');
+    return asset.bytes;
+  };
+  const steps =
+    built.kind === 'registered' ? { ...built, ...registeredTools(built, readAsset, cache) } : built;
+  const kind = workflowId(steps);
+  if (steps.kind === 'registered' && task?.explore)
+    throw new Error('Exploration requires a registered round verifier');
+  const { roles, bind } = templateBindings(steps);
   const nodes = new Map<string, ExecStepNode>(Object.entries(roles));
   const declared = [
     ...Object.values(ports).flatMap(port => port.roles),
@@ -137,6 +195,7 @@ export function readWorkflow(
 export type Descriptor = ReturnType<typeof readWorkflow>['descriptor'];
 
 export interface TaskRegistration {
+  readonly workflows?: WorkflowRegistry;
   readonly config: string;
   readonly policyPath: string;
   readonly runners: RunnerGrants;
@@ -157,22 +216,14 @@ export function taskDefinition(
     config,
     source,
     runners,
-    policy.memory,
-    task,
-    selection,
+    { owner: policy.memory, task, selection, workflows: profile.workflows, cache },
   );
   const bindings = bindRunners(runners, cache);
   const { workers: nodes, tools: additionalTools } = templateBindings(descriptor.steps);
-  const commands = nodes.flatMap(node =>
-    typeof node.config.executable === 'string' ? [node.config.executable] : [],
-  );
-  commands.push(...additionalTools);
-  const tools = Object.fromEntries(
-    [...new Set(commands)].map(path => {
-      if (resolve(path) !== path) throw new Error('Task commands require absolute paths');
-      return [path, executableFingerprint(realpathSync(path), cache)];
-    }),
-  );
+  const tools =
+    descriptor.steps.kind === 'registered' && descriptor.steps.executables
+      ? descriptor.steps.executables
+      : toolIdentities(nodes, additionalTools, cache);
   const profileDigest = digest([source, policy.sourceDigest, bindings]);
   const identity = (definition: Descriptor) =>
     digest([
@@ -191,7 +242,7 @@ export function taskDefinition(
   const scope = descriptor.releases ? identity(original) : revision;
   const description = {
     profile: name,
-    workflow: descriptor.steps.kind,
+    workflow: workflowId(descriptor.steps),
     revision: followsStable ? scope : revision,
     ...(descriptor.releases ? { releases: descriptor.releases, resolvedRevision: revision } : {}),
     inputs,
@@ -234,7 +285,10 @@ export function prepareTask(
     undefined,
     inherited,
   );
-  if ('fork' in request && request.point.workflow.steps.kind !== descriptor.steps.kind)
+  if (
+    'fork' in request &&
+    workflowId(request.point.workflow.steps) !== workflowId(descriptor.steps)
+  )
     throw new RpcFault('stale_conflict', 'Workflow changed');
   if (profileDigest !== expectedProfile) throw new RpcFault('stale_conflict');
   const { autonomous } = description;
@@ -264,7 +318,7 @@ export function prepareTask(
   const { workers, conditions: evaluation } = templateBindings(steps);
   const conditions = digest([
     'adf.analysis/v1',
-    steps.kind,
+    workflowId(steps),
     rounds,
     description.tools,
     profile.task.inputs,

@@ -11,7 +11,7 @@ import { RunArchive } from './archive.js';
 import type { MemoryRun } from './memory/run.js';
 import { ExecutionDeclined } from './review.js';
 import { admitsAgentInput, admittedAgent } from './runner-identities.js';
-import { type TaskInput, taskBindings } from './task-inputs.js';
+import { type TaskInput, taskArtifact, taskBindings } from './task-inputs.js';
 
 export function withGuidance(node: WorkerStep['node']): WorkerStep['node'] {
   const { stdinInputs = [] } = node.config;
@@ -55,6 +55,21 @@ async function bindGuidance(
   return { artifact, messages: suggestions.map(item => item.text) };
 }
 
+// One workflow host owns one local execution slot. Let each graph branch enter
+// with its own async context and recheck the current grants after waiting.
+// An interrupt or failure belongs to the caller and must not poison the slot.
+function singleSlot(execute: WorkflowWorker['executeStep']): WorkflowWorker['executeStep'] {
+  let available = Promise.resolve();
+  return step => {
+    const result = available.then(() => execute(step));
+    available = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+}
+
 export function workflowWorker(
   runner: WorkerPort | undefined,
   receipts: ReceiptStore,
@@ -77,13 +92,28 @@ export function workflowWorker(
     receipts.recordArtifact(pointer, descriptor);
     return descriptor;
   };
+  const entry = task?.inputs.find(input => input.entry && input.resource);
+  const reference = entry && taskArtifact(entry);
   const archive = new RunArchive(runId, receipts, blobs, manifestDigest);
   const worker: WorkflowWorker = {
     archive,
     proposal: async (iteration, candidate, node) =>
       compilerProposal(archive, iteration, candidate, node),
-    async executeStep(step) {
+    executeStep: singleSlot(async step => {
       task?.check();
+      if (reference) {
+        for (const [port, ref] of Object.entries(step.inputs)) {
+          if (ref.id !== reference.id) continue;
+          const files = step.node.config.inputFiles;
+          if (
+            ref.digest !== reference.digest ||
+            !files ||
+            typeof files !== 'object' ||
+            !Object.hasOwn(files, port)
+          )
+            throw new Error('A referenced entry requires a bound file input');
+        }
+      }
       const guidance = task?.guidance
         ? await bindGuidance(task.guidance, runId, step, blobs)
         : undefined;
@@ -163,7 +193,7 @@ export function workflowWorker(
       });
       for (const artifact of Object.values(result.outputs)) await record(artifact);
       return result;
-    },
+    }),
     resolveArtifact: async pointer => archive.resolveArtifact(pointer),
     resolveIdentity: async identity => archive.resolveIdentity(identity),
     recordIdentity: record,

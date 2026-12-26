@@ -23,10 +23,12 @@ export function averageChange(gain: number) {
 }
 
 export const phases = {
+  recorded: ['外部记录', 'recorded'],
   waiting_approval: ['待确认', 'wait'],
   pending: ['进行中', 'live'],
   starting: ['正在启动', 'live'],
   publishing: ['交付中', 'live'],
+  completed: ['已完成', 'good'],
   verified: ['验证通过', 'good'],
   target_met: ['已达目标', 'good'],
   budget_exhausted: ['轮次用完', 'neutral'],
@@ -49,13 +51,22 @@ export function comparisonAvailable(runs: readonly RunSummary[]) {
   const workflows = new Set<string>();
   for (const run of runs) {
     if (!run.workflow || run.phase === 'unavailable' || run.phase === 'starting') continue;
-    if (workflows.has(run.workflow)) return true;
-    workflows.add(run.workflow);
+    const key = `${run.recording ? 'recording' : 'run'}/${run.workflow}`;
+    if (workflows.has(key)) return true;
+    workflows.add(key);
   }
   return false;
 }
 
 export function phaseName(run: RunSummary) {
+  if (run.recording)
+    return {
+      paused: '外部已暂停',
+      pending: '外部未结束',
+      failed: '外部执行失败',
+      partial: '部分记录',
+      finished: '外部已结束',
+    }[run.recording.state];
   if (run.phase === 'budget_exhausted')
     return deliveryOutcome(run) !== 'delivered'
       ? '未通过验证'
@@ -214,9 +225,12 @@ function completedOptimization(run: RunSummary & Pick<RunDetail, 'history'>) {
 }
 
 export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
-  const stage = run.stage ? steps[run.stage] : '';
+  const stage = run.activity ?? (run.stage ? steps[run.stage] : '');
   switch (run.phase) {
+    case 'recorded':
+      return run.recording?.note ?? '外部工作流的只读历史。';
     case 'waiting_approval':
+      if (!workflowInfo(run.workflow).stages.length) return '请查看工作流的确认请求。';
       return run.stage === 'review'
         ? '诊断已完成，确认后开始修复。'
         : `请确认是否允许助手执行「${stage || '下一步'}」。`;
@@ -226,6 +240,8 @@ export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
       return '已接收任务，正在准备运行环境。';
     case 'publishing':
       return '已选出最佳方案，正在生成交付文件。';
+    case 'completed':
+      return '工作流已完成。';
     case 'verified':
       return workflowInfo(run.workflow).diagnosis
         ? `第 ${run.iteration ?? 1} 轮修复已通过验证，可以下载修复文件。`
@@ -262,8 +278,10 @@ export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
 }
 
 export function outcome(run: RunSummary) {
+  if (run.recording) return run.iteration ? `只读 · ${run.iteration} 轮` : '只读';
   if (run.objective && deliveryOutcome(run) === 'delivered')
     return `${metricName(run)} ${measure(run)}`;
+  if (run.phase === 'completed') return '已完成';
   if (run.phase === 'verified')
     return workflowInfo(run.workflow).diagnosis ? `第 ${run.iteration} 轮修复通过` : '已通过验证';
   if (run.phase === 'budget_exhausted')
@@ -278,6 +296,7 @@ export function outcome(run: RunSummary) {
   if (run.phase === 'starting') return '准备运行环境';
   if (run.phase === 'aborted') return '请查看执行记录';
   if (run.phase === 'uncertain') return '请核实执行结果';
+  if (run.activity) return run.activity;
   if (run.stage && ['pending', 'waiting_approval', 'interrupted', 'publishing'].includes(run.phase))
     return steps[run.stage];
   return '—';

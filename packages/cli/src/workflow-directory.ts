@@ -35,7 +35,10 @@ import {
   type Fingerprints,
   type prepareTask,
   readWorkflow,
+  registeredTools,
 } from './workflow-definition.js';
+import { workflowId } from './workflows/registration.js';
+import type { WorkflowRegistry } from './workflows/registry.js';
 
 const version = 'adf.workflow-manifest/v1';
 function memoryRequest(
@@ -46,7 +49,12 @@ function memoryRequest(
   const { steps, source } = descriptor;
   const { memory: roles } = templateBindings(steps);
   if (!Object.values(roles).some(node => node.config.memory !== undefined)) return;
-  return { runId, workflow: steps.kind, roles, taskDigest: task?.inputDigest ?? source.digest };
+  return {
+    runId,
+    workflow: workflowId(steps),
+    roles,
+    taskDigest: task?.inputDigest ?? source.digest,
+  };
 }
 
 async function freezeMemory(
@@ -109,6 +117,7 @@ function restoreMemory(
 type ReviewArgs = Omit<GraphAction, 'action'> & { action: GraphAction['action'] | 'cancel' };
 
 export interface WorkflowHostRequest extends ReviewArgs {
+  readonly workflows?: WorkflowRegistry;
   readonly policyPath: string;
   readonly dataDir: string;
   readonly config?: string;
@@ -158,7 +167,10 @@ function admit(request: WorkflowHostRequest, fingerprints?: Fingerprints) {
       request.checkTask(request.prepared.task);
       return request.prepared;
     }
-    return readWorkflow(file, source, runners, policy.memory);
+    return readWorkflow(file, source, runners, {
+      owner: policy.memory,
+      workflows: request.workflows,
+    });
   }
   if (initial && !policy.memory && memoryRequest(initial.descriptor, requestedId)) {
     throw new Error('Memory requires an owner policy');
@@ -232,13 +244,21 @@ async function bindManifest(
   const manifest = JSON.parse(readFileSync(marker, 'utf8')) as WorkflowManifest;
   if (
     manifest.version !== version ||
-    !isTemplateKind(manifest.workflow?.steps?.kind) ||
+    !(
+      isTemplateKind(manifest.workflow?.steps?.kind) ||
+      manifest.workflow?.steps?.kind === 'registered'
+    ) ||
     (request.runId !== undefined && manifest.runId !== request.runId) ||
     manifest.policyDigest !== policyDigest ||
     canonicalJson(manifest.runners) !== canonicalJson(bindings)
   )
     throw new Error('Workflow host version or policy changed; refusing to resume');
 
+  const { steps } = manifest.workflow;
+  if (steps.kind === 'registered') {
+    if (!request.workflows) throw new RpcFault('stale_conflict', 'Missing workflow registration');
+    request.workflows.resolve(steps.id, steps.revision);
+  }
   return manifest;
 }
 
@@ -266,14 +286,26 @@ export async function openWorkflowDirectory(
     try {
       const memoryKey = digest(['adf.memory-run/v1', runId]);
       const { task } = manifest;
-      const pinned = manifest.memory || workflow.releases || task;
+      const pinned =
+        manifest.memory || workflow.releases || task || workflow.steps.kind === 'registered';
       if (initial && pinned) receipts.recordArtifact(memoryKey, manifestDigest);
       if (receipts.artifactDescriptor(memoryKey) !== (pinned ? manifestDigest : undefined))
         throw new Error('Workflow memory manifest changed or release pin invalid');
       if (task && (task.version !== 'adf.task/v1' || task.budget.rounds !== workflow.maxIterations))
         throw new Error('Invalid task manifest');
       const checkTask = () => {
-        if (!task) return;
+        if (!task) {
+          const { steps } = workflow;
+          if (steps.kind === 'registered') {
+            const current = registeredTools(steps, sha => blobs.read(sha));
+            if (
+              digest([steps.executables, steps.verifiers ?? null]) !==
+              digest([current.executables, current.verifiers ?? null])
+            )
+              throw new RpcFault('stale_conflict', 'Workflow executable changed');
+          }
+          return;
+        }
         if (!request.checkTask)
           throw new Error('Task execution requires the original owner registry');
         request.checkTask(task);

@@ -2,9 +2,11 @@ import { join } from 'node:path';
 import type { ArtifactPointer } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import {
+  type BoundRun,
   createHostCompiler,
   createLocalWorker,
   executeBoundWorkflow,
+  type GraphAction,
   ReceiptStore,
   RoundReader,
   RunArchive,
@@ -18,8 +20,12 @@ import { openCheckpoints } from './checkpoints.js';
 import type { ForkPoint, ForkRequest } from './exploration.js';
 import { taskSummary } from './task-request.js';
 import type { Fingerprints } from './workflow-definition.js';
+import type { WorkflowManifest } from './workflow-directory.js';
 import { openWorkflowDirectory, type WorkflowHostRequest } from './workflow-directory.js';
 import { type InspectionOptions, inspectRun } from './workflow-inspection.js';
+import { executeRegistered } from './workflows/execution.js';
+import { type RegisteredWorkflow, workflowId } from './workflows/registration.js';
+import { WorkflowRegistry } from './workflows/registry.js';
 
 export type { WorkflowHostRequest } from './workflow-directory.js';
 /** Shared by the trusted local CLI and owner-configured stdio transport. */
@@ -29,7 +35,7 @@ export async function executeWorkflowHost(request: WorkflowHostRequest) {
 
 export type WorkflowOwner = Pick<
   WorkflowHostRequest,
-  'dataDir' | 'policyPath' | 'runners' | 'runId' | 'checkTask' | 'publishEvidence'
+  'dataDir' | 'policyPath' | 'runners' | 'runId' | 'checkTask' | 'publishEvidence' | 'workflows'
 >;
 
 /** Owner-side archive for a standalone CLI run. A registered task always needs
@@ -37,11 +43,15 @@ export type WorkflowOwner = Pick<
 export async function withCliArchive<T>(
   owner: Pick<WorkflowOwner, 'dataDir' | 'policyPath' | 'runners'> & { runId: string },
   project: (archive: RunArchive) => T | Promise<T>,
+  workflows?: readonly RegisteredWorkflow[],
 ): Promise<T> {
-  return new WorkflowInspector().withArchive(owner, (archive, { manifest }) => {
-    if (manifest.task) throw new RpcFault('invalid_params');
-    return project(archive);
-  });
+  return new WorkflowInspector().withArchive(
+    { ...owner, workflows: new WorkflowRegistry(workflows) },
+    (archive, { manifest }) => {
+      if (manifest.task) throw new RpcFault('invalid_params');
+      return project(archive);
+    },
+  );
 }
 
 /** Reuse executable digests only while inspecting one local workspace. Writes always hash afresh. */
@@ -128,6 +138,29 @@ export async function historicalPoint(
   return point;
 }
 
+async function executeGraph(
+  manifest: WorkflowManifest,
+  run: BoundRun,
+  request: GraphAction,
+  rounds: RoundReader,
+  workflows: WorkflowRegistry | undefined,
+  cancelled: boolean,
+) {
+  const { workflow, task, runId } = manifest;
+  const { steps, source, maxIterations } = workflow;
+  if (steps.kind === 'registered') {
+    if (!workflows) throw new Error('Missing workflow registration');
+    const definition = workflows.resolve(steps.id, steps.revision);
+    const input = { runId, source, maxIterations, parameters: steps.parameters };
+    return executeRegistered(definition, steps, input, run, request, cancelled);
+  }
+  const bound = { source, maxIterations, steps };
+  const state = await executeBoundWorkflow(bound, run, request);
+  const verified =
+    task && !cancelled ? await verifyWorkflowDelivery(bound, state, rounds) : undefined;
+  return { ...state, verified, registration: undefined, ratioMetric: undefined };
+}
+
 async function performWorkflow(request: WorkflowHostRequest, inspect?: InspectionOptions) {
   const context = await openWorkflowDirectory(request, inspect?.fingerprints);
   try {
@@ -188,13 +221,15 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
     const cancelled = evidence.cancellation;
     if (cancelled && action !== 'cancel' && action !== 'status')
       throw new RpcFault('stale_conflict', 'Run is fenced by cancellation');
-    const cancellation = cancelled && {
-      runId,
-      workflow: workflow.steps.kind,
-      status: cancelled,
-      nextStage: undefined,
-      approval: undefined,
-    };
+    const stopped = (status: typeof cancelled) =>
+      status && {
+        runId,
+        workflow: workflowId(workflow.steps),
+        status,
+        nextStage: undefined,
+        approval: undefined,
+      };
+    const cancellation = stopped(cancelled);
     if (cancellation && action === 'cancel') guidance?.close();
     if (cancellation && !inspect) {
       return {
@@ -211,17 +246,25 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
         runId,
         manifestDigest,
         memory,
-        task
+        task || workflow.steps.kind === 'registered'
           ? {
-              inputs: task.inputs,
-              autonomous: task.autonomous,
+              inputs: task?.inputs ?? [],
+              autonomous: task?.autonomous ?? [],
               check: checkTask,
               ...(guidance ? { guidance } : {}),
             }
           : undefined,
       );
-      const state = await executeBoundWorkflow(
-        workflow,
+      const rounds = new RoundReader(
+        runId,
+        port,
+        receipts,
+        blobs,
+        task?.inputs.find(input => input.entry)?.sha256,
+        task?.seed,
+      );
+      const state = await executeGraph(
+        manifest,
         {
           worker: port,
           blobs,
@@ -233,29 +276,27 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
           ...(task?.seed ? { seed: task.seed } : {}),
         },
         action === 'cancel' ? { action: 'status' } : { ...request, action },
+        rounds,
+        request.workflows,
+        Boolean(cancellation),
       );
       const { result, snapshot, history, decisionRecorded } = state;
+      // A different owner may fence this run while the graph is in a pure node.
+      // Use the final evidence for the client response and its idempotency receipt.
+      const finalEvidence = await worker.queryRun(runId);
+      const fence = stopped(finalEvidence.cancellation);
       const terminal =
-        Boolean(cancellation) ||
+        Boolean(fence) ||
         (snapshot.next.length === 0 && result.status !== 'pending' && !result.approval);
       if (terminal && !readOnly) guidance?.close();
-      const rounds = new RoundReader(
-        runId,
-        port,
-        receipts,
-        blobs,
-        task?.inputs.find(input => input.entry)?.sha256,
-        task?.seed,
-      );
-      const verified =
-        task && !cancellation ? await verifyWorkflowDelivery(workflow, state, rounds) : undefined;
+      const verified = fence ? undefined : state.verified;
       return {
         status: {
-          ...(cancellation ?? result),
+          ...(fence ?? result),
           ...memoryStatus(terminal, port.archive),
           ...(verified ? { delivery: verified.delivery } : {}),
           ...(expose && verified?.strategy ? { strategy: verified.strategy } : {}),
-          executions: (await worker.queryRun(runId)).executions,
+          executions: finalEvidence.executions,
         },
         inspection: inspect
           ? await inspectRun(
@@ -264,11 +305,13 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
               rounds,
               snapshot,
               history,
-              !cancellation && decisionRecorded,
+              !fence && decisionRecorded,
               {
                 ...inspect,
                 expose,
                 ...(!inspect.analysis && !inspect.capture && { compiled: state }),
+                ...(state.registration && { registration: state.registration }),
+                ...(!fence && state.ratioMetric !== undefined && { metric: state.ratioMetric }),
               },
               policy.memory,
             )
@@ -300,9 +343,14 @@ export async function suggestWorkflow(owner: WorkflowOwner, suggestion: Suggesti
 export type WorkflowHostStatus = Awaited<ReturnType<typeof executeWorkflowHost>>;
 
 /** Export only artifacts published by the status result, not arbitrary CAS objects. */
-type PublishedOutput = { kind: 'candidate' | 'report' | 'result'; ref: ArtifactPointer };
+type PublishedOutput = {
+  name?: string;
+  kind: 'candidate' | 'report' | 'result';
+  ref: ArtifactPointer;
+};
 export function workflowOutputs(status: WorkflowHostStatus): PublishedOutput[] {
   if (status.task && (!('delivery' in status) || status.delivery?.state !== 'delivered')) return [];
+  if ('outputs' in status && status.outputs) return status.outputs;
   if ('candidate' in status && status.candidate)
     return [{ kind: 'candidate', ref: status.candidate }];
   if (!('winner' in status) || !status.winner) return [];

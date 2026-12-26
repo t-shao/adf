@@ -31,6 +31,7 @@ export interface WorkflowDefinition {
   nodes: string[];
   edges: WorkflowEdge[];
   annotations?: Record<string, StepMetadata>;
+  nodeLabels?: Record<string, string>;
 }
 
 export interface FlowStep {
@@ -85,6 +86,7 @@ function annotation(node: unknown): StepMetadata | undefined {
 export function topology(
   graph: Drawable,
   publicRoutes: readonly string[] = [],
+  labels?: Readonly<Record<string, string>>,
 ): WorkflowDefinition {
   const nodes = Object.keys(graph.nodes);
   if (!nodes.length || nodes.some(name => !/^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,95}$/u.test(name)))
@@ -95,6 +97,16 @@ export function topology(
     const known = conditional && publicIdentifier(data) && publicRoutes.includes(data);
     return { source, target, conditional: Boolean(conditional), ...(known && { route: data }) };
   });
+  const nodeLabels: Record<string, string> = Object.create(null);
+  if (labels) {
+    for (const name of nodes) {
+      if (!Object.hasOwn(labels, name) || name === '__start__' || name === '__end__') continue;
+      const label = labels[name];
+      if (typeof label !== 'string' || !label.trim() || label.length > 64)
+        throw new Error('Invalid public node label');
+      nodeLabels[name] = label;
+    }
+  }
   const annotations: Record<string, StepMetadata> = Object.create(null);
   for (const id of nodes) {
     const step = annotation(graph.nodes[id]);
@@ -104,6 +116,7 @@ export function topology(
     nodes,
     edges,
     ...(Object.keys(annotations).length > 0 && { annotations }),
+    ...(Object.keys(nodeLabels).length > 0 && { nodeLabels }),
   };
 }
 
@@ -124,9 +137,13 @@ export class WorkflowTrace {
     this.names = new Set(graph.nodes);
   }
 
-  static async open(compiled: Compiled, publicRoutes: readonly string[] = []) {
+  static async open(
+    compiled: Compiled,
+    publicRoutes: readonly string[] = [],
+    nodeLabels?: Readonly<Record<string, string>>,
+  ) {
     try {
-      return new WorkflowTrace(topology(await compiled.getGraphAsync(), publicRoutes));
+      return new WorkflowTrace(topology(await compiled.getGraphAsync(), publicRoutes, nodeLabels));
     } catch {
       // Drawing is optional and must never block a report or approval.
       return undefined;

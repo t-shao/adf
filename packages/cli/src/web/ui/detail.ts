@@ -91,12 +91,11 @@ function progress(run: RunDetail) {
 function review(run: RunDetail, operations: Operations, data: Dashboard, preview?: Diagnosis) {
   const item = run.review;
   const diagnosis = item && 'diagnosis' in item;
+  const request = item && 'request' in item ? item.request : undefined;
   const stage = run.stage && steps[run.stage];
-  const caption = !item
-    ? '等待确认'
-    : diagnosis
-      ? '确认诊断结果'
-      : `允许助手${stage ?? '执行下一步'}吗？`;
+  const caption =
+    request?.title ??
+    (!item ? '等待确认' : diagnosis ? '确认诊断结果' : `允许助手${stage ?? '执行下一步'}吗？`);
   const panel = el('section', 'review', el('h2', '', caption));
   if (!item) {
     const blocked = data.access === 'busy' && data.grants.decide;
@@ -109,7 +108,7 @@ function review(run: RunDetail, operations: Operations, data: Dashboard, preview
     return panel;
   }
   const accept = writeButton(
-    diagnosis ? '确认并修复' : '允许本次操作',
+    diagnosis ? '确认并修复' : request ? '确认继续' : '允许本次操作',
     () => operations.act('approve'),
     'button primary',
     'check',
@@ -117,6 +116,8 @@ function review(run: RunDetail, operations: Operations, data: Dashboard, preview
   accept.disabled = Boolean(diagnosis && !preview?.ready);
   if (diagnosis) {
     panel.append(el('div', 'diagnosis', preview?.text ?? '正在读取诊断内容…'));
+  } else if ('request' in item) {
+    panel.append(el('div', 'diagnosis', item.request.detail));
   } else {
     panel.append(agentPreview(item.agent, run));
     if (run.guidance?.finalCall) {
@@ -156,12 +157,13 @@ function delivery(run: RunDetail, operations: Operations, collapsed: boolean) {
     const report = output.kind === 'report';
     const candidate = unverified
       ? '未通过验证的候选文件'
-      : run.objective
+      : run.objective && workflowInfo(run.workflow).stages.length
         ? '最佳方案'
         : workflowInfo(run.workflow).diagnosis
           ? '修复文件'
           : '候选文件';
-    const label = report ? '评测报告' : output.kind === 'result' ? '最终结果' : candidate;
+    const label =
+      output.name ?? (report ? '评测报告' : output.kind === 'result' ? '最终结果' : candidate);
     const preview = button('预览', () => operations.preview(output, label), 'plain', 'preview');
     const download = button(
       '下载',
@@ -225,7 +227,11 @@ function result(run: RunDetail, ops: Operations) {
       el(
         'div',
         'measure',
-        el('span', 'muted', `最佳${metricName(run)}`),
+        el(
+          'span',
+          'muted',
+          workflowInfo(run.workflow).stages.length ? `最佳${metricName(run)}` : metricName(run),
+        ),
         el('strong', '', measure(run)),
         el('span', 'muted', run.objective.target === undefined ? goal(run) : `目标${goal(run)}`),
       ),
@@ -267,7 +273,9 @@ export function runPage(
     (dev || comparisonAvailable(data.runs)) &&
     run.phase !== 'unavailable' &&
     run.phase !== 'starting' &&
-    data.runs.length > 1 &&
+    data.runs.some(
+      peer => peer.id !== run.id && Boolean(peer.recording) === Boolean(run.recording),
+    ) &&
     !data.single
   )
     menu.append(link(fromHere(`compare/${run.id}`), 'button small', icon('compare', 16), '对比'));
@@ -306,7 +314,7 @@ export function runPage(
         'metadata',
         [
           number && `运行 #${number}`,
-          run.workflow && workflowInfo(run.workflow).name,
+          run.recording ? '外部记录 · 只读' : run.workflow && workflowInfo(run.workflow).name,
           roundLabel(run),
           run.registered
             ? `${time(run.registered, 'full')} 启动`
@@ -320,6 +328,12 @@ export function runPage(
     menu,
   );
   const page = el('div', dev ? 'run-page developer' : 'run-page', header);
+  if (run.recording) {
+    if (run.recording.note) page.append(el('p', '', run.recording.note));
+    const chart = runVisuals(run);
+    if (chart) page.append(chart.panel);
+    return page;
+  }
   const related = relations(run, family, fromResults);
   if (related && !data.single) page.append(related);
   const winner =

@@ -171,6 +171,7 @@ class LocalProcessBackend implements ExecutionBackend {
     const baseline = { runMode: 'debug', parameters: {} } as const;
     const row = this.store.execution(runId, attemptId);
     if (!row) throw new Error('Process has no reservation');
+    const config = envelope.payload.config as { inputFiles?: Readonly<Record<string, string>> };
     const facts: ExecutionContext = {
       runId,
       baseline,
@@ -181,6 +182,7 @@ class LocalProcessBackend implements ExecutionBackend {
           status: 'running',
           runner: envelope.plugin,
           bindings,
+          ...(config?.inputFiles && { inputFiles: config.inputFiles }),
           compiledContext: { envelopeDigest: envelope.envelopeDigest },
         },
       },

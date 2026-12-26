@@ -8,6 +8,7 @@ import { type WorkflowOwner as Owner, WorkflowInspector } from '../workflow-host
 import { Workspace } from '../workspace.js';
 import { analyze, type Observation } from './ability.js';
 import { metricUnit, query, type View } from './model.js';
+import { pairingIdentity } from './paired.js';
 import type { Phase, ReportLink, RunSummary } from './run.js';
 
 type Inspected = Awaited<ReturnType<WorkflowInspector['read']>>;
@@ -105,6 +106,7 @@ function phase({ status, inspection }: Inspected, active: boolean): Phase {
       )
         return inspection.error || !active ? 'interrupted' : 'publishing';
       return status.status;
+    case 'completed':
     case 'verified':
     case 'no_valid_candidate':
     case 'rejected':
@@ -135,10 +137,16 @@ export function summarize(
       : !status.task && (current === 'verified' || ('consumed' in status && status.consumed))
         ? 'delivered'
         : undefined;
+  const metrics = 'delivery' in status ? status.delivery?.metrics : undefined;
   const score =
-    'winner' in status && Number.isFinite(status.winner?.score) ? status.winner?.score : undefined;
+    'winner' in status && Number.isFinite(status.winner?.score)
+      ? status.winner?.score
+      : objective
+        ? metrics?.[objective.metric]
+        : undefined;
   const comparisonGroup =
     status.task?.reproducible !== false &&
+    inspection.metric !== null &&
     objective &&
     score !== undefined &&
     delivery === 'delivered'
@@ -150,6 +158,7 @@ export function summarize(
           objective.metric,
           objective.direction,
           metricUnit(status.task ?? {}, objective.metric) ?? null,
+          ...(inspection.metric ? [pairingIdentity(inspection.metric)] : []),
         ]).slice(0, 24)
       : undefined;
   return {
@@ -187,6 +196,8 @@ export function summarize(
     status.consumed
       ? { metrics: status.winner.evaluation.metrics }
       : {}),
+    ...(metrics && { metrics }),
+    ...(inspection.activity && { activity: inspection.activity }),
     workflow: status.workflow,
     phase: current,
     ...(delivery ? { delivery } : {}),
@@ -306,6 +317,7 @@ export class RunCatalog {
           'waiting_approval',
           'target_met',
           'budget_exhausted',
+          'completed',
           'verified',
           'cancelled',
           'no_valid_candidate',

@@ -158,6 +158,10 @@ export function timeline(run: RunDetail) {
   const history = run.history;
   if (!history) return el('p', 'muted', '本次执行暂时没有可用的时间线。');
   const events = history.events;
+  if (!events.length) {
+    const visuals = runVisuals(run);
+    if (visuals) return visuals.panel;
+  }
   const layout = el('section', 'timeline-layout');
   const log = el('div', 'timeline', el('h2', '', '执行时间线'));
   const live = el('div');

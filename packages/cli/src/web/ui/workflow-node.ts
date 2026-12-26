@@ -15,6 +15,11 @@ export interface MapContext {
   bindings?: WorkflowBindings;
 }
 
+export function nodeLabel({ workflow, definition }: MapContext, id: string) {
+  const labels = definition.nodeLabels;
+  return labels && Object.hasOwn(labels, id) ? labels[id]! : nodeInfo(workflow, id).label;
+}
+
 interface Engine {
   kind:
     | 'command'
@@ -117,6 +122,7 @@ export function describeNode(context: MapContext, id: string) {
     edge => edge.source === id && edge.conditional && !inactiveRoute(context, edge),
   );
   const info = nodeInfo(workflow, id, outputs);
+  if (definition.nodeLabels) info.label = nodeLabel(context, id);
   if (!workflowInfo(workflow).stages.length && step) {
     info.input = inputs.map(port => port.name).join('、') || step.reads.join('、') || '未声明';
     info.output = outputs.map(port => port.name).join('、') || step.writes.join('、') || '未声明';

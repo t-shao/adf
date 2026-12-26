@@ -14,6 +14,7 @@ import {
 import { publishedRound } from '../workflow-inspection.js';
 import { type Profile, submissionId, Workspace, type WorkspaceWriter } from '../workspace.js';
 import type { Action, Dashboard, Grants } from './contracts.js';
+import { RecordedRuns, type WorkflowHistory } from './history.js';
 import type { ExplorationSubmitter } from './launch.js';
 import { compare, describePreset, detail } from './projection.js';
 import { previewCatalog, type WorkflowPreviewSource } from './workflows.js';
@@ -22,8 +23,14 @@ function usesPresetInput(profile: Profile) {
   return !profile.task || Object.keys(profile.task.inputs).length === 0;
 }
 
+export interface WorkbenchSources {
+  previews?: readonly WorkflowPreviewSource[];
+  histories?: readonly WorkflowHistory[];
+}
+
 export class Workbench {
   readonly workflows: ReturnType<typeof previewCatalog>;
+  private readonly recorded: RecordedRuns;
   private readonly active = new Set<string>();
   private readonly catalog: RunCatalog;
   private readonly workspace?: Workspace;
@@ -33,9 +40,12 @@ export class Workbench {
     readonly grants: Grants,
     private readonly submitter?: ExplorationSubmitter,
     plans: readonly ValidationPlan[] = [],
-    previews: readonly WorkflowPreviewSource[] = [],
+    { previews = [], histories = [] }: WorkbenchSources = {},
   ) {
-    this.workflows = previewCatalog(previews);
+    if (histories.length && !(scope instanceof Workspace))
+      throw new Error('History registration requires a workspace');
+    this.recorded = new RecordedRuns(histories);
+    this.workflows = previewCatalog([...(scope.workflows?.previews() ?? []), ...previews]);
     this.catalog = new RunCatalog(scope, this.active);
     if (scope instanceof Workspace) {
       this.workspace = scope;
@@ -94,11 +104,15 @@ export class Workbench {
     const workspace = this.workspace;
     const profiles = workspace?.currentProfiles();
     const runs = await this.catalog.summaries(profiles);
+    if (this.recorded.summaries.length) {
+      runs.push(...this.recorded.summaries);
+      runs.sort((a, b) => (b.updated ?? '').localeCompare(a.updated ?? ''));
+    }
     const views = workspace ? listViews(workspace.root) : [];
     const presets = profiles
       ? [...profiles]
           .filter(([, profile]) => usesPresetInput(profile))
-          .map(([name, profile]) => describePreset(name, profile))
+          .map(([name, profile]) => describePreset(name, profile, workspace?.workflows))
       : [];
     return {
       single: this.isSingle,
@@ -119,6 +133,7 @@ export class Workbench {
   }
 
   async read(id: string, history: boolean) {
+    if (id.startsWith('h')) return this.recorded.read(id, history);
     const binding = this.catalog.binding(id);
     const run = await this.catalog.inspect(binding, history);
     const canWrite = this.access() === 'write';
@@ -183,6 +198,7 @@ export class Workbench {
 
   async compare(left: string, right: string) {
     if (left === right) throw new RpcFault('invalid_params');
+    if (left.startsWith('h') || right.startsWith('h')) return this.recorded.compare(left, right);
     const first = await this.catalog.inspect(this.catalog.binding(left), true);
     const second = await this.catalog.inspect(this.catalog.binding(right), true);
     return compare(first, second);
@@ -212,7 +228,7 @@ export class Workbench {
     if (!this.grants.run || !workspace) throw new RpcFault('invalid_params');
     const profile = workspace.profile(name);
     if (!usesPresetInput(profile)) throw new RpcFault('invalid_params');
-    const current = describePreset(name, profile);
+    const current = describePreset(name, profile, workspace?.workflows);
     if (current.revision !== revision) throw new RpcFault('stale_conflict');
     const rerunOf = source === undefined ? undefined : this.catalog.binding(source).runId;
     if (source && !rerunOf) throw new RpcFault('run_not_found');

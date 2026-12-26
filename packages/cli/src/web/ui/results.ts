@@ -154,7 +154,7 @@ function table(
     const identity = item.group?.join(' / ') ?? displayName(dashboard, run, false) ?? title(run);
     const context = item.group
       ? (item.variant ?? (item.group.length === 1 ? title(run) : ''))
-      : time(run.registered);
+      : time(run.registered ?? run.updated);
     const peer = item.bestId && pageIds.has(item.bestId);
     const variant = String(context) && String(context) !== identity ? String(context) : '';
     const relation = relationLabel(run);
@@ -285,7 +285,9 @@ export function resultsPage(
     const dashboard = { ...data, views };
     const { id, view } = current(dashboard);
     const overviewData = overview(data, view);
-    const { summary } = overviewData;
+    const summary = data.runs.some(run => run.recording)
+      ? query(data.runs, view, 0, 0).summary
+      : overviewData.summary;
     const picker = select(
       '选择视图',
       [
@@ -373,7 +375,7 @@ export function resultsPage(
       'div',
       'result-heading',
       el('div', 'inline', el('h1', '', '任务成果'), views.length > 0 && picker),
-      !data.single && view.groupBy.length > 0 && summary.runs > 0 && performance,
+      !data.single && view.groupBy.length > 0 && overviewData.total > 0 && performance,
     );
     const progress = progressOverview(
       overviewData,
@@ -412,6 +414,9 @@ export function resultsPage(
         ['delivered', '已交付'],
         ['failed', '失败'],
         ['stopped', '已停止'],
+        ...(data.runs.some(run => run.recording)
+          ? [['recorded', '外部记录'] as [string, string]]
+          : []),
       ],
       status,
     );

@@ -1,7 +1,8 @@
+import { commonMetrics } from '../../analysis/model.js';
 import type { TrendMetric, TrendPoint, TrendSeries } from '../../analysis/trend.js';
 import { button, el, icon } from './elements.js';
-import { metricValue, readingOf, selector } from './measurements.js';
-import { alignTrend, type Column, plot, roundName } from './trend-plot.js';
+import { metricValue, readingOf, roundName, selector } from './measurements.js';
+import { alignTrend, type Column, plot } from './trend-plot.js';
 
 export interface TrendSelection {
   metric?: string;
@@ -89,19 +90,6 @@ function roundLinks(rounds: Set<number>, choose: (round: number) => void) {
   for (const round of rounds)
     links.append(button(`选中 ${roundName(round)}`, () => choose(round), 'text-link wf-winner'));
   return links;
-}
-
-function commonMetrics(series: TrendSeries[]) {
-  return series[0]?.metrics.filter(metric =>
-    series.every(item =>
-      item.metrics.some(
-        other =>
-          metric.key === other.key &&
-          metric.unit === other.unit &&
-          metric.direction === other.direction,
-      ),
-    ),
-  );
 }
 
 export function trendPanel(
