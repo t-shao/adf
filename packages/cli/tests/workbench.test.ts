@@ -24,7 +24,7 @@ import { baseView } from '../src/analysis/model.js';
 import { saveView } from '../src/analysis/views.js';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
-import type { Dashboard, RunDetail } from '../src/web/contracts.js';
+import type { Dashboard, RunDetail, WorkflowPreview } from '../src/web/contracts.js';
 import { inspectorRequest } from '../src/web/inspector.js';
 import { client } from '../src/web/ui/client.js';
 import { Workbench } from '../src/web/workbench.js';
@@ -319,6 +319,42 @@ it('tracks explicit independent reruns across readers without guessing or replay
   expect((await reader.dashboard()).runs.every(run => !run.rerunOf)).toBe(true);
 });
 
+it('loads both histories via HTTP for a comparable pair without disclosing artifacts', async () => {
+  const { workspace, registry } = fixture();
+  const state = new Workspace(workspace, registry, true);
+  const reader = await serve(new Workbench(new Workspace(workspace, registry, false), readonly));
+  const run = async () => {
+    const { runId, status } = await state.write(writer => writer.submit('repair', randomUUID()));
+    await state.write(writer =>
+      writer.decide(runId, status.approval!.id!, 'approve', randomUUID()),
+    );
+    return handle(runId);
+  };
+  const left = await run();
+  const right = await run();
+  const response = await reader.get(`/runs/${left}/compare/${right}`);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result).not.toHaveProperty('delta');
+  expect(result.trends).toHaveLength(2);
+  for (const series of result.trends) {
+    expect(series.metrics).toEqual([
+      { key: 'fix', node: 'fix', label: '修复耗时', unit: 'ms' },
+      { key: 'verify', node: 'verify', label: '验证耗时', unit: 'ms' },
+    ]);
+    expect(series.groups[0].points).toEqual([
+      {
+        stage: 1,
+        note: '验证通过',
+        metrics: { fix: expect.any(Number), verify: expect.any(Number) },
+      },
+    ]);
+  }
+  expect(JSON.stringify(result)).not.toMatch(
+    /private diagnosis|checkpoint_id|recipe.yaml|outputs|approval/,
+  );
+}, 15000);
+
 it('resumes a durable decision after interruption without exposing the old approval', async () => {
   const { workspace, registry } = fixture();
   const state = new Workspace(workspace, registry, true);
@@ -394,6 +430,24 @@ it('shares the stdio ledger, restricts approval and returns only the verified ru
   const host = await serve(new Workbench(state, grants));
   const reader = await serve(new Workbench(new Workspace(workspace, registry, false), readonly));
   const profile = (await host.dashboard()).presets[0]!;
+  expect(profile.workflow).toBe('bug-triage');
+  expect(profile.bindings).toMatchObject({
+    source: 'preset',
+    limit: 2,
+    workers: {
+      diagnose: { runner: 'shell-exec' },
+      fix: { runner: 'shell-exec' },
+    },
+  });
+  expect(JSON.stringify(profile.bindings)).not.toMatch(/private diagnosis|executable|args/);
+  const anonymous = await fetch(`${reader.url}/workflows`);
+  expect(anonymous.status).toBe(403);
+  const previews: WorkflowPreview[] = await (await reader.get('/workflows')).json();
+  expect(new Set(previews.map(item => item.id))).toEqual(new Set(['bug-triage', 'compiler-opt']));
+  expect(JSON.stringify(previews)).not.toMatch(
+    /private diagnosis|checkpoint_id|recipe.yaml|nodeDigest|token=/,
+  );
+  expect(state.runs()).toHaveLength(0);
   const input = { profile: profile.name, revision: profile.revision, key: randomUUID() };
   expect((await reader.post('/runs', input)).status).toBe(405);
   const accepted = await host.post('/runs', input);
@@ -412,6 +466,25 @@ it('shares the stdio ledger, restricts approval and returns only the verified ru
   const file = `${path}/artifact/${review.diagnosis}`;
   expect(view.stage).toBe('review');
   expect(view.history?.events.map(item => item.stage)).toEqual(['reproduce', 'diagnose']);
+  expect(view.flow).toMatchObject({
+    ...previews.find(item => item.id === profile.workflow)!.definition,
+    partial: false,
+    paused: true,
+    next: ['review'],
+    steps: [{ nodes: ['__start__'] }, { nodes: ['reproduce'] }, { nodes: ['diagnose'] }],
+  });
+  expect(view.trend).toBeUndefined();
+  expect(view.flow?.bindings?.source).toBe('run');
+  expect(view.flow?.bindings?.workers.fix?.inputs).toContainEqual({
+    name: 'previous',
+    kind: 'file',
+    optional: true,
+  });
+  expect(view.flow?.bindings?.workers.verify).toMatchObject({
+    inputs: [{ name: 'candidate', kind: 'file' }],
+    outputs: [],
+  });
+  expect(JSON.stringify(view.flow)).not.toMatch(/private diagnosis|checkpoint_id|approvalId/);
   expect((await (await host.post('/runs', input)).json()).id).toBe(id);
   expect(state.runs()).toHaveLength(1);
   expect(JSON.stringify(view)).not.toContain(state.runs()[0]);
@@ -450,6 +523,25 @@ it('shares the stdio ledger, restricts approval and returns only the verified ru
     'passed',
   ]);
   expect(result).not.toHaveProperty('review');
+  expect(result.flow?.steps.map(step => step.nodes)).toEqual([
+    ['__start__'],
+    ['reproduce'],
+    ['diagnose'],
+    ['review'],
+    ['fix'],
+    ['verify'],
+  ]);
+  expect(result.flow?.next).toEqual([]);
+  expect(result.trend?.groups[0]?.points).toEqual([
+    {
+      stage: 1,
+      note: '验证通过',
+      metrics: {
+        fix: result.history?.events[3]?.intervalMs,
+        verify: result.history?.events[4]?.intervalMs,
+      },
+    },
+  ]);
   expect(result.outputs).toHaveLength(1);
   const artifact = `${path}/artifact/${result.outputs[0]!.digest}`;
   expect(await (await reader.get(artifact)).text()).toBe('repaired');

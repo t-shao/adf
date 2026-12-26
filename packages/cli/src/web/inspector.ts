@@ -14,6 +14,7 @@ import { type ExplorationSubmitter, localSubmitter } from './launch.js';
 import { availableApproval, inspectorSnapshot } from './projection.js';
 import { exactOrigin, hasOwnerSession, send } from './session.js';
 import { Workbench } from './workbench.js';
+import type { WorkflowPreviewSource } from './workflows.js';
 
 const page = readFileSync(new URL('./static/inspector.html', import.meta.url));
 const stylesheet = readFileSync(new URL('./static/style.css', import.meta.url));
@@ -153,10 +154,15 @@ function singleRun(
   };
 }
 
+export interface WorkbenchOptions {
+  submitter?: ExplorationSubmitter | undefined;
+  plans?: readonly ValidationPlan[];
+  previews?: readonly WorkflowPreviewSource[];
+}
+
 export async function serveInspector(
   args: readonly string[],
-  submitter?: ExplorationSubmitter,
-  plans: readonly ValidationPlan[] = [],
+  { submitter, plans = [], previews = [] }: WorkbenchOptions = {},
 ) {
   const { values } = parseArgs({
     args: [...args],
@@ -234,7 +240,7 @@ export async function serveInspector(
     values.registry && grants.explore
       ? (submitter ?? localSubmitter(directory, values.registry))
       : undefined;
-  const workbench = new Workbench(scope, grants, launch, plans);
+  const workbench = new Workbench(scope, grants, launch, plans, previews);
   const legacy: Partial<ReturnType<typeof singleRun>> =
     scope instanceof Workspace ? {} : singleRun(scope, workbench);
   await legacy.status?.();

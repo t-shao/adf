@@ -205,6 +205,36 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 
 工作区专用的 `--allow-memory` 允许核对每轮方案、验证结果、历史目录摘要和可查详情。工作台会区分仅原任务可见的说明与按 `memory.context` 共享的内容，可另开 `--allow-feedback` 纠正或撤回。两个开关均默认关闭，详见[经验追溯](workflow-memory.md#工作台追溯与纠正)。查看资产变更需要追加 `--allow-rsi`。验证和发布通过 `--allow-validate` 与 `--allow-publish` 独立授权，详见[对照与发布](workflow-rsi.md#工作台中的对照与发布)。
 
+#### 工作流预览与运行回放
+
+在工作区打开「工作流」，可以在没有运行记录时查看内置定义和可用预设。点选节点查看条件、去向、执行器和输入输出。切换到「全部分支」或「节点清单」可以检查默认折叠的出口。预设显示声明的角色和预算，已登记运行显示实际绑定的执行器和端口。
+
+图结构来自 LangGraph 编译结果的 `getGraphAsync()`。预览和执行共用 `StateGraph` 定义。内置图使用具名条件路由和节点 `metadata.adfStep` 描述公开的状态字段。Mermaid 下载使用同一份公开投影，不序列化原生图中的运行对象或其他元数据。
+
+受信的 TypeScript 宿主可以在启动时注册额外的只读预览。下面的 `compiled` 是宿主自行编译的 LangGraph 图。
+
+```ts
+import { serveWorkbench } from "@adf/cli"
+
+await serveWorkbench(["--registry", registry, "--data-dir", directory], {
+  previews: [{
+    id: "quality-check",
+    title: "质量检查",
+    publicRoutes: ["accept", "retry"],
+    getGraphAsync: () => compiled.getGraphAsync()
+  }]
+})
+```
+
+- `id` 在本工作台内唯一，匹配 `^[a-z][a-z0-9_-]{0,62}$`。可选的 `title` 最多 128 个字符。注册在宿主进程内完成。浏览器、YAML 和登记表均不能提供代码路径。可同时传入 `submitter` 与 `plans`，已有的位置参数调用仍可用。
+- 宿主应选用可公开的节点标识符、标题和状态字段。节点名允许字母、数字、下划线及非首位的点和短横线，最多 96 个字符。只有列入 `publicRoutes` 的条件标签才会展示。路由、角色和字段名以 ASCII 字母开头，后续可用字母、数字、下划线和短横线，最多 64 个字符。
+- 可将 `stepMetadata<typeof State.State>()`（从 `@adf/runtime/host` 导入）返回的函数用于 `addNode` 第三个参数，例如 `step({ worker: "check" }, ["input"], ["report"])`。它只声明节点类型、角色和读写字段名。缺少注解时仍可看拓扑。
+- 只在请求预览时读取定义。工作台实例缓存成功的投影，单个读取失败时其他图仍可用。注册不增加预设、执行权限、外部运行记录或审批入口。宿主负责保证回调只读。更改定义后重启该工作台。
+
+运行详情中的「工作流图」沿当前检查点的父链回放。一个超级步可以包含多项并行任务。重复派发的任务数与跨轮执行次数分开显示。待处理节点不计入已完成步骤，历史缺失会提示。多个分支无法从检查点唯一判定时，不标记推测路径。回放不参与调度、恢复和验收。
+
+「性能趋势」按轮次展示有效指标，失败或缺失的读数保留空位，零值仍是有效读数。修复任务可显示相邻检查点的耗时，包含排队或审批等待。两次运行均有交付结果、输入和评测一致、支持复现，且工作流、指标、方向和单位一致时才计算成绩差值。叠加趋势还需要双方历史完整。轮次证据与产物继续遵守各自的授权。
+
 #### 成果视图
 
 有运行记录且出现任务绑定或已保存视图时，工作区默认打开成果页。旧预设仍可从运行列表进入任务详情。登记了动态输入的任务通过 Python 或 CLI 提交，预设启动界面只展示无需用户提供输入的配置。
@@ -233,10 +263,11 @@ adf web --registry profiles.json --data-dir workspace --allow-run --allow-decisi
 | 方法与路径 | 作用 |
 |---|---|
 | `GET /api/workspace` | 权限、预设、视图、按更新时间排序的运行摘要 |
+| `GET /api/workspace/workflows` | 只读预览列表，包含 `id`、可选 `title` 及可用时的 `definition`（节点、边、公开注解） |
 | `POST /api/workspace/analysis` | 传 `view` 和可选 `pair`，最多 64 KiB，按首次运行重新统计，只读 |
 | `POST /api/workspace/views` | `view` 视图定义，最多 64 KiB，另存为个人副本 |
-| `GET /api/workspace/runs/:id`、`…/:id/history` | 详情，可选时间线。仅可审批时返回待审正文或诊断引用 |
-| `GET …/:id/compare/:other` | 两次运行的结果和条件核对 |
+| `GET /api/workspace/runs/:id`、`…/:id/history` | 详情。历史请求可附带时间线、`flow` 和 `trend`。仅可审批时返回待审正文或诊断引用 |
+| `GET …/:id/compare/:other` | 两次运行的结果和条件核对，可比且有完整数据时附带 `trends` |
 | `GET …/:id/artifact/:digest` | 当前获准的文件，最多 1 MiB |
 | `POST /api/workspace/runs` | `profile`、`revision`、`key`。登记成功返回 202 和运行句柄，执行结果看后续状态 |
 | `POST …/:id/explore` | 发送 `mode`、`round`、请求 `key` 和可选预算、建议。上限 4 KiB，返回新句柄或已提交到外部队列 |

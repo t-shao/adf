@@ -7,8 +7,12 @@ import {
   type RoundSource,
 } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
+import { visitAncestry } from './analysis/checkpoint-history.js';
 import { type History, type Stage, type StepEvidence, stages } from './analysis/run.js';
+import { type Compiled, elapsedBetween, WorkflowTrace } from './analysis/workflow-map.js';
 import type { ForkPoint } from './exploration.js';
+import { runBindings } from './templates/inspection.js';
+import { branchLabels } from './templates/presentation.js';
 import { roundInspector, templateBindings } from './templates/registry.js';
 import type { Descriptor, Fingerprints } from './workflow-definition.js';
 import type { WorkflowManifest } from './workflow-directory.js';
@@ -33,13 +37,9 @@ function iteration(snapshot: StateSnapshot): number {
 /** A checkpoint describes the next operation. Only its child proves what it returned. */
 function finished(parent: StateSnapshot, child: StateSnapshot, stage: Stage, metric?: string) {
   const event: StepEvidence = { stage, result: 'completed' };
-  if (child.createdAt) {
-    event.at = child.createdAt;
-    if (parent.createdAt) {
-      const interval = Date.parse(child.createdAt) - Date.parse(parent.createdAt);
-      if (interval >= 0) event.intervalMs = interval;
-    }
-  }
+  if (child.createdAt) event.at = child.createdAt;
+  const interval = elapsedBetween(parent, child);
+  if (interval !== undefined) event.intervalMs = interval;
   if (stage === 'generate' || stage === 'fix') event.round = iteration(parent) + 1;
   if (stage === 'evaluate' || stage === 'select' || stage === 'verify')
     event.round = iteration(parent);
@@ -68,25 +68,26 @@ export async function inspectHistory(
   history: AsyncIterable<StateSnapshot>,
   metric?: string,
   verify?: (child: StateSnapshot) => Promise<RoundEvidence>,
+  trace?: WorkflowTrace,
 ): Promise<History> {
   const completed: StateSnapshot[] = [];
-  let child = head;
   const events: StepEvidence[] = [];
   let partial = false;
-  try {
-    for await (const parent of history) {
-      const wanted = child.parentConfig?.configurable?.checkpoint_id;
-      if (!wanted) break;
-      if (parent.config.configurable?.checkpoint_id !== wanted) continue;
-      const stage = next(parent);
-      if (verify && (stage === 'select' || stage === 'verify')) completed.push(child);
-      if (stage) events.push(finished(parent, child, stage, metric));
-      else if (parent.next[0] !== '__start__') partial = true;
-      child = parent;
-    }
-  } catch {
-    partial = true;
-  }
+  const complete = await visitAncestry(head, history, (parent, child) => {
+    const stage = next(parent);
+    if (verify && (stage === 'select' || stage === 'verify')) completed.push(child);
+    const event = stage && finished(parent, child, stage, metric);
+    const observation =
+      event?.score !== undefined
+        ? `本轮成绩 ${event.score}`
+        : event?.best !== undefined
+          ? `当前最佳 ${event.best}`
+          : undefined;
+    trace?.record(parent, child, event?.round, event?.result, observation);
+    if (event) events.push(event);
+    else if (parent.next[0] !== '__start__') partial = true;
+    return true;
+  });
   const rounds: RoundEvidence[] = [];
   if (verify) {
     try {
@@ -98,7 +99,7 @@ export async function inspectHistory(
   }
   return {
     events: events.reverse(),
-    partial: partial || Boolean(child.parentConfig),
+    partial: partial || !complete,
     ...(verify ? { rounds } : {}),
   };
 }
@@ -114,6 +115,7 @@ async function inspectGraph(
   snapshot: StateSnapshot,
   history?: AsyncIterable<StateSnapshot>,
   proof?: { reader: RoundReader; runId: string; includeSource: boolean; capture?: Capture },
+  compiled?: Compiled,
 ) {
   const { steps, maxIterations } = workflow;
   const sources = new Map<number, RoundSource>();
@@ -141,6 +143,11 @@ async function inspectGraph(
         }
       : undefined;
   const { objective, evaluator } = templateBindings(steps);
+  const trace =
+    history && compiled ? await WorkflowTrace.open(compiled, Object.keys(branchLabels)) : undefined;
+  const timeline = history
+    ? await inspectHistory(snapshot, history, objective?.metric, verify, trace)
+    : undefined;
   return {
     source: workflow.source.digest,
     evaluator,
@@ -152,9 +159,11 @@ async function inspectGraph(
     error: snapshot.tasks.some(task => Boolean(task.error)),
     objective,
     ...(proof && { sources }),
-    history: history
-      ? await inspectHistory(snapshot, history, objective?.metric, verify)
-      : undefined,
+    history: timeline,
+    ...(trace &&
+      timeline && {
+        flow: { ...trace.finish(snapshot, timeline.partial), bindings: runBindings(workflow) },
+      }),
   };
 }
 
@@ -202,7 +211,7 @@ export async function inspectRun(
   snapshot: StateSnapshot,
   history: () => AsyncIterable<StateSnapshot>,
   decisionRecorded: boolean,
-  options: InspectionOptions & { expose: boolean },
+  options: InspectionOptions & { expose: boolean; compiled?: Compiled },
   memoryOwner?: { project: string; directory: string },
 ) {
   const { workflow, task, memory, runId } = manifest;
@@ -229,6 +238,7 @@ export async function inspectRun(
     snapshot,
     options.history ? history() : undefined,
     proof,
+    options.compiled,
   );
   return {
     ...graph,

@@ -1,3 +1,5 @@
+import type { History } from './run.js';
+
 /** JSON-only analysis shared by the browser and the local client. No evaluation of expressions. */
 export type Scalar = number | string | boolean;
 export type Values = Readonly<Record<string, unknown>>;
@@ -75,6 +77,42 @@ export function outcome(run: Facts) {
   if (run.phase === 'no_valid_candidate' || run.phase === 'aborted') return 'failed';
   if (run.delivery) return run.delivery;
   return run.phase === 'verified' || run.phase === 'target_met' ? 'delivered' : 'failed';
+}
+
+export function metricUnit(
+  run: Pick<Facts, 'labels' | 'objective'>,
+  metric = run.objective?.metric,
+) {
+  if (metric) return run.labels?.[metric]?.unit ?? (metric === 'bytes' ? '字节' : undefined);
+}
+
+export function inProgress(run: Facts) {
+  return ['waiting_approval', 'pending', 'interrupted', 'uncertain', 'publishing'].includes(
+    run.phase,
+  );
+}
+
+/** Only identify a winning round when the published file confirms it. */
+export function selectedRound(
+  run: Facts & { history?: History; outputs: readonly { kind: string; digest: string }[] },
+) {
+  if (run.history?.partial) return;
+  const last = run.history?.rounds?.findLast(round => round.selected);
+  if (last?.verdict !== 'passed') return;
+  if (!run.outputs.length) return inProgress(run) ? last : undefined;
+  if (outcome(run) !== 'delivered') return;
+  if (run.outputs.some(output => output.kind === 'candidate' && output.digest === last.candidate))
+    return last;
+}
+
+export function inheritedWinner(run: Facts & { history?: History }) {
+  return (
+    run.origin?.mode === 'state' &&
+    !run.history?.partial &&
+    run.history?.rounds?.length &&
+    !run.history.rounds.some(round => round.selected) &&
+    run.score !== undefined
+  );
 }
 
 function scalar(value: unknown): value is Scalar {

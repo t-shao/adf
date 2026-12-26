@@ -86,6 +86,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, app:
   const operation = match?.[2];
   if (request.method === 'GET') {
     if (path === '/api/workspace') return dashboard(app, request, response);
+    if (path === '/api/workspace/workflows') return json(response, await app.workflows());
     if (!id) return send(response, 404, 'Not found');
     if (!operation || operation === 'history')
       return json(response, await app.read(id, operation === 'history'));

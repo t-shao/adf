@@ -28,7 +28,7 @@ import {
   validateRunnerCredentials,
 } from '@adf/runtime/host';
 import type { TaskManifest } from './task-request.js';
-import { templateBindings } from './templates/registry.js';
+import { isTemplateKind, templateBindings } from './templates/registry.js';
 import {
   bindRunners,
   type Descriptor,
@@ -232,6 +232,7 @@ async function bindManifest(
   const manifest = JSON.parse(readFileSync(marker, 'utf8')) as WorkflowManifest;
   if (
     manifest.version !== version ||
+    !isTemplateKind(manifest.workflow?.steps?.kind) ||
     (request.runId !== undefined && manifest.runId !== request.runId) ||
     manifest.policyDigest !== policyDigest ||
     canonicalJson(manifest.runners) !== canonicalJson(bindings)
