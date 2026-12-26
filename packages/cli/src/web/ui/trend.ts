@@ -136,7 +136,7 @@ export function trendPanel(
   values.setAttribute('aria-atomic', 'true');
   const links = el('div', 'inline wf-trend-actions');
   const picker = selector(
-    '定位轮次',
+    '定位趋势轮次',
     columns.map(column => [String(column.round), roundName(column.round)]),
   );
   let selectRound: (round: number) => void;
@@ -153,10 +153,7 @@ export function trendPanel(
     const readout = el('div', 'wf-readout', picker, values, jumps, links);
     let initialRead = true;
     function read(column: Column, preview: boolean) {
-      if (!preview && !initialRead) {
-        if (column.round === last) delete selection.round;
-        else selection.round = column.round;
-      }
+      if (!preview && !initialRead) selection.round = column.round;
       picker.value = String(column.round);
       values.replaceChildren(
         ...column.points.map((point, index) =>

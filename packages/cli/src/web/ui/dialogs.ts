@@ -135,16 +135,9 @@ export function choosePreset(
     fact('尝试上限', `${preset.limit} 轮`),
     preset.memory && fact('经验', '启动时选取，运行中保持不变'),
     preset.pinned && fact('指令版本', '使用预设指定的已发布版本'),
-    fact(
-      '所需确认',
-      preset.agent
-        ? workflow.diagnosis
-          ? '确认助手操作和诊断'
-          : '每次调用助手时确认'
-        : workflow.diagnosis
-          ? '修复前确认诊断'
-          : '无需额外确认',
-    ),
+    preset.agent && fact('助手执行', '预授权范围内可直接执行，其他调用需逐次确认'),
+    workflow.diagnosis && fact('诊断确认', '修复前需确认诊断'),
+    !preset.agent && !workflow.diagnosis && fact('所需确认', '无需额外确认'),
     el(
       'p',
       'muted',

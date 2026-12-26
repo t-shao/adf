@@ -145,11 +145,12 @@ export function roundHistory(
   rounds.forEach((item, index) => {
     const row = record(run, item, rounds[index - 1], best === item, ops);
     row.open = !summarized && (best ? best === item : index === rounds.length - 1);
-    if (select) {
-      row.ontoggle = () => {
-        if (row.open && row.isConnected) select(item.round);
-      };
-    }
+    // Native summary activation covers pointer and keyboard input. A toggle
+    // event would also fire for default-open rows and restored scroll state.
+    if (select)
+      row.querySelector('summary')?.addEventListener('click', () => {
+        if (!row.open) select(item.round);
+      });
     panel.append(row);
   });
   return panel;

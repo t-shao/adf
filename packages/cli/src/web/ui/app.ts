@@ -428,8 +428,10 @@ function render(view: Screen) {
     if (evidence instanceof HTMLDetailsElement) {
       const parent = evidence.parentElement?.closest('details');
       if (parent) parent.open = true;
-      evidence.open = true;
-      evidence.querySelector('summary')?.focus({ preventScroll: true });
+      const summary = evidence.querySelector('summary');
+      if (view.focusRound && summary && !evidence.open) summary.click();
+      else evidence.open = true;
+      summary?.focus({ preventScroll: true });
       const bounds = evidence.getBoundingClientRect();
       const top = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
       if (bounds.top < top || bounds.bottom > window.innerHeight - 16) {

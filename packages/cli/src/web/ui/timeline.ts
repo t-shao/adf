@@ -188,7 +188,8 @@ export function timeline(run: RunDetail) {
       if (parent) parent.open = true;
       for (const item of controls) item.setAttribute('aria-pressed', String(item === target));
     }
-    if (event?.round) chart?.selectRound?.(event.round);
+    // Restoring the timeline must not overwrite a round chosen in the chart.
+    if (source !== 'initial' && event?.round) chart?.selectRound?.(event.round);
     live.replaceChildren(evidence(run, event));
     if (source === 'graph' && target) {
       const context = matchMedia('(min-width:681px)').matches ? target : side;
