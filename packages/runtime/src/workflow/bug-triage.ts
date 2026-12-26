@@ -8,6 +8,7 @@ import {
 } from '@langchain/langgraph';
 import { ExecutionDeclined } from '../host/review.js';
 import { traceNode } from '../observability/tracing.js';
+import { stepMetadata } from './inspection.js';
 import { repairKey } from './keys.js';
 
 export { repairKey };
@@ -59,6 +60,19 @@ function compactError(): never {
 
 /** Nodes are native LangGraph; the injected execution port owns effects, not routing. */
 export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: BaseCheckpointSaver) {
+  return bugTriageDefinition(() => ops).compile({ checkpointer });
+}
+
+export function previewBugTriage() {
+  return bugTriageDefinition(() => {
+    throw new Error('A preview has no repair executor');
+  })
+    .compile()
+    .getGraphAsync();
+}
+
+function bugTriageDefinition(operations: () => BugTriageOperations) {
+  const step = stepMetadata<typeof State.State>();
   return new StateGraph(State)
     .addNode(
       'reproduce',
@@ -71,17 +85,21 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
         )
           throw new Error('Invalid bug-triage run or budget');
         const reproduction = ref(
-          await ops.reproduce({ key: repairKey(state, 'reproduce'), source: ref(state.source) }),
+          await operations().reproduce({
+            key: repairKey(state, 'reproduce'),
+            source: ref(state.source),
+          }),
         );
         return { reproduction, iteration: 0 };
       }),
+      step({ worker: 'reproduce' }, ['source', 'maxIterations'], ['reproduction', 'iteration']),
     )
     .addNode(
       'diagnose',
       traceNode('diagnose', async (state: State, span) => {
         try {
           const diagnosis = ref(
-            await ops.diagnose({
+            await operations().diagnose({
               key: repairKey(state, 'diagnose'),
               reproduction: ref(state.reproduction),
             }),
@@ -95,6 +113,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
           throw error;
         }
       }),
+      step({ worker: 'diagnose' }, ['reproduction'], ['diagnosis', 'outcome']),
     )
     .addNode(
       'review',
@@ -119,6 +138,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
         if (value.decision !== 'approve') return compactError();
         return {};
       }),
+      step('interrupt', ['diagnosis'], ['outcome']),
     )
     .addNode(
       'fix',
@@ -127,7 +147,7 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
         if (iteration > state.maxIterations) throw new Error('Bug-triage fix exceeds budget');
         try {
           const candidate = ref(
-            await ops.fix({
+            await operations().fix({
               key: repairKey(state, 'fix', iteration),
               iteration,
               diagnosis: ref(state.diagnosis),
@@ -144,11 +164,16 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
           throw error;
         }
       }),
+      step(
+        { worker: 'fix' },
+        ['diagnosis', 'reproduction', 'candidate', 'iteration', 'maxIterations'],
+        ['candidate', 'iteration', 'outcome'],
+      ),
     )
     .addNode(
       'verify',
       traceNode('verify', async (state: State, span) => {
-        const decision = await ops.verify({
+        const decision = await operations().verify({
           key: repairKey(state, 'verify', state.iteration),
           candidate: ref(state.candidate),
           diagnosis: ref(state.diagnosis),
@@ -162,14 +187,31 @@ export function createBugTriageGraph(ops: BugTriageOperations, checkpointer: Bas
           ? { outcome: 'budget_exhausted' as const }
           : {};
       }),
+      step(
+        { worker: 'verify' },
+        ['candidate', 'diagnosis', 'iteration', 'maxIterations'],
+        ['outcome'],
+      ),
     )
     .addEdge(START, 'reproduce')
     .addEdge('reproduce', 'diagnose')
-    .addConditionalEdges('diagnose', state => (state.outcome ? END : 'review'), [END, 'review'])
-    .addConditionalEdges('review', state => (state.outcome ? END : 'fix'), [END, 'fix'])
-    .addConditionalEdges('fix', state => (state.outcome ? END : 'verify'), [END, 'verify'])
-    .addConditionalEdges('verify', state => (state.outcome ? END : 'fix'), [END, 'fix'])
-    .compile({ checkpointer });
+    .addConditionalEdges(
+      'diagnose',
+      state => (state.outcome ? 'diagnosis_declined' : 'diagnosis_ready'),
+      { diagnosis_declined: END, diagnosis_ready: 'review' },
+    )
+    .addConditionalEdges('review', state => (state.outcome ? 'review_stopped' : 'approved'), {
+      review_stopped: END,
+      approved: 'fix',
+    })
+    .addConditionalEdges('fix', state => (state.outcome ? 'fix_declined' : 'candidate_ready'), {
+      fix_declined: END,
+      candidate_ready: 'verify',
+    })
+    .addConditionalEdges('verify', state => (state.outcome ? 'repair_finished' : 'retry_fix'), {
+      repair_finished: END,
+      retry_fix: 'fix',
+    });
 }
 
 /** Expose only terminal deliverables; failed verification may still export the last candidate. */
