@@ -106,7 +106,7 @@ const example: RegisteredWorkflow = {
 
 const grants = { run: true, decide: true, cancel: true, resume: true };
 function fixture(definition = example) {
-  const root = mkdtempSync(join(tmpdir(), 'adf-external-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'adf-external-')));
   onTestFinished(() => rmSync(root, { force: true, recursive: true }));
   function write(name: string, body: unknown) {
     const path = join(root, name);
