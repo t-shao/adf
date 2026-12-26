@@ -9,17 +9,19 @@ export interface WorkflowPreviewSource extends Compiled {
   readonly id: string;
   readonly title?: string;
   readonly publicRoutes?: readonly string[];
+  readonly nodeLabels?: Readonly<Record<string, string>>;
 }
 
 function preview(source: WorkflowPreviewSource) {
   const { id, title } = source;
   const identity = { id, ...(title && { title }) };
   const routes = [...(source.publicRoutes ?? [])];
+  const labels = { ...source.nodeLabels };
   const graph = source.getGraphAsync.bind(source);
   let pending: Promise<WorkflowPreview> | undefined;
   async function load(): Promise<WorkflowPreview> {
     try {
-      return { ...identity, definition: topology(await graph(), routes) };
+      return { ...identity, definition: topology(await graph(), routes, labels) };
     } catch {
       // Failure is local to this registration. Never return a provider's error.
       return identity;

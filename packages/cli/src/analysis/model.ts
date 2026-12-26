@@ -1,4 +1,5 @@
 import type { History } from './run.js';
+import type { TrendSeries } from './trend.js';
 
 /** JSON-only analysis shared by the browser and the local client. No evaluation of expressions. */
 export type Scalar = number | string | boolean;
@@ -61,6 +62,7 @@ export const baseView: View = {
 };
 
 export function outcome(run: Facts) {
+  if (run.phase === 'recorded') return 'recorded';
   if (['pending', 'publishing', 'starting'].includes(run.phase)) return 'running';
   if (
     [
@@ -328,4 +330,17 @@ export function query(
     limit,
     rows,
   };
+}
+
+export function commonMetrics(series: TrendSeries[]) {
+  return series[0]?.metrics.filter(metric =>
+    series.every(item =>
+      item.metrics.some(
+        other =>
+          metric.key === other.key &&
+          metric.unit === other.unit &&
+          metric.direction === other.direction,
+      ),
+    ),
+  );
 }

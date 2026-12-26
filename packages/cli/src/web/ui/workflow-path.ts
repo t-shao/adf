@@ -103,8 +103,9 @@ export function pendingAt(flow: WorkflowMap, id: string, cursor: number) {
   return cursor === flow.steps.length && flow.next.includes(id);
 }
 
-export function latestIndex(flow: WorkflowMap, id: string, cursor: number) {
-  if (pendingAt(flow, id, cursor)) return -1;
+export function latestIndex(flow: WorkflowMap, id: string, cursor: number, replay = false) {
+  // A loop can schedule the same node immediately after a completed visit.
+  if (pendingAt(flow, id, cursor) && !replay) return -1;
   return flow.steps.findLastIndex((step, index) => index < cursor && step.nodes.includes(id));
 }
 

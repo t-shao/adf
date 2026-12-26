@@ -37,11 +37,13 @@ function nextStep(run: RunSummary, data: Dashboard) {
 
 /** The overview covers the saved view. Search and status filters only narrow the list below. */
 export function overview(data: Dashboard, view: View) {
-  const { summary } = query(data.runs, view, 0, 0);
+  // Read-only recordings have no delivery lifecycle in this workspace.
+  const native = data.runs.filter(run => !run.recording);
+  const { summary } = query(native, view, 0, 0);
   const grouped = Boolean(view.groupBy.length && summary.tasks && !summary.ungrouped);
   const total = grouped ? summary.tasks : summary.runs;
   const delivered = grouped ? summary.deliveredTasks : summary.delivered;
-  const visible = data.runs.filter(run => inView(run, view));
+  const visible = native.filter(run => inView(run, view));
   const outside = data.runs.filter(
     run => inView(run, baseView) && !inView(run, view) && outcome(run) === 'attention',
   );

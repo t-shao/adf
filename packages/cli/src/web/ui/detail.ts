@@ -267,7 +267,9 @@ export function runPage(
     (dev || comparisonAvailable(data.runs)) &&
     run.phase !== 'unavailable' &&
     run.phase !== 'starting' &&
-    data.runs.length > 1 &&
+    data.runs.some(
+      peer => peer.id !== run.id && Boolean(peer.recording) === Boolean(run.recording),
+    ) &&
     !data.single
   )
     menu.append(link(fromHere(`compare/${run.id}`), 'button small', icon('compare', 16), '对比'));
@@ -306,7 +308,7 @@ export function runPage(
         'metadata',
         [
           number && `运行 #${number}`,
-          run.workflow && workflowInfo(run.workflow).name,
+          run.recording ? '外部记录 · 只读' : run.workflow && workflowInfo(run.workflow).name,
           roundLabel(run),
           run.registered
             ? `${time(run.registered, 'full')} 启动`
@@ -320,6 +322,12 @@ export function runPage(
     menu,
   );
   const page = el('div', dev ? 'run-page developer' : 'run-page', header);
+  if (run.recording) {
+    if (run.recording.note) page.append(el('p', '', run.recording.note));
+    const chart = runVisuals(run);
+    if (chart) page.append(chart.panel);
+    return page;
+  }
   const related = relations(run, family, fromResults);
   if (related && !data.single) page.append(related);
   const winner =

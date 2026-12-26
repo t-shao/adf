@@ -2,6 +2,7 @@ import type { RoundEvidence } from '@adf/runtime/host';
 import type { Facts } from './model.js';
 
 export type Phase =
+  | 'recorded'
   | 'starting'
   | 'pending'
   | 'waiting_approval'
@@ -21,6 +22,11 @@ export type Phase =
 
 export interface RunSummary extends Facts {
   phase: Phase;
+  /** External evidence has no local execution or delivery state. */
+  recording?: {
+    state: 'paused' | 'pending' | 'finished' | 'partial' | 'failed';
+    note?: string;
+  };
   /** Explicit independent restart, never a checkpoint or an artifact parent. */
   rerunOf?: string;
   decisionRecorded?: boolean;

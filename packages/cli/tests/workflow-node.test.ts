@@ -19,6 +19,10 @@ it('does not present the previous iteration as a decision on a pending node', ()
   expect(recentDestination(flow, 'measure', 2)).toEqual(['prepare']);
   expect(recentDestination(flow, 'prepare', 2)).toEqual([]);
   expect(latestIndex(flow, 'prepare', 2)).toBe(-1);
+  expect(latestIndex(flow, 'prepare', 2, true)).toBe(0);
+  const loop = { ...flow, steps: [flow.steps[0]!] };
+  expect(latestIndex(loop, 'prepare', 1)).toBe(-1);
+  expect(latestIndex(loop, 'prepare', 1, true)).toBe(0);
 });
 
 it('keeps familiar node names and routes local to their own workflow', () => {

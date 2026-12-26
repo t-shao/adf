@@ -50,7 +50,12 @@ export function startSession() {
   const token = entry.get('token');
   if (token) {
     const choice = entry.get('page');
-    const page = choice === 'learning' || choice === 'relations' ? `#/${choice}` : '';
+    const allowed =
+      choice &&
+      /^(?:learning|relations|run\/[0-9a-fh][0-9a-f]{23}|compare(?:\/[0-9a-fh][0-9a-f]{23}){2})$/.test(
+        choice,
+      );
+    const page = allowed ? `#/${choice}` : '';
     history.replaceState(null, '', location.pathname + page);
     setting('sessionStorage', 'adfInspectorToken', token);
     return token;

@@ -1,8 +1,14 @@
 import type { WorkflowPort } from '../../analysis/workflow-bindings.js';
 import type { WorkflowEdge } from '../../analysis/workflow-map.js';
-import { nodeBudget, nodeInfo } from '../../templates/presentation.js';
+import { nodeBudget } from '../../templates/presentation.js';
 import { button, el, fold, icon } from './elements.js';
-import { describeNode, inactiveRoute, type MapContext, routeInfo } from './workflow-node.js';
+import {
+  describeNode,
+  inactiveRoute,
+  type MapContext,
+  nodeLabel,
+  routeInfo,
+} from './workflow-node.js';
 
 import { latestIndex, recentDestination } from './workflow-path.js';
 
@@ -80,7 +86,7 @@ function portSummary(node: NodeView) {
 }
 
 function groupDetail(context: MapContext, id: string, cursor: number) {
-  const { definition, trace, workflow } = context;
+  const { definition, trace } = context;
   const active = definition.edges.filter(edge => !inactiveRoute(context, edge));
   const matches = new Set(
     active
@@ -112,7 +118,7 @@ function groupDetail(context: MapContext, id: string, cursor: number) {
       : ['任务 1', '…', `任务 ${count ?? 'N'}`];
   for (const label of labels) lanes.append(el('span', 'wf-lane', label));
   const names = (ids: string[]) =>
-    [...new Set(ids)].map(node => nodeInfo(workflow, node).label).join(' / ');
+    [...new Set(ids)].map(node => nodeLabel(context, node)).join(' / ');
   const fork = el(
     'div',
     'wf-fork',
@@ -130,12 +136,12 @@ function navigation(
   select: Select,
   count: (edge: WorkflowEdge) => number,
 ) {
-  const { definition, trace, workflow } = context;
+  const { definition, trace } = context;
   const incoming = definition.edges.filter(edge => edge.target === id);
   const outgoing = definition.edges.filter(edge => edge.source === id);
   const upstream = el('div', 'wf-connections', el('span', 'muted', '上游'));
   for (const edge of incoming) {
-    const label = nodeInfo(workflow, edge.source).label;
+    const label = nodeLabel(context, edge.source);
     const jump = button(label, () => select(edge.source), 'wf-branch');
     jump.dataset.source = edge.source;
     jump.title = routeInfo(context, edge)[1];
@@ -146,7 +152,7 @@ function navigation(
   const frontier = trace?.steps[cursor - 1]?.nodes.includes(id);
   const branches = el('div', 'wf-routes');
   for (const edge of outgoing) {
-    const peer = nodeInfo(workflow, edge.target).label;
+    const peer = nodeLabel(context, edge.target);
     const [short, description, format] = routeInfo(context, edge);
     const disabled = inactiveRoute(context, edge);
     const visits = count(edge);
@@ -226,6 +232,7 @@ export function nodeDetails(
   select: Select,
   count: (edge: WorkflowEdge) => number,
   latest?: HTMLElement,
+  observed?: string,
 ) {
   const node = describeNode(context, id);
   const note = nodeBudget(context.workflow, id, context.bindings);
@@ -238,8 +245,6 @@ export function nodeDetails(
     latest,
     note && !context.trace && el('span', 'wf-budget', note),
   );
-  const { trace } = context;
-  const observed = trace?.steps[latestIndex(trace, id, cursor)]?.observation;
   const inactive = node.engine.kind === 'off';
   const description = inactive ? node.engine.detail : observed || node.purpose;
   const { branches, upstream } = navigation(context, id, cursor, select, count);
@@ -276,7 +281,7 @@ function tableCell(title: string, summary: string, fields: string[]) {
 }
 
 function tableRow(context: MapContext, id: string, select: Select) {
-  const { definition, workflow } = context;
+  const { definition } = context;
   const node = describeNode(context, id);
   const title = button(node.label, () => select(id), 'wf-table-node');
   title.dataset.focus = id;
@@ -295,7 +300,7 @@ function tableRow(context: MapContext, id: string, select: Select) {
     const [short, meaning] = routeInfo(context, edge);
     const action = button('', () => select(id), 'wf-table-edge');
     if (edge.conditional) action.append(el('span', 'muted', short), icon('arrow', 13));
-    action.append(nodeInfo(workflow, edge.target).label);
+    action.append(nodeLabel(context, edge.target));
     action.title = `${meaning}。查看${node.label}的分支详情`;
     routes.append(action);
   }

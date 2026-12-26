@@ -23,6 +23,7 @@ export function averageChange(gain: number) {
 }
 
 export const phases = {
+  recorded: ['外部记录', 'recorded'],
   waiting_approval: ['待确认', 'wait'],
   pending: ['进行中', 'live'],
   starting: ['正在启动', 'live'],
@@ -56,6 +57,14 @@ export function comparisonAvailable(runs: readonly RunSummary[]) {
 }
 
 export function phaseName(run: RunSummary) {
+  if (run.recording)
+    return {
+      paused: '外部已暂停',
+      pending: '外部未结束',
+      failed: '外部执行失败',
+      partial: '部分记录',
+      finished: '外部已结束',
+    }[run.recording.state];
   if (run.phase === 'budget_exhausted')
     return deliveryOutcome(run) !== 'delivered'
       ? '未通过验证'
@@ -216,6 +225,8 @@ function completedOptimization(run: RunSummary & Pick<RunDetail, 'history'>) {
 export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
   const stage = run.stage ? steps[run.stage] : '';
   switch (run.phase) {
+    case 'recorded':
+      return run.recording?.note ?? '外部工作流的只读历史。';
     case 'waiting_approval':
       return run.stage === 'review'
         ? '诊断已完成，确认后开始修复。'
@@ -262,6 +273,7 @@ export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
 }
 
 export function outcome(run: RunSummary) {
+  if (run.recording) return run.iteration ? `只读 · ${run.iteration} 轮` : '只读';
   if (run.objective && deliveryOutcome(run) === 'delivered')
     return `${metricName(run)} ${measure(run)}`;
   if (run.phase === 'verified')

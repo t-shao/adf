@@ -118,7 +118,7 @@ function branchRow(
     );
     action.setAttribute(
       'aria-label',
-      `对比 #${row.number} ${caption} 和${title(reference)}（${time(reference.registered, 'full')}）`,
+      `对比 #${row.number} ${caption} 和${title(reference)}（${time(reference.registered ?? reference.updated, 'full')}）`,
     );
     action.id = `compare-${place}-${run.id}`;
     item.append(action);

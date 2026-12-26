@@ -81,7 +81,9 @@ async function dashboard(app: Workbench, request: IncomingMessage, response: Ser
 
 async function dispatch(request: IncomingMessage, response: ServerResponse, app: Workbench) {
   const path = request.url ?? '';
-  const match = /^\/api\/workspace\/runs\/(current|[0-9a-f]{24})(?:\/(.*))?$/.exec(path);
+  // Recorded handles live outside the native hex namespace. Only the
+  // read, history and compare routes may address them.
+  const match = /^\/api\/workspace\/runs\/(current|[0-9a-fh][0-9a-f]{23})(?:\/(.*))?$/.exec(path);
   const id = match?.[1];
   const operation = match?.[2];
   if (request.method === 'GET') {
@@ -91,12 +93,14 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, app:
     if (!id) return send(response, 404, 'Not found');
     if (!operation || operation === 'history')
       return json(response, await app.read(id, operation === 'history'));
-    const other = /^compare\/([0-9a-f]{24})$/.exec(operation)?.[1];
+    const other = /^compare\/([0-9a-fh][0-9a-f]{23})$/.exec(operation)?.[1];
     if (other) return json(response, await app.compare(id, other));
+    if (id.startsWith('h')) return send(response, 404, 'Not found');
     const sha = /^artifact\/([0-9a-f]{64})$/.exec(operation)?.[1];
     if (sha) return attachment(response, await app.artifact(id, sha, maxDownloadBytes));
     return send(response, 404, 'Not found');
   }
+  if (id?.startsWith('h')) return send(response, 405, 'Method not allowed');
   if (request.method === 'POST' && path === '/api/workspace/learning' && app.grants.memory) {
     const query = await jsonBody(request).catch(() => undefined);
     if (!query) return send(response, 400, 'Invalid query');

@@ -8,6 +8,7 @@ export type { ForkRequest } from './exploration.js';
 export { type CompilerValidation, compilerValidation } from './improvement/compiler.js';
 export { type LocalTrial, prepareLocalTrials } from './improvement/local.js';
 export type { PreparedTrial, ValidationPlan } from './improvement/validation.js';
+export type { WorkflowHistory } from './web/history.js';
 export type { WorkbenchOptions } from './web/inspector.js';
 export type { ExplorationSubmitter } from './web/launch.js';
 export type { WorkflowPreviewSource } from './web/workflows.js';

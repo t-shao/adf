@@ -187,7 +187,7 @@ html:has(.route-bar, .return-source) { scroll-padding-top:calc(var(--toolbar) + 
 .wait, .short { background: var(--warning-fill); color: var(--warning); }
 .live { background: var(--tint); color: var(--accent); }
 .bad { background: var(--danger-fill); color: var(--danger); }
-.neutral { background: #eef1f5; color: #555f72; }
+.neutral, .status.recorded { background: #eef1f5; color: #555f72; }
 .symbol { width: 35px; height: 35px; border-radius: 10px; }
 .opt { color: #5246ba; background: #f0edff; }
 .fix { color: #2365a8; background: #eaf4ff; }

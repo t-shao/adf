@@ -31,3 +31,7 @@ export function interval(ms: number) {
   if (ms < 60000) return `${number(ms / 1000)} 秒`;
   return `${Math.floor(ms / 60000)} 分 ${Math.floor((ms % 60000) / 1000)} 秒`;
 }
+
+export function roundName(round: number) {
+  return round === 0 ? '基线' : `第 ${round} 轮`;
+}

@@ -230,11 +230,51 @@ await serveWorkbench(["--registry", registry, "--data-dir", directory], {
 - 宿主应选用可公开的节点标识符、标题和状态字段。节点名允许字母、数字、下划线及非首位的点和短横线，最多 96 个字符。只有列入 `publicRoutes` 的条件标签才会展示。路由、角色和字段名以 ASCII 字母开头，后续可用字母、数字、下划线和短横线，最多 64 个字符。
 - 可将 `stepMetadata<typeof State.State>()`（从 `@adf/runtime/host` 导入）返回的函数用于 `addNode` 第三个参数，例如 `step({ worker: "check" }, ["input"], ["report"])`。它只声明节点类型、角色和读写字段名。缺少注解时仍可看拓扑。
 - 仅工作区模式提供预览目录。工作台按需并发读取定义，每项异步读取最多等待 2 秒。超时的读取会继续，刷新时可使用迟到的结果。工作台实例缓存成功的投影，单项失败不影响其他图。宿主须提供只读、不会阻塞事件循环的回调，更改定义后重启工作台。
-- 注册只提供图的预览，不会创建预设、接入外部运行记录或授予执行和审批权限。
+- `previews` 只提供图的预览，不会创建预设、接入外部运行记录或授予执行和审批权限。预览和历史都可提供 `nodeLabels`，将节点 ID 映射到最多 64 个字符的公开短名称。图的连接和回放仍按原 ID 解析。
 
 运行详情中的「工作流图」沿当前检查点的父链回放。`flow.steps` 保留同一步的节点列表，`next` 单独列出待处理项。任务已经写入结果、后继检查点尚未提交时，标记 `partial` 并等待下次刷新。沿用历史基线的准备节点按状态处理展示。一个超级步可以包含多项并行任务。重复派发的任务数与跨轮执行次数分开显示。待处理节点不计入已完成步骤，历史缺失会提示。多个分支无法从检查点唯一判定时，不标记推测路径。回放不参与调度、恢复和验收。
 
 「性能趋势」按轮次展示有效指标。`trend.metrics` 描述指标、单位和可选方向及目标，`points` 按 `round` 提供读数和可选的选中标记。失败或缺失的读数留空，零值有效。叠加趋势需要满足上面的可比条件并具备完整历史。修复任务可比较相邻检查点的耗时，包含排队或审批等待，不产生优化成绩差值。轮次证据与产物继续遵守各自的授权。
+
+#### 接入外部运行历史
+
+受信宿主可以给工作区传入 `histories`。每项是一条只读记录。宿主负责核对外部运行的来源、版本与访问范围，从已提交的检查点提取可公开的步骤。下面的 `compiled` 对应当次运行的图，`registry` 和 `directory` 指向已初始化的工作区。只展示外部记录时，可以用内容为 `{}` 的登记表和空目录运行一次 `adf serve-stdio --registry profiles.json --data-dir workspace < /dev/null` 初始化，然后以只读方式启动工作台。
+
+```ts
+import { serveWorkbench, type WorkflowHistory } from "@adf/cli"
+
+const sample: WorkflowHistory = {
+  workflow: "sampling",
+  key: "trial-7",
+  title: "采样实验 · 第七次",
+  graph: await compiled.getGraphAsync(),
+  nodeLabels: { sample: "采样", check: "复核" },
+  steps: [
+    { nodes: ["__start__"] },
+    { nodes: ["sample", "sample"], round: 1, observation: "完成两次采样" }
+  ],
+  next: ["check"],
+  paused: true,
+  partial: false,
+  trend: {
+    metrics: [{ key: "latency", label: "耗时", unit: "ms", direction: "minimize", node: "sample" }],
+    points: [{ round: 1, metrics: { latency: 6 } }]
+  },
+  match: { source: "input-v1", evaluator: "timer-v2", cohort: "batch-3" },
+  ratioMetric: {
+    key: "latency", label: "相对速度", unit: "ms", direction: "minimize",
+    samples: { first: 4, second: 8 }
+  }
+}
+
+await serveWorkbench(["--registry", registry, "--data-dir", directory], { histories: [sample] })
+```
+
+- `workflow` 遵守预览 ID 规则，不能占用内置模板名。同一工作流的 `key` 必须唯一。新旧版本可以共用工作流名。预览和历史可分别注册，旧记录始终显示它自己的图。注册时复制公开字段，重复键或非法数据会使启动失败。重启宿主可替换这批记录。
+- 回放时，`steps` 中的每个元素对应一个已提交的 LangGraph 超步。保留并行任务的重复节点名。`next` 单列尚未完成的节点，`paused` 表示中断，`failed` 表示错误。缺失父链或仍有未合并写入时置 `partial: true`。可选 `updated` 为时间戳，`limit` 为轮次上限。`note`、`observation`、节点名、字段名和指标文字会显示给工作台用户，不能包含私有信息。
+- 仅在宿主能确认输入、评测规则和配对组时提供 `match`。两条记录的工作流和三项条件均一致、轨迹完整且无错误时，才按相同指标键、单位和方向叠加趋势。趋势轮次严格递增，第 0 轮表示基线。保留未运行和缺测的区别。缺少可比条件时只并列展示摘要。
+- 可选 `ratioMetric` 用独立的样本读数比较两次运行。样本按标识匹配，读数必须是有限正数。若任一侧声明该指标，双方的指标键、单位、方向及样本集合必须一致。越小越好的指标逐例计算基准值除以对照值，越大越好的指标取倒数。`paired` 返回几何平均、改善数、持平数和回退数。大于 1 表示对照改善。允许比较仍待确认的完整观测，不推断交付或验收结果。
+- 浏览器只获得公开投影和配对汇总。`key`、配对条件原文、样本标识和逐样本读数留在宿主。`phase: "recorded"` 的记录只在本工作台可见，不写入工作区回执，不计入交付进度或自主表现。即使工作区可写，也不能审批、取消、恢复、派生、重跑或下载这些记录的产物。外部记录和本地运行分别对比。
 
 #### 成果视图
 
@@ -268,7 +308,7 @@ await serveWorkbench(["--registry", registry, "--data-dir", directory], {
 | `POST /api/workspace/analysis` | 传 `view` 和可选 `pair`，最多 64 KiB，按首次运行重新统计，只读 |
 | `POST /api/workspace/views` | `view` 视图定义，最多 64 KiB，另存为个人副本 |
 | `GET /api/workspace/runs/:id`、`…/:id/history` | 详情。历史请求可附带时间线、`flow` 和 `trend`。仅可审批时返回待审正文或诊断引用 |
-| `GET …/:id/compare/:other` | 两次运行的结果和条件核对，可比且有完整数据时附带 `trends` |
+| `GET …/:id/compare/:other` | 两次运行的结果和条件核对，可比且有完整数据时附带 `trends`，外部记录可另带 `paired` |
 | `GET …/:id/artifact/:digest` | 当前获准的文件，最多 1 MiB |
 | `POST /api/workspace/runs` | `profile`、`revision`、`key`。登记成功返回 202 和运行句柄，执行结果看后续状态 |
 | `POST …/:id/explore` | 发送 `mode`、`round`、请求 `key` 和可选预算、建议。上限 4 KiB，返回新句柄或已提交到外部队列 |

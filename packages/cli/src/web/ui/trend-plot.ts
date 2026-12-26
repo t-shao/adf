@@ -1,13 +1,9 @@
 import type { TrendMetric, TrendPoint, TrendSeries } from '../../analysis/trend.js';
 import { bindPoint, tickIndexes, tickLabels } from './chart.js';
 import { el, svg } from './elements.js';
-import { metricValue, readingOf } from './measurements.js';
+import { metricValue, readingOf, roundName } from './measurements.js';
 
 export type Column = { round: number; points: (TrendPoint | undefined)[] };
-
-export function roundName(round: number) {
-  return `第 ${round} 轮`;
-}
 
 function description(point: TrendPoint | undefined, metric: TrendMetric) {
   if (!point) return '该轮未运行';

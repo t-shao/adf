@@ -97,9 +97,9 @@ function caption(run: RunSummary, view: View, name: string, parent?: RunSummary)
 }
 
 function order(left: RunSummary, right: RunSummary) {
-  return (
-    (left.registered ?? '').localeCompare(right.registered ?? '') || left.id.localeCompare(right.id)
-  );
+  // A refresh must not renumber an active native run. Recordings are immutable.
+  const stamp = (run: RunSummary) => (run.recording ? run.updated : run.registered) ?? '';
+  return stamp(left).localeCompare(stamp(right)) || left.id.localeCompare(right.id);
 }
 
 /** Group independent roots by the view's declared identity only. A search may keep
@@ -132,7 +132,7 @@ export function families(
       continue;
     }
     const key = identity(run, view);
-    const id = key ? JSON.stringify(key) : run.id;
+    const id = key ? JSON.stringify([Boolean(run.recording), key]) : run.id;
     const entry = groups.get(id) ?? { name: key?.join(' / ') ?? title(run), roots: [] };
     entry.roots.push(run);
     groups.set(id, entry);

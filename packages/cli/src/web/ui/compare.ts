@@ -13,7 +13,11 @@ function readable(run: RunSummary) {
 
 /** Preserve explicit choices. Never use score or the size of the delta to choose a baseline. */
 export function pair(runs: RunSummary[], current?: string, reference?: string) {
-  const options = runs.filter(readable);
+  const available = runs.filter(readable);
+  const recordings = available.filter(run => run.recording).length;
+  const options = available.filter(
+    run => (run.recording ? recordings : available.length - recordings) > 1,
+  );
   const groups = new Map<string, RunSummary[]>();
   for (const run of options) {
     if (!run.comparisonGroup) continue;
@@ -28,18 +32,32 @@ export function pair(runs: RunSummary[], current?: string, reference?: string) {
   const peers = right.comparisonGroup
     ? groups.get(right.comparisonGroup)?.filter(run => run !== right)
     : undefined;
-  const others = options.filter(run => run !== right);
+  const others = options.filter(
+    run => run !== right && Boolean(run.recording) === Boolean(right.recording),
+  );
   const left = reference
     ? others.find(run => run.id === reference)
     : (peers?.find(run => run.profile !== right.profile || run.limit !== right.limit) ??
       peers?.[0] ??
-      others.find(run => run.profile === right.profile) ??
+      others.find(run => right.profile && run.profile === right.profile) ??
       others.find(run => run.workflow === right.workflow) ??
       others[0]);
   return left ? { left: left.id, right: right.id } : undefined;
 }
 
-export function insights({ left, right, delta, same }: Comparison) {
+export function insights({ left, right, delta, same, paired, trends }: Comparison) {
+  if (left.recording) {
+    if (paired) {
+      const value = paired.ratio.toLocaleString('zh-CN', { maximumSignificantDigits: 5 });
+      return `${paired.label} · 对照相对基准 ${value}×`;
+    }
+    if (trends) return '两条记录来自同一对照组，按轮次对齐。';
+    if (left.workflow !== right.workflow) return '工作流不同，仅并列展示。';
+    if (same.source === null) return '缺少对比条件，仅并列展示。';
+    if (!same.source || !same.evaluator || !same.cohort)
+      return '输入、评测或对照组不同，仅并列展示。';
+    return '缺少可配对的完整观测，仅并列展示。';
+  }
   const differences = [
     !same.source && '输入内容',
     !same.evaluator && '验证规则',
@@ -120,11 +138,11 @@ function selector(
   const select = el('select');
   select.id = `select-${side}`;
   const matched = el('optgroup');
-  matched.label = '相同输入和评测规则';
+  matched.label = peer.recording ? '同一对照组' : '相同输入和评测规则';
   const others = el('optgroup');
   others.label = '其他运行';
   for (const item of data.runs.filter(readable)) {
-    if (item.id === peer.id) continue;
+    if (item.id === peer.id || Boolean(item.recording) !== Boolean(peer.recording)) continue;
     const caption = `#${numbers.get(item.id)} · ${displayName(data, item, false) ?? title(item)}`;
     const group =
       peer.comparisonGroup && item.comparisonGroup === peer.comparisonGroup ? matched : others;
@@ -144,7 +162,7 @@ function selector(
     icon('next', 14),
   );
   open.id = `open-${side}`;
-  const relation = relationLabel(run) ?? '独立启动';
+  const relation = run.recording ? '外部只读' : (relationLabel(run) ?? '独立启动');
   const source = sourceOf(run);
   const parent = source && numbers.get(source);
   const hint = el(
@@ -172,7 +190,15 @@ function comparisonTable({ left, right }: Comparison) {
     table.append(el('tr', '', header, el('td', '', describe(left)), el('td', '', describe(right))));
   }
   row('状态', badge);
-  row('使用轮次', run => (run.iteration === undefined ? '—' : `${run.iteration} / ${run.limit}`));
+  row('使用轮次', run =>
+    run.iteration === undefined
+      ? '—'
+      : run.limit
+        ? `${run.iteration} / ${run.limit}`
+        : String(run.iteration),
+  );
+  if (left.recording?.note || right.recording?.note)
+    row('记录摘要', run => run.recording?.note ?? '—');
   if (right.objective || left.objective) {
     row('目标', run => (run.objective ? `${metricName(run)}${goal(run)}` : '—'));
     row('最佳成绩', run => (run.score === undefined ? '—' : measure(run)));
@@ -192,19 +218,20 @@ function comparisonTable({ left, right }: Comparison) {
   return table;
 }
 
-function conditions({ same }: Comparison) {
+function conditions({ same, left }: Comparison) {
   const differences = fold('对比条件', 'compare-conditions');
   differences.classList.add('differences');
-  const checks = {
+  const checks: Partial<Record<keyof typeof same, string>> = {
     source: '输入内容',
     evaluator: '验证规则',
-    definition: '工作流配置',
-    memory: '经验快照',
-    releases: '指令版本',
+    ...(left.recording
+      ? { cohort: '对照组', definition: '工作流图' }
+      : { definition: '工作流配置', memory: '经验快照', releases: '指令版本' }),
   };
   for (const name of Object.keys(checks) as (keyof typeof checks)[]) {
     const match = same[name];
-    const label = match === null ? '均未启用' : match ? '一致' : '不同';
+    const label =
+      match == null ? (left.recording ? '未提供' : '均未启用') : match ? '一致' : '不同';
     differences.append(
       el(
         'div',
@@ -225,7 +252,7 @@ function conditions({ same }: Comparison) {
 export function comparePage(data: Dashboard, result?: Comparison, back?: string) {
   const page = el('div', 'compare-page', heading('运行对比'));
   if (!result) {
-    if (data.runs.filter(readable).length >= 2) {
+    if (pair(data.runs)) {
       page.append(
         empty(
           '选择的运行已不可用',
@@ -238,7 +265,7 @@ export function comparePage(data: Dashboard, result?: Comparison, back?: string)
     page.append(
       empty(
         '还没有可对比的运行',
-        '至少需要两条可读取的记录。其他运行启动后可在这里选择。',
+        '请在工作区运行或外部记录中选择同一来源的两条记录。',
         data.presets.length
           ? link('presets', 'button', '浏览预设')
           : link('overview', 'button', '查看运行'),
@@ -262,6 +289,7 @@ export function comparePage(data: Dashboard, result?: Comparison, back?: string)
     selector(data, right, left, 'right', numbers, id => go(left.id, id)),
   );
   const branch = right.origin?.parent === left.id || left.origin?.parent === right.id;
+  const { paired } = result;
   const finding = el(
     'section',
     'compare-result',
@@ -270,9 +298,13 @@ export function comparePage(data: Dashboard, result?: Comparison, back?: string)
     el(
       'p',
       'muted',
-      branch
-        ? '这里比较两次运行各自的最佳成绩。分支的探索起点可能是另一轮方案。'
-        : '轮次、经验或运行环境都可能影响结果，无法仅凭这次对比确定原因。',
+      paired
+        ? `对照改善 ${paired.better} 例 · 持平 ${paired.tied} 例 · 回退 ${paired.worse} 例。逐例比值取几何平均，大于 1 表示改善。`
+        : left.recording
+          ? '仅展示外部记录中的观测，不计入工作区交付成绩。'
+          : branch
+            ? '这里比较两次运行各自的最佳成绩。分支的探索起点可能是另一轮方案。'
+            : '轮次、经验或运行环境都可能影响结果，无法仅凭这次对比确定原因。',
     ),
   );
   const trend = comparisonTrend(`${left.id}/${right.id}`, names, result.trends);

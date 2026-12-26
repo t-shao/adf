@@ -1,11 +1,11 @@
 import type { WorkflowMap } from '../../analysis/workflow-map.js';
-import { nodeInfo } from '../../templates/presentation.js';
 import { el, icon, svg } from './elements.js';
 import { compactScale, connector, positions, project } from './workflow-layout.js';
 import {
   describeNode,
   inactiveRoute,
   type MapContext,
+  nodeLabel,
   observedTargets,
   routeInfo,
 } from './workflow-node.js';
@@ -72,7 +72,7 @@ function graphFrame(context: MapContext, select: (id: string) => void) {
     line.dataset.from = edge.source;
     line.dataset.to = edge.target;
     const title = svg('title', {});
-    title.textContent = `${condition} → ${nodeInfo(context.workflow, edge.target).label}`;
+    title.textContent = `${condition} → ${nodeLabel(context, edge.target)}`;
     const label =
       !exit && (edge.conditional || flow.annotations?.[edge.source]?.kind === 'parallel')
         ? routeLabel(short)

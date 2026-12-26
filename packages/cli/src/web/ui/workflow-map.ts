@@ -1,12 +1,11 @@
 import type { WorkflowBindings } from '../../analysis/workflow-bindings.js';
 import type { WorkflowDefinition, WorkflowMap } from '../../analysis/workflow-map.js';
-import { nodeInfo } from '../../templates/presentation.js';
 import { button, el, iconButton } from './elements.js';
 import { save } from './files.js';
-import { interval, selector } from './measurements.js';
+import { interval, roundName, selector } from './measurements.js';
 import { nodeDetails, nodeTable } from './workflow-details.js';
 import { diagram, pendingState } from './workflow-graph.js';
-import type { MapContext } from './workflow-node.js';
+import { type MapContext, nodeLabel } from './workflow-node.js';
 import { edgeKey, latestIndex, mermaid, pendingAt, previewFocus } from './workflow-path.js';
 
 const results = {
@@ -23,16 +22,25 @@ function latestVisit(
   flow: WorkflowMap,
   id: string,
   cursor: number,
+  index: number,
   move: (position: number, selected?: string) => void,
 ) {
-  if (pendingAt(flow, id, cursor)) return el('span', 'warning wf-latest', pendingState(flow));
-  const index = latestIndex(flow, id, cursor);
+  const pending = pendingAt(flow, id, cursor);
+  if (pending && index < 0) {
+    const prior = latestIndex(flow, id, cursor, true);
+    return el(
+      'span',
+      'warning wf-latest',
+      pendingState(flow),
+      prior >= 0 && button('回看上次', () => move(prior + 1, id), 'text-link'),
+    );
+  }
   const step = flow.steps[index];
   if (!step || id === '__start__') return;
   const positions: [string, string][] = [];
   for (const [stepIndex, record] of flow.steps.entries()) {
     if (!record.nodes.includes(id)) continue;
-    const round = record.round ? ` · 第 ${record.round} 轮` : '';
+    const round = record.round !== undefined ? ` · ${roundName(record.round)}` : '';
     positions.push([String(stepIndex + 1), `第 ${positions.length + 1} 次${round}`]);
   }
   const picker = selector('选择节点执行记录', positions);
@@ -43,7 +51,8 @@ function latestVisit(
     parent?.querySelector<HTMLSelectElement>('.wf-latest select')?.focus({ preventScroll: true });
   };
   const label = [
-    positions.length < 2 && step.round && `第 ${step.round} 轮`,
+    pending && '上次执行',
+    positions.length < 2 && step.round !== undefined && roundName(step.round),
     step.result && results[step.result],
     step.nodes.length > 1 && `并行 ${step.nodes.length} 个任务`,
     step.intervalMs !== undefined && `间隔 ${interval(step.intervalMs)}`,
@@ -77,7 +86,7 @@ function playback(first: number, last: number, move: (cursor: number) => void) {
   function update(cursor: number, title: string, round?: number) {
     range.value = String(cursor);
     const step = cursor > first ? `第 ${cursor - first} / ${last - first} 步` : '开始';
-    hint.textContent = [step, cursor > first && title, round && `第 ${round} 轮`]
+    hint.textContent = [step, cursor > first && title, round !== undefined && roundName(round)]
       .filter(Boolean)
       .join(' · ');
     range.setAttribute('aria-valuetext', hint.textContent);
@@ -219,13 +228,14 @@ export function flowPanel(
       summary.scrollIntoView({ block: 'nearest' });
     }
   }
-  function select(id: string, explicit = true) {
+  function select(id: string, explicit = true, replay = false) {
     if (explicit) selection.focus = id;
     else delete selection.focus;
     focus = id;
     expanded = info.querySelector<HTMLDetailsElement>('.wf-technical')?.open ?? expanded;
     const counts = update(cursor, focus, mode.value === 'all');
-    const latest = flow && latestVisit(flow, id, cursor, move);
+    const index = flow ? latestIndex(flow, id, cursor, replay) : -1;
+    const latest = flow && latestVisit(flow, id, cursor, index, move);
     info.replaceChildren(
       nodeDetails(
         context,
@@ -234,12 +244,13 @@ export function flowPanel(
         follow,
         edge => counts.edges.get(edgeKey(edge.source, edge.target)) ?? 0,
         latest,
+        flow?.steps[index]?.observation,
       ),
     );
     const fields = info.querySelector<HTMLDetailsElement>('.wf-technical');
     if (fields && expanded) fields.open = true;
   }
-  function move(position: number, selected?: string) {
+  function move(position: number, selected?: string, replay = !!selected) {
     cursor = Math.min(last, Math.max(first, position));
     if (cursor === last) delete selection.cursor;
     else selection.cursor = cursor;
@@ -251,15 +262,19 @@ export function flowPanel(
       step?.nodes[0] ||
       (flow ? '__start__' : previewFocus(definition)) ||
       '__start__';
-    controls?.update(cursor, nodeInfo(workflow, step?.nodes[0] ?? id).label, step?.round);
-    select(id, !!selected);
+    controls?.update(cursor, nodeLabel(context, step?.nodes[0] ?? id), step?.round);
+    select(id, !!selected, replay);
   }
   mode.onchange = () => {
     selection.full = mode.value === 'all';
     update(cursor, focus, selection.full);
   };
   const saved = selection.focus;
-  move(selection.cursor ?? last, saved && definition.nodes.includes(saved) ? saved : undefined);
+  move(
+    selection.cursor ?? last,
+    saved && definition.nodes.includes(saved) ? saved : undefined,
+    false,
+  );
   if (selection.list) showList(true);
   return {
     panel,
@@ -271,7 +286,7 @@ export function flowPanel(
         ) ?? -1;
       if (index >= 0) {
         showList(false);
-        move(index + 1, stage);
+        move(index + 1, stage ?? flow?.steps[index]?.nodes[0]);
       }
     },
   };

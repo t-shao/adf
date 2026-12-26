@@ -130,6 +130,8 @@ export function taskQueue(filter: Filter) {
   select.id = 'select-status';
   select.setAttribute('aria-label', '筛选状态');
   for (const [value, label] of Object.entries(filters)) select.add(new Option(label, value));
+  const recorded = new Option('外部记录', 'recorded');
+  select.add(recorded);
   select.value = filter.status;
   const waitOption = Array.from(select.options).find(item => item.value === 'wait')!;
   const content = el('div', 'queue-content');
@@ -238,6 +240,7 @@ export function taskQueue(filter: Filter) {
       view = options.view;
       openPreset = open;
       runs = data.runs;
+      recorded.hidden = !runs.some(run => run.recording);
       named = options.named;
       selected = id;
       const heading = el(id ? 'h2' : 'h1', '', '任务列表', count);

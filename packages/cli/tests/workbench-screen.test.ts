@@ -370,6 +370,13 @@ it('opens only whitelisted dashboard views and strips the credential before the 
     for (const [page, expected] of [
       ['learning', '/#/learning'],
       ['relations', '/#/relations'],
+      ['run/h12345678901234567890123', '/#/run/h12345678901234567890123'],
+      [
+        'compare/aaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbb',
+        '/#/compare/aaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbb',
+      ],
+      ['compare/a/b', '/'],
+      ['run/h12345678901234567890123/decide', '/'],
       ['', '/'],
       ['/results/other', '/'],
       ['//fake.invalid', '/'],
