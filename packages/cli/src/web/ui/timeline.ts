@@ -1,8 +1,9 @@
 import { explanations, generates } from '../../templates/presentation.js';
 import type { History, RunDetail, StepEvidence } from '../contracts.js';
-import { trend } from './chart.js';
 import { button, el, fact, icon, iconButton } from './elements.js';
-import { description, inProgress, measure, metricName, number, steps, time } from './language.js';
+import { description, inProgress, measure, metricName, steps, time } from './language.js';
+import { interval } from './measurements.js';
+import { runVisuals } from './visuals.js';
 
 const results = {
   completed: '已完成',
@@ -51,13 +52,6 @@ export function explanation(run: RunDetail, event: StepEvidence) {
   const name = metricName(run);
   if (!delta) return `${name}与上一轮相同。`;
   return `${name}比上一轮${delta < 0 ? '减少' : '增加'} ${measure(run, Math.abs(delta))}。`;
-}
-
-/** Includes queueing and review time. This is not a benchmark measurement. */
-export function interval(ms: number) {
-  if (ms < 1000) return `${ms} 毫秒`;
-  if (ms < 60000) return `${number(ms / 1000)} 秒`;
-  return `${Math.floor(ms / 60000)} 分 ${Math.floor((ms % 60000) / 1000)} 秒`;
 }
 
 function evidence(run: RunDetail, event?: StepEvidence) {
@@ -176,8 +170,7 @@ export function timeline(run: RunDetail) {
   const rounds = stepsByRound.filter(group => group.round);
   const picker =
     rounds.length > 6 ? roundPicker(run, rounds, index => choose(index, 'picker')) : undefined;
-  const chart = trend(run, index => choose(index, 'graph'));
-  if (chart) side.append(chart.panel);
+  const chart = runVisuals(run, { onEvent: index => choose(index, 'graph') });
   const controls: HTMLButtonElement[] = [];
   const panels = new Map<number, HTMLElement>();
   let visible = events[selected]?.round ?? rounds.at(-1)?.round;
@@ -195,7 +188,7 @@ export function timeline(run: RunDetail) {
       if (parent) parent.open = true;
       for (const item of controls) item.setAttribute('aria-pressed', String(item === target));
     }
-    chart?.select(index);
+    if (event?.round) chart?.selectRound?.(event.round);
     live.replaceChildren(evidence(run, event));
     if (source === 'graph' && target) {
       const context = matchMedia('(min-width:681px)').matches ? target : side;
@@ -247,5 +240,5 @@ export function timeline(run: RunDetail) {
     );
   if (events.length === 0) log.append(el('p', 'muted', '尚无已提交的执行步骤。'));
   choose(selected, 'initial');
-  return layout;
+  return chart ? el('div', '', chart.panel, layout) : layout;
 }

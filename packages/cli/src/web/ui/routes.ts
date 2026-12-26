@@ -15,6 +15,8 @@ export function returnPath(hash: string, memory = true) {
           part === 'relations' ||
           part === 'results' ||
           part === 'overview' ||
+          part === 'presets' ||
+          /^workflows(?:\/[a-z0-9_-]{1,64})?$/i.test(part) ||
           runPath.test(part) ||
           comparePath.test(part) ||
           (memory && learningPath.test(part))
@@ -44,6 +46,8 @@ export function backLabel(path: string) {
   if (path === 'relations') return '返回关系图';
   if (path === 'results') return '返回任务成果';
   if (path === 'overview') return '返回运行列表';
+  if (path.startsWith('workflows')) return '返回工作流';
+  if (path === 'presets') return '返回任务预设';
   if (path.startsWith('learning')) return '返回经验与改进';
   if (path.startsWith('compare/')) return '返回运行对比';
   return path.startsWith('results/') ? '返回成果详情' : '返回运行详情';

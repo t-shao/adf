@@ -1,4 +1,12 @@
-import { outcome as deliveryOutcome } from '../../analysis/model.js';
+import {
+  outcome as deliveryOutcome,
+  inheritedWinner,
+  inProgress,
+  metricUnit,
+} from '../../analysis/model.js';
+
+export { inheritedWinner, inProgress, selectedRound } from '../../analysis/model.js';
+
 import { generates, steps, workflowInfo } from '../../templates/presentation.js';
 
 export { steps, workflowInfo } from '../../templates/presentation.js';
@@ -35,6 +43,16 @@ export const phases = {
 
 export function title(run: RunSummary) {
   return run.title || workflowInfo(run.workflow).name;
+}
+
+export function comparisonAvailable(runs: readonly RunSummary[]) {
+  const workflows = new Set<string>();
+  for (const run of runs) {
+    if (!run.workflow || run.phase === 'unavailable' || run.phase === 'starting') continue;
+    if (workflows.has(run.workflow)) return true;
+    workflows.add(run.workflow);
+  }
+  return false;
 }
 
 export function phaseName(run: RunSummary) {
@@ -74,9 +92,8 @@ export function number(value: number) {
 }
 
 function withUnit(run: RunSummary, text: string, metric = run.objective?.metric) {
-  const unit = run.labels?.[metric ?? '']?.unit;
-  if (unit) return text + (unit === '%' ? '%' : ` ${unit}`);
-  return text + (metric === 'bytes' ? ' 字节' : '');
+  const unit = metricUnit(run, metric);
+  return unit ? text + (unit === '%' ? '%' : ` ${unit}`) : text;
 }
 
 export function measure(run: RunSummary, value = run.score) {
@@ -137,12 +154,6 @@ export function time(iso?: string, format: 'day' | 'clock' | 'full' = 'day') {
   return [day, format === 'full' ? clock : clock.slice(0, 5)].join(' ');
 }
 
-export function inProgress(run: RunSummary) {
-  return ['waiting_approval', 'pending', 'interrupted', 'uncertain', 'publishing'].includes(
-    run.phase,
-  );
-}
-
 /** Generation and repair increment the completed round count only when the node returns. */
 export function currentRound(run: RunSummary) {
   if (generates(run.stage) && inProgress(run)) return (run.iteration ?? 0) + 1;
@@ -166,27 +177,6 @@ export function changeInScore(run: RunSummary, delta: number, baseline?: number)
       ? `（${relative.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: run.labels ? 2 : 1 })}）`
       : '';
   return `${metricName(run)}${delta < 0 ? '减少' : '增加'} ${measure(run, Math.abs(delta))}${percent}`;
-}
-
-/** Only identify a winning round when the published file confirms it. */
-export function selectedRound(run: RunDetail) {
-  if (run.history?.partial) return;
-  const last = run.history?.rounds?.findLast(round => round.selected);
-  if (last?.verdict !== 'passed') return;
-  if (!run.outputs.length) return inProgress(run) ? last : undefined;
-  if (deliveryOutcome(run) !== 'delivered') return;
-  if (run.outputs.some(output => output.kind === 'candidate' && output.digest === last.candidate))
-    return last;
-}
-
-export function inheritedWinner(run: RunSummary & Pick<RunDetail, 'history'>) {
-  return (
-    run.origin?.mode === 'state' &&
-    !run.history?.partial &&
-    run.history?.rounds?.length &&
-    !run.history.rounds.some(round => round.selected) &&
-    run.score !== undefined
-  );
 }
 
 function completedOptimization(run: RunSummary & Pick<RunDetail, 'history'>) {

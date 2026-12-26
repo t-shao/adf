@@ -12,6 +12,7 @@ import type {
   LearningQuery,
   Preset,
   RunDetail,
+  WorkflowPreview,
 } from '../contracts.js';
 
 export class RequestError extends Error {
@@ -82,14 +83,20 @@ export function client(token: string) {
   }
   const get = async <T>(path: string, signal: AbortSignal): Promise<T> =>
     (await request(path, undefined, signal)).json();
+  // These writes refresh from the next snapshot. Finish reading the acknowledgement
+  // instead of leaving an unread response pending in the browser.
+  async function acknowledge(path: string, body: object) {
+    const response = await request(path, body);
+    await response.text();
+  }
   return {
     learning: async (query: LearningQuery, signal: AbortSignal): Promise<Learning> =>
       (await request('/learning', query, signal)).json(),
     change: async (scope: string, id: string): Promise<AssetDetails> =>
       (await request('/rsi/change', { scope, id })).json(),
-    validate: (scope: string, id: string) => request('/rsi/validate', { scope, id }),
-    decide: (approval: Approval) => request('/rsi/decide', approval),
-    feedback: (change: FeedbackChange) => request('/feedback', change),
+    validate: (scope: string, id: string) => acknowledge('/rsi/validate', { scope, id }),
+    decide: (approval: Approval) => acknowledge('/rsi/decide', approval),
+    feedback: (change: FeedbackChange) => acknowledge('/feedback', change),
     analyze: async (view: View, pair?: Scalar[], signal?: AbortSignal): Promise<Analysis> =>
       (await request('/analysis', { view, pair }, signal)).json(),
     saveView: async (view: View): Promise<SavedView> => (await request('/views', { view })).json(),
@@ -110,6 +117,7 @@ export function client(token: string) {
       if (!signal.aborted) previous = revision ? { revision, runs } : undefined;
       return { ...data, runs };
     },
+    workflows: (signal: AbortSignal) => get<WorkflowPreview[]>('/workflows', signal),
     read: (id: string, history: boolean, signal: AbortSignal) =>
       get<RunDetail>(`/runs/${id}${history ? '/history' : ''}`, signal),
     compare: (left: string, right: string, signal: AbortSignal) =>
@@ -126,12 +134,13 @@ export function client(token: string) {
     explore: async (id: string, input: Exploration): Promise<{ id: string } | { queued: true }> =>
       (await request(`/runs/${id}/explore`, input)).json(),
     suggest: (id: string, text: string, role: string, key: string) =>
-      request(`/runs/${id}/suggest`, { role, text, key }),
+      acknowledge(`/runs/${id}/suggest`, { role, text, key }),
     action: (
       id: string,
       operation: 'cancel' | 'resume' | 'decide',
       input?: { approval: string; decision: 'approve' | 'reject' },
-    ) => request(`/runs/${id}/${operation}`, input ? { ...input, key: crypto.randomUUID() } : {}),
+    ) =>
+      acknowledge(`/runs/${id}/${operation}`, input ? { ...input, key: crypto.randomUUID() } : {}),
     artifact: async (id: string, sha: string, signal?: AbortSignal) =>
       (await request(`/runs/${id}/artifact/${sha}`, undefined, signal)).blob(),
   };

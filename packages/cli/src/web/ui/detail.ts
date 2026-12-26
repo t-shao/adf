@@ -1,11 +1,11 @@
 import { outcome as deliveryOutcome } from '../../analysis/model.js';
 import type { Dashboard, Output, RoundEvidence, RunDetail, Stage } from '../contracts.js';
 import { agentPreview } from './approval.js';
-import { trend } from './chart.js';
 import { badge, button, el, fold, icon, link, writeButton } from './elements.js';
 import { type SendSuggestion, suggest, suggestionHistory } from './guidance.js';
 import {
   baselineComparison,
+  comparisonAvailable,
   currentRound,
   description,
   goal,
@@ -27,6 +27,7 @@ import { fromHere } from './routes.js';
 import type { Diagnosis } from './screen.js';
 import { timeline } from './timeline.js';
 import { relations } from './tree.js';
+import { runVisuals } from './visuals.js';
 
 export interface Operations {
   start: OpenPreset;
@@ -263,7 +264,7 @@ export function runPage(
   ].includes(run.phase);
   const preset = data.presets.find(entry => entry.name === run.profile);
   if (
-    dev &&
+    (dev || comparisonAvailable(data.runs)) &&
     run.phase !== 'unavailable' &&
     run.phase !== 'starting' &&
     data.runs.length > 1 &&
@@ -332,7 +333,7 @@ export function runPage(
         ? highlight(run, winner, ops)
         : result(run, ops);
   const files = run.outputs.length ? delivery(run, ops, Boolean(winner)) : undefined;
-  const chart = dev ? undefined : trend(run);
+  const chart = dev ? undefined : runVisuals(run);
   const history = roundHistory(run, ops, Boolean(winner), chart?.selectRound);
   if (dev) {
     page.append(decision);
@@ -347,11 +348,8 @@ export function runPage(
     }
     if (run.history?.partial) page.append(el('p', 'warning', '进展仅显示有记录的步骤。'));
     const summary = el('div', '', decision, !winner && files);
-    if (chart && files) page.append(el('div', 'daily-result', summary, chart.panel));
-    else {
-      page.append(summary);
-      if (chart) page.append(chart.panel);
-    }
+    page.append(summary);
+    if (chart) page.append(chart.panel);
     if (history) page.append(history);
     if (files && winner) page.append(files);
     if (run.memory)

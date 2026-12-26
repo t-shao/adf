@@ -24,6 +24,7 @@ import { showChanges } from './rounds.js';
 import { fromHere, returnPath } from './routes.js';
 import { type GroupChoice, readScreen, type Screen, screenKeys } from './screen.js';
 import { captions, shell } from './shell.js';
+import { workflowsPage } from './workflows.js';
 
 const root = document.querySelector<HTMLElement>('#app')!;
 const message = document.querySelector<HTMLElement>('#message')!;
@@ -120,7 +121,7 @@ function updateControls() {
 }
 
 async function submit(
-  operation: () => Promise<Response | { id: string }>,
+  operation: () => Promise<void> | Promise<{ id: string }>,
   feedback = '',
   kind: 'write' | 'cancel' | 'start' = 'start',
 ) {
@@ -137,7 +138,7 @@ async function submit(
     const value = await pending;
     if (!connected) return;
     if (location.hash !== from) return;
-    if ('id' in value) {
+    if (value && 'id' in value) {
       const path = `run/${value.id}`;
       location.hash = `/${/^#\/(run|results)\//.test(from) ? fromHere(path) : path}`;
     } else note(feedback);
@@ -289,6 +290,8 @@ function screen(view: Screen, family?: Family) {
         void load();
       });
     }
+    case 'workflows':
+      return workflowsPage(data, view.workflows ?? [], view.preview);
     case 'firstRun':
     case 'presets':
       return presetsPage(data, ops.start, page === 'firstRun');

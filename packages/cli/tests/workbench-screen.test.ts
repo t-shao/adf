@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { baseView } from '../src/analysis/model.js';
 import type { Dashboard, RunDetail, RunSummary } from '../src/web/contracts.js';
-import { RequestError, startSession } from '../src/web/ui/client.js';
+import { client, RequestError, startSession } from '../src/web/ui/client.js';
 import { overview } from '../src/web/ui/orientation.js';
 import { displayName } from '../src/web/ui/results.js';
 import { readScreen, screenKeys } from '../src/web/ui/screen.js';
@@ -43,6 +43,53 @@ function reader() {
     })),
   };
 }
+
+it('previews a preset on an empty read-only workbench without loading or submitting a run', async () => {
+  const api = reader();
+  const revision = 'a'.repeat(64);
+  api.data.access = 'read';
+  api.data.runs = [];
+  api.data.presets = [
+    { name: 'check', title: '示例', description: '', workflow: 'compiler-opt', revision },
+  ];
+  const definition = { nodes: ['__start__', '__end__'], edges: [] };
+  const workflows = vi.fn(async () => [
+    { id: 'bug-triage', definition },
+    { id: 'compiler-opt', definition },
+  ]);
+  const open = (value: string) =>
+    readScreen({ ...api, workflows }, signal, { ...target, hash: `#/workflows/${value}` });
+  const preset = await open(revision);
+  expect(preset).toMatchObject({ page: 'workflows', preview: revision });
+  const builtin = await open('compiler-opt');
+  expect(builtin.preview).toBe('compiler-opt');
+  expect(screenKeys(preset, false).content).not.toBe(screenKeys(builtin, false).content);
+  expect((await open('missing')).canonical).toBe('#/workflows/bug-triage');
+  expect(api.read).not.toHaveBeenCalled();
+  expect(api.artifact).not.toHaveBeenCalled();
+  expect(api.compare).not.toHaveBeenCalled();
+});
+
+it('consumes decision acknowledgements without resubmitting when a write fails', async () => {
+  const success = Response.json({ id: 'current' });
+  const conflict = Response.json({ error: 'stale' }, { status: 409 });
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(success)
+    .mockResolvedValueOnce(conflict);
+  try {
+    const tab = client('owner-token');
+    const choice = { approval: 'checked', decision: 'approve' } as const;
+    await tab.action('current', 'decide', choice);
+    expect(success.bodyUsed).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await expect(tab.action('current', 'decide', choice)).rejects.toMatchObject({ status: 409 });
+    expect(conflict.bodyUsed).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 it('opens the queue on mobile and resolves the desktop priority task without following missing links', async () => {
   const api = reader();

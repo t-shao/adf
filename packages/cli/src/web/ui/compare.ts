@@ -1,9 +1,11 @@
+import { metricUnit } from '../../analysis/model.js';
 import type { Comparison, Dashboard, RunSummary } from '../contracts.js';
-import { badge, el, empty, heading, icon, iconButton, link, svg } from './elements.js';
+import { badge, el, empty, fold, heading, icon, iconButton, link, svg } from './elements.js';
 import { changeInScore, goal, measure, metricName, phaseName, time, title } from './language.js';
 import { relationLabel, runNumbers, sourceOf } from './lineage.js';
 import { displayName } from './results.js';
 import { fromHere, via } from './routes.js';
+import { comparisonTrend } from './visuals.js';
 
 function readable(run: RunSummary) {
   return run.phase !== 'unavailable' && run.phase !== 'starting';
@@ -55,6 +57,7 @@ export function insights({ left, right, delta, same }: Comparison) {
     left.objective?.direction !== right.objective?.direction
   )
     return '目标指标或优化方向不同，无法计算可比的差值。';
+  if (metricUnit(left) !== metricUnit(right)) return '指标单位不同，仅并列展示两次运行的成绩。';
   if (delta === undefined) return '两次运行都交付有效成绩后，才能计算差值。';
   if (delta === 0) return `两次运行的最佳${metricName(right)}相同。`;
   return `对照运行的${changeInScore(right, delta, left.score)}。`;
@@ -91,6 +94,19 @@ function scoreBars({ left, right, delta }: Comparison) {
     );
   }
   return graphic;
+}
+
+function comparisonNames(data: Dashboard, result: Comparison, numbers: Map<string, number>) {
+  const runs = [result.left, result.right];
+  const titles = runs.map(run => displayName(data, run, false) ?? title(run));
+  const prefix = `${titles[0]!.split(' · ')[0]} · `;
+  const shared = titles.every(text => text.startsWith(prefix) && text.length > prefix.length);
+  return runs.map((run, index) => {
+    const text = titles[index]!;
+    const short = shared ? text.slice(prefix.length) : text;
+    const number = numbers.get(run.id);
+    return number == null ? short : `#${number} ${short}`;
+  });
 }
 
 function selector(
@@ -142,7 +158,7 @@ function selector(
   hint.id = `origin-${side}`;
   select.title = select.selectedOptions[0]?.text ?? '';
   select.setAttribute('aria-describedby', hint.id);
-  return el('div', 'compare-selector', el('div', 'section-heading', label, open), select, hint);
+  return el('div', 'compare-selector', el('div', 'section-heading', label, hint, open), select);
 }
 
 function comparisonTable({ left, right }: Comparison) {
@@ -177,7 +193,8 @@ function comparisonTable({ left, right }: Comparison) {
 }
 
 function conditions({ same }: Comparison) {
-  const differences = el('section', 'differences', el('h2', '', '对比条件'));
+  const differences = fold('对比条件', 'compare-conditions');
+  differences.classList.add('differences');
   const checks = {
     source: '输入内容',
     evaluator: '验证规则',
@@ -236,6 +253,7 @@ export function comparePage(data: Dashboard, result?: Comparison, back?: string)
   const swap = iconButton('交换两次运行', 'compare', () => go(right.id, left.id));
   swap.id = 'swap';
   const numbers = runNumbers(data.runs);
+  const names = comparisonNames(data, result, numbers);
   const selectors = el(
     'div',
     'compare-choices',
@@ -257,9 +275,12 @@ export function comparePage(data: Dashboard, result?: Comparison, back?: string)
         : '轮次、经验或运行环境都可能影响结果，无法仅凭这次对比确定原因。',
     ),
   );
+  const trend = comparisonTrend(result.trends, { names });
   page.append(
     selectors,
-    el('div', 'comparison', finding, conditions(result)),
+    el('div', 'comparison', finding),
+    ...(trend ? [trend] : []),
+    conditions(result),
     comparisonTable(result),
   );
   return page;

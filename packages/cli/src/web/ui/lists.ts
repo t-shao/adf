@@ -281,6 +281,15 @@ function presetRows(presets: Preset[], open: OpenPreset, enabled: boolean, dialo
                 : '预设暂不可用，请检查本机模板和权限文件。',
           ),
         ),
+        !dialog &&
+          preset.revision &&
+          preset.workflow &&
+          link(
+            `workflows/${preset.revision}`,
+            'text-link preview-link',
+            icon('branch', 16),
+            '预览流程',
+          ),
         enabled && preset.revision && pick,
       ),
     );
