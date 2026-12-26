@@ -92,7 +92,10 @@ function registeredBindings(steps: RegisteredSteps) {
   const roles = evaluation?.roles ?? Object.keys(nodes).sort();
   const evaluators = roles.map(role => {
     const node = nodes[role]!;
-    const path = node.config.executable;
+    const path =
+      steps.verifiers && Object.hasOwn(steps.verifiers, role)
+        ? steps.verifiers[role]
+        : node.config.executable;
     const fingerprint = typeof path === 'string' ? steps.executables?.[path] : undefined;
     return [role, node, fingerprint ?? null];
   });
@@ -107,7 +110,7 @@ function registeredBindings(steps: RegisteredSteps) {
     roles: nodes,
     workers: Object.values(nodes),
     memory: nodes,
-    tools: [],
+    tools: Object.values(steps.verifiers ?? {}),
     evaluator: digest(conditions),
     conditions,
     objective,

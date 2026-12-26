@@ -3,9 +3,9 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type ArtifactRef, computeCanonicalDigest as digest } from '@adf/kernel';
+import { type ArtifactRef, canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
-import { stepMetadata } from '@adf/runtime/host';
+import { evaluationRunner, stepMetadata, taskNode } from '@adf/runtime/host';
 import { Annotation, END, interrupt, Send, START, StateGraph } from '@langchain/langgraph';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -17,7 +17,9 @@ import {
   type WorkflowOperations,
 } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
+import { templateBindings } from '../src/templates/registry.js';
 import { Workbench } from '../src/web/workbench.js';
+import { taskDefinition } from '../src/workflow-definition.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
 import { WorkflowRegistry } from '../src/workflows/registry.js';
 import { Workspace } from '../src/workspace.js';
@@ -315,6 +317,93 @@ it('does not reserve a plain preset key when its adapter is missing, and accepts
   expect((await start('one')).status.status).toBe('waiting_approval');
 });
 
+it('mounts an entry reference at the configured port and checks the file again before use', async () => {
+  const node = copyNode('doc', 'exported');
+  const publish = { ...node, config: { ...node.config, inputFiles: { doc: 'work/document' } } };
+  const { root, config, policy, registry, workspace } = fixture({
+    ...example,
+    bind: () => ({ publish }),
+    graph({ execute, confirm }) {
+      return new StateGraph(state)
+        .addNode('copy', async ({ source }) => {
+          if (!confirm(request)) throw new Error('Not approved');
+          await execute({ key: 'copy', role: 'publish', inputs: { doc: source } });
+          return { accepted: true };
+        })
+        .addEdge(START, 'copy')
+        .addEdge('copy', END);
+    },
+    complete: () => ({
+      status: 'verified',
+      outputs: [{ key: 'copy', role: 'publish', port: 'exported' }],
+    }),
+  });
+  const file = join(root, 'source.txt');
+  const task = { inputs: { entry: { entry: true, root, kind: 'file', mode: 'reference' } } };
+  writeFileSync(registry, JSON.stringify({ pack: { config, policy, task } }));
+  writeFileSync(
+    policy,
+    JSON.stringify({
+      trustedExecution: [{ runner: publish.runner, nodeDigest: digest(publish) }],
+    }),
+  );
+  writeFileSync(file, 'reference data');
+  const approve = async (key: string, change: boolean) => {
+    const { runId, status } = await workspace.write(writer =>
+      writer.submit('pack', key, {
+        task: { inputs: { entry: { path: 'source.txt' } }, metadata: {} },
+      }),
+    );
+    if (change) writeFileSync(file, 'other data');
+    const app = new Workbench(workspace, grants);
+    const id = handle(runId);
+    await app.act(id, 'decide', { approval: status.approval!.id!, decision: 'approve', key });
+    const view = await app.read(id, true);
+    return (await app.artifact(id, view.outputs[0]!.digest, 1024)).toString();
+  };
+  expect(await approve('stable', false)).toBe('reference data');
+  await expect(approve('changed', true)).rejects.toThrow(/changed|failed/i);
+}, 30_000);
+
+it('commits both parallel worker calls and reuses their receipts on resume', async () => {
+  const { start, open } = fixture({
+    ...example,
+    graph({ execute }) {
+      return new StateGraph(state)
+        .addNode('split', () => ({}))
+        .addNode('save', async ({ key, source }: { key: string; source: ArtifactRef }) => {
+          await execute({ role: 'publish', key, inputs: { source } });
+          return { checks: 1 };
+        })
+        .addEdge(START, 'split')
+        .addConditionalEdges('split', ({ source }) =>
+          ['left', 'right'].map(key => new Send('save', { key, source })),
+        )
+        .addEdge('save', END);
+    },
+    complete(values) {
+      expect(values.checks).toBe(2);
+      return {
+        status: 'verified',
+        outputs: ['left', 'right'].map(key => ({
+          key,
+          role: 'publish',
+          port: 'exported',
+          name: key,
+        })),
+      };
+    },
+  });
+  const { runId, status } = await start('fan-out');
+  expect(status).toMatchObject({
+    status: 'verified',
+    executions: { entries: ['completed', 'completed'] },
+    outputs: [{ name: 'left' }, { name: 'right' }],
+  });
+  const owner = open().binding(runId).owner;
+  expect(await executeWorkflowHost({ ...owner, action: 'resume' })).toEqual(status);
+}, 30_000);
+
 it('recovers a final unmerged SQLite write from the workbench without repeating the node', async () => {
   const ran = vi.fn();
   const { start, open } = fixture({
@@ -480,6 +569,68 @@ it('rejects untyped executable and port metadata before a public preview', async
     expect(JSON.stringify(preset)).not.toContain('marker');
     expect(preset.issue).toBe('configuration');
   }
+});
+
+it('binds a custom evaluation role to the verifier interpreter and its input mount', () => {
+  const { root, open } = fixture();
+  const executable = join(root, 'interpreter');
+  const workflow: RegisteredWorkflow = {
+    ...example,
+    bind(_parameters, assets) {
+      const evalSpecDigest = assets.text(
+        canonicalJson({
+          verifierDigest: assets.text('verify'),
+          testSetDigest: assets.text('test'),
+          referenceOutputDigest: assets.text('expected'),
+          compilerArgs: [],
+          metric: 'checked',
+          direction: 'maximize',
+          aggregation: 'mean',
+          toolchain: { version: 'test', verifierExecutable: executable },
+        }),
+      );
+      return {
+        score: {
+          kind: 'exec',
+          runner: evaluationRunner,
+          inputs: { candidate: { kind: 'file', required: true } },
+          outputs: { report: { kind: 'eval-report' } },
+          outcomes: ['pass', 'reject'],
+          config: {
+            candidatePort: 'candidate',
+            reportOutputPort: 'report',
+            evalSpecDigest,
+            passOutcome: 'pass',
+            failOutcome: 'reject',
+          },
+        },
+      };
+    },
+  };
+  const registration = open([workflow]);
+  const profile = registration.profile('pack');
+  const describe = () =>
+    taskDefinition({ ...profile, task: profile.task!, workflows: registration.workflows });
+  writeFileSync(executable, 'first', { mode: 0o700 });
+  const { descriptor, description } = describe();
+  expect(description.tools[executable]).toMatch(/^[0-9a-f]{64}$/);
+  const { steps } = descriptor;
+  if (steps.kind !== 'registered') throw new Error('Expected registration');
+  const ports = {
+    sample: { kind: 'text', entry: false, mode: 'snapshot', roles: ['score', 'evaluate'] },
+  } as const;
+  expect(taskNode(steps.nodes.score!, 'score', ports).config.inputFiles).toMatchObject({
+    task_sample: 'build/task/sample',
+  });
+  const extended = taskNode(save, 'evaluate', ports);
+  expect(extended.config.inputFiles).toMatchObject({ task_sample: 'task/sample' });
+  expect(() => taskNode(extended, 'evaluate', ports)).toThrow(/replace an existing/);
+  writeFileSync(executable, 'second');
+  const changed = describe();
+  expect(changed.description.revision).not.toBe(description.revision);
+  expect(templateBindings(changed.descriptor.steps).evaluator).not.toBe(
+    templateBindings(steps).evaluator,
+  );
 });
 
 it('does not compare two versions of the same evaluation executable at one path', async () => {

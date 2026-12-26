@@ -2,8 +2,7 @@ import { canonicalJson, computeCanonicalDigest } from '@adf/kernel';
 import type { VerifiedEvalManifest } from '@adf/plugin-sdk';
 import type { BlobStore } from '../storage/blob-store.js';
 
-export function verifyEvalManifest(blobs: BlobStore, digest: string): VerifiedEvalManifest {
-  const bytes = blobs.read(digest);
+export function parseEvalManifest(bytes: Buffer, digest: string): VerifiedEvalManifest {
   const manifest = JSON.parse(bytes.toString('utf8')) as VerifiedEvalManifest;
   if (
     canonicalJson(manifest) !== bytes.toString('utf8') ||
@@ -40,6 +39,11 @@ export function verifyEvalManifest(blobs: BlobStore, digest: string): VerifiedEv
   ) {
     throw new Error('Invalid frozen evaluation manifest');
   }
+  return manifest;
+}
+
+export function verifyEvalManifest(blobs: BlobStore, digest: string): VerifiedEvalManifest {
+  const manifest = parseEvalManifest(blobs.read(digest), digest);
   for (const ref of [
     manifest.verifierDigest,
     manifest.testSetDigest,

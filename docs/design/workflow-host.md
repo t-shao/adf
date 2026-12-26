@@ -69,7 +69,8 @@ process.exitCode = await executeCli(process.argv.slice(2), { workflows: [workflo
 - 在 YAML 中用 `template` 和 `revision` 选择已登记的实现。清单保存版本、参数和准入后的节点，按摘要绑定运行。重启时使用同一入口。缺少登记或版本不一致会拒绝恢复。`revision` 是所有者的版本承诺，建议用不可变构建摘要，保留能打开旧运行的版本。框架不会自动检测同名同版本的代码改动。
 - `bind(parameters, assets)` 校验参数并返回角色到执行节点的映射。列举预设时，本地文件只分配不透明引用。不要用其内容或摘要决定执行器与授权。无外部任务时可以省略。所有者通过 `initial` 传入已固定的源文件引用、轮数预算与参数。图自行实现业务停止条件。可选状态字段 `iteration` 表示已用轮数，必须是预算范围内的非负整数。
 - `graph(operations)` 返回原生 `StateGraph`。预览和执行使用同一工厂，宿主在运行时注入持久化检查点。图构造、`bind`、读取和投影均应无外部副作用。分支、并行与循环仍由 LangGraph 调度。`nodeLabels`、`publicRoutes` 和 [stepMetadata](../../packages/runtime/src/host/index.ts) 仅描述公开名称、分支和节点的输入输出。
-- 节点用 `operations.execute({ role, key, inputs })` 调用已绑定执行器。每个逻辑操作使用稳定的独立键。`resources()` 提供运行归档与产物读写。复用现有授权、Agent 审批、隔离和取消规则。按需捕获 `@adf/runtime/host` 的 `ExecutionDeclined`，在图中明确拒绝分支。
+- 节点用 `operations.execute({ role, key, inputs })` 调用已绑定执行器。每个逻辑操作使用稳定的独立键。并行分支共享本次运行的本机执行槽，轮到某个调用时重新核对其授权。跨运行的设备配额仍由执行端管理。`resources()` 提供运行归档与产物读写。复用现有授权、Agent 审批、隔离和取消规则。按需捕获 `@adf/runtime/host` 的 `ExecutionDeclined`，在图中明确拒绝分支。
+- 使用 `shell-evaluator` 时，在 `bind` 中通过 `assets` 固定 EvalSpec 及其引用文件。宿主将实际的验证解释器纳入程序指纹，包括未指定路径时选用的 Python。更换解释器后须重新核对授权。
 - `operations.confirm({ title, detail })` 以布尔值返回人工选择。已有原生 `interrupt` 的图可以通过 `review` 投影公开标题和正文。重复进入节点时保持提问顺序，副作用必须可按键重放。
 
 **结果和证据**
@@ -128,9 +129,10 @@ adf decide --registry registry.json --data-dir state --run-id ID --approval ID -
 adf resume --registry registry.json --data-dir state --run-id ID
 ```
 
-- 各输入端口必须全部提供，最多 32 个。`entry` 指定一个文件型起点，可覆盖模板默认输入。其余端口必须列出 `roles`。允许的消费角色由工作流声明，当前编译流程为 `generate`、`evaluate`，修复流程为 `reproduce`、`diagnose`、`fix`、`verify`。额外输入绑定为 `task_名称`，在该步骤的 `task/名称` 下可读，评测器相对于 `build` 目录读取。业务字段只用于观察、分组和比较，不自动发给 Agent。
+- 各输入端口必须全部提供，最多 32 个。`entry` 指定一个文件型起点，可覆盖模板默认输入。其余端口必须列出 `roles`。允许的消费角色由工作流声明，当前编译流程为 `generate`、`evaluate`，修复流程为 `reproduce`、`diagnose`、`fix`、`verify`。额外输入使用保留的 `task_名称` 端口，在该步骤的 `task/名称` 下可读。评测器相对于 `build` 目录读取，挂载位置取决于执行器类型，与角色名无关。业务字段只用于观察、分组和比较，不自动发给 Agent。
 - `text` 收字符串，`json` 收规范化 JSON。其他类型须在登记中给出所有者控制的 `root`。文件与目录分别用 `file`、`directory`，请求传 `{"path":"相对路径","sha256":"可选的小写摘要"}`。目录按相对路径和文件内容摘要组成清单，跳过空目录，拒绝符号链接、硬链接、特殊文件和路径越界。输入总量上限 64 MiB 和 4096 个文件，内联数据还受 RPC 帧限制，元数据上限 16 KiB。
 - 默认 `mode: snapshot`，内容进入运行 CAS。`git` 只接受登记的本地仓库与 `{"path":"src","commit":"完整提交号"}`，读取原始 Git 对象，拒绝分支、子模块和链接。文件和目录也可选择 `mode: reference`，清单只固定目录、相对路径和内容身份。每次使用时核对内容，在独立工作目录提供只读副本，原目录不交给进程。工作流自己产生的产物可能包含输入。未提供版本摘要的引用允许普通运行，`task.reproducible` 标为假，不能作为严格对照。指定版本仍须保持外部资源可用。
+- 登记图可以把引用型入口绑定到任意已声明的文件端口，执行器按已授权的 `inputFiles` 路径提供副本。引用在 CAS 中只保存内容描述，直接读取 CAS 或使用内联文本输入时请选 `snapshot`。引用型入口缺少文件映射时会拒绝执行。
 - `budget.rounds` 是正整数，至多为模板的 `maxIterations`。请求绑定覆盖输入描述、元数据、预算、配置、策略、角色与程序身份。已完成请求重放不重新解析可变输入，同键异参冲突。任务清单摘要由本次运行回执核对，执行和恢复必须经原登记入口。
 - 任务的 `status.delivery` 区分运行中、已交付和失败，给出本次使用的轮数，交付时带产物摘要和可选指标。编译流程在预算结束后仍消费最佳合格候选；定义目标时单列 `targetMet`。全不合格以 `no_valid_candidate` 结束。修复流程仅在 `verified` 时交付。取消和人工中断可直接查看 `status` 与审批详情。
 

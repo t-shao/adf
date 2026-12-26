@@ -103,6 +103,8 @@ export interface RegisteredSteps {
   parameters: Config;
   nodes: Workers;
   executables?: Readonly<Record<string, string>>;
+  /** Registered evaluator role to interpreter selected by the pinned EvalSpec. */
+  verifiers?: Readonly<Record<string, string>>;
   evaluation?: ReturnType<NonNullable<RegisteredWorkflow['evaluation']>>;
   objective?: NonNullable<WorkflowBindings['objective']>;
 }

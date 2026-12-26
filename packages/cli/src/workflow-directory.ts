@@ -35,7 +35,7 @@ import {
   type Fingerprints,
   type prepareTask,
   readWorkflow,
-  toolIdentities,
+  registeredTools,
 } from './workflow-definition.js';
 import { workflowId } from './workflows/registration.js';
 import type { WorkflowRegistry } from './workflows/registry.js';
@@ -296,11 +296,14 @@ export async function openWorkflowDirectory(
       const checkTask = () => {
         if (!task) {
           const { steps } = workflow;
-          if (
-            steps.kind === 'registered' &&
-            digest(steps.executables) !== digest(toolIdentities(Object.values(steps.nodes)))
-          )
-            throw new RpcFault('stale_conflict', 'Workflow executable changed');
+          if (steps.kind === 'registered') {
+            const current = registeredTools(steps, sha => blobs.read(sha));
+            if (
+              digest([steps.executables, steps.verifiers ?? null]) !==
+              digest([current.executables, current.verifiers ?? null])
+            )
+              throw new RpcFault('stale_conflict', 'Workflow executable changed');
+          }
           return;
         }
         if (!request.checkTask)

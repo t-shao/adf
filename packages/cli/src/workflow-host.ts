@@ -246,10 +246,10 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
         runId,
         manifestDigest,
         memory,
-        task
+        task || workflow.steps.kind === 'registered'
           ? {
-              inputs: task.inputs,
-              autonomous: task.autonomous,
+              inputs: task?.inputs ?? [],
+              autonomous: task?.autonomous ?? [],
               check: checkTask,
               ...(guidance ? { guidance } : {}),
             }

@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { computeCanonicalDigest as digest, type ExecStepNode } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
+import { hostPython } from '@adf/runtime';
 import {
   admittedAgent,
   admittedRunner,
@@ -10,6 +11,7 @@ import {
   loadHostPolicy,
   MemoryHost,
   type MemoryPolicy,
+  parseEvalManifest,
   prepareTaskInputs,
   type ReleaseSelector,
   type RunnerGrants,
@@ -27,7 +29,7 @@ import {
 } from './task-request.js';
 import { TemplateAssets } from './templates/assets.js';
 import { parseWorkflowTemplate, templateBindings } from './templates/registry.js';
-import { workflowId } from './workflows/registration.js';
+import { type RegisteredSteps, workflowId } from './workflows/registration.js';
 import type { WorkflowRegistry } from './workflows/registry.js';
 
 export type { Fingerprints } from '@adf/runtime/host';
@@ -62,6 +64,27 @@ export function toolIdentities(
       return [path, executableFingerprint(realpathSync(path), cache)];
     }),
   );
+}
+
+// Evaluation uses the interpreter from the frozen manifest. Bind the actual
+// executable for both admission and comparison, including the default Python.
+export function registeredTools(
+  steps: RegisteredSteps,
+  read: (digest: string) => Uint8Array,
+  cache?: Fingerprints,
+) {
+  const verifiers = Object.fromEntries(
+    Object.entries(steps.nodes).flatMap(([role, node]) => {
+      if (resolveRunnerRole(node.runner, {}) !== 'evaluator') return [];
+      const sha = String(node.config.evalSpecDigest);
+      const manifest = parseEvalManifest(Buffer.from(read(sha)), sha);
+      return [[role, manifest.toolchain.verifierExecutable ?? hostPython()]];
+    }),
+  );
+  return {
+    executables: toolIdentities(Object.values(steps.nodes), Object.values(verifiers), cache),
+    ...(Object.keys(verifiers).length && { verifiers }),
+  };
 }
 
 /** Resume verifies the original execution scope without consulting today's stable versions. */
@@ -100,10 +123,13 @@ export function readWorkflow(
     ? assets.entry({ text: '' })
     : assets.entry(raw.input);
   const built = template.build(raw, assets);
+  const readAsset = (sha: string) => {
+    const asset = assets.blobs.get(sha);
+    if (!asset) throw new Error('Expected evaluator manifest in workflow assets');
+    return asset.bytes;
+  };
   const steps =
-    built.kind === 'registered'
-      ? { ...built, executables: toolIdentities(Object.values(built.nodes), [], cache) }
-      : built;
+    built.kind === 'registered' ? { ...built, ...registeredTools(built, readAsset, cache) } : built;
   const kind = workflowId(steps);
   if (steps.kind === 'registered' && task?.explore)
     throw new Error('Exploration requires a registered round verifier');

@@ -54,8 +54,21 @@ function fixture() {
     ).toBe(true);
     return join(workspace, 'task/source');
   }
-  return { data, root, prepare, mount, workspace };
+  return { data, root, prepare, mount, workspace, blobs };
 }
+
+it('requires the bound entry port and accepts its normalized agent destination', () => {
+  const { prepare, data, workspace, blobs } = fixture();
+  writeFileSync(join(data, 'local'), 'approved file');
+  const { inputs } = prepare({ path: 'local' }, { entry: true, roles: [] });
+  const ref = taskArtifact(inputs[0]!);
+  const mount = taskMaterializer(inputs, blobs);
+  const bindings = [{ consumerPort: 'doc', ref }];
+  expect(mount(bindings, ref.digest, 'in/doc', workspace, { other: 'in/doc' })).toBe(false);
+  expect(mount(bindings, ref.digest, 'out/doc', workspace, { doc: 'in/doc' })).toBe(false);
+  expect(mount(bindings, ref.digest, 'in/doc', workspace, { doc: './in/doc' })).toBe(true);
+  expect(readFileSync(join(workspace, 'in/doc'), 'utf8')).toBe('approved file');
+});
 
 it('binds immutable directory snapshots, including nested files without consulting the source on use', async () => {
   const { data, prepare, mount } = fixture();
