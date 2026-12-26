@@ -23,8 +23,15 @@ function roundNumber(value: number) {
   return value;
 }
 
+function optionalFlag(value: unknown, name: string) {
+  if (value !== undefined && typeof value !== 'boolean')
+    throw new Error(`Expected a boolean history flag: ${name}`);
+  return value === true;
+}
+
 // Project fields explicitly. Never retain an execution object or spread provider metadata.
 export function recordedPath(path: RecordedPath): WorkflowMap {
+  for (const edge of path.graph.edges) optionalFlag(edge.conditional, 'conditional');
   const definition = topology(path.graph, path.publicRoutes, path.nodeLabels);
   const names = new Set(definition.nodes);
   function nodes(list: readonly string[]) {
@@ -33,7 +40,9 @@ export function recordedPath(path: RecordedPath): WorkflowMap {
     return [...list];
   }
   const next = nodes(path.next);
-  if (typeof path.partial !== 'boolean' || (!path.partial && path.paused && !next.length))
+  const paused = optionalFlag(path.paused, 'paused');
+  const failed = optionalFlag(path.failed, 'failed');
+  if (typeof path.partial !== 'boolean' || (!path.partial && paused && !next.length))
     throw new Error('Incomplete history frontier');
   const steps = path.steps.map(step => {
     const { round, intervalMs, observation, result } = step;
@@ -56,7 +65,7 @@ export function recordedPath(path: RecordedPath): WorkflowMap {
       ...(intervalMs !== undefined && { intervalMs }),
       ...(observation !== undefined && { observation: publicText(observation) }),
       ...(result && { result }),
-      ...(step.reviewed === true && { reviewed: true }),
+      ...(optionalFlag(step.reviewed, 'reviewed') && { reviewed: true }),
     };
   });
   return {
@@ -64,8 +73,8 @@ export function recordedPath(path: RecordedPath): WorkflowMap {
     steps,
     next,
     partial: path.partial,
-    ...(path.paused === true && { paused: true }),
-    ...(path.failed === true && { failed: true }),
+    ...(paused && { paused }),
+    ...(failed && { failed }),
   };
 }
 
@@ -103,7 +112,7 @@ export function recordedTrend(series: TrendSeries, flow: WorkflowMap): TrendSeri
     return {
       round,
       metrics: values,
-      ...(selected === true && { selected: true }),
+      ...(optionalFlag(selected, 'selected') && { selected: true }),
       ...(note !== undefined && { note: publicText(note) }),
     };
   });

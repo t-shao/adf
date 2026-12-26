@@ -1,7 +1,18 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { ArtifactRef } from '@adf/kernel';
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
-import { expect, it, vi } from 'vitest';
-import { baseView, outcome } from '../src/analysis/model.js';
-import type { WorkflowHistory } from '../src/index.js';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { handle } from '../src/analysis/catalog.js';
+import { baseView, outcome, query } from '../src/analysis/model.js';
+import {
+  copyNode,
+  type RatioMetric,
+  type RegisteredWorkflow,
+  type WorkflowHistory,
+} from '../src/index.js';
 import type { RunSummary } from '../src/web/contracts.js';
 import { RecordedRuns } from '../src/web/history.js';
 import { insights, pair } from '../src/web/ui/compare.js';
@@ -10,6 +21,9 @@ import { filterRuns } from '../src/web/ui/lists.js';
 import { overview } from '../src/web/ui/orientation.js';
 import { describeNode } from '../src/web/ui/workflow-node.js';
 import { visits } from '../src/web/ui/workflow-path.js';
+import { Workbench } from '../src/web/workbench.js';
+import { WorkflowRegistry } from '../src/workflows/registry.js';
+import { submissionId, Workspace } from '../src/workspace.js';
 
 const match = { source: 'private-input', evaluator: 'private-evaluator', cohort: 'private-group' };
 const metric = { key: 'duration', label: '相对速度', unit: 'ms', direction: 'minimize' } as const;
@@ -196,6 +210,97 @@ it('rejects ambiguous keys, unknown nodes, positional samples and invalid metric
   ];
   for (const update of invalid) expect(() => new RecordedRuns([{ ...item, ...update }])).toThrow();
 });
+
+it('rejects non-boolean history flags from JavaScript providers', () => {
+  const item = sample('flags');
+  for (const value of [1, 'true', null]) {
+    const invalid = value as unknown as boolean;
+    const changes: Partial<WorkflowHistory>[] = [
+      { partial: invalid },
+      { failed: invalid },
+      { paused: invalid },
+      { steps: [{ nodes: ['measure'], reviewed: invalid }] },
+      { trend: { ...item.trend!, points: [{ round: 0, metrics: null, selected: invalid }] } },
+      {
+        graph: {
+          nodes: item.graph.nodes,
+          edges: [{ source: 'measure', target: 'gate', conditional: invalid }],
+        },
+      },
+    ];
+    for (const change of changes) {
+      expect(() => new RecordedRuns([{ ...item, ...change }])).toThrow();
+    }
+  }
+});
+
+it('only ranks verified deliveries together when their paired measurements match', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'adf-ranking-'));
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+  const registry = fileURLToPath(
+    new URL('../../../examples/registered-workflow/profiles.json', import.meta.url),
+  );
+  const reports = new Map<string, { score: number; ratioMetric?: RatioMetric }>();
+  const state = Annotation.Root({ source: Annotation<ArtifactRef>() });
+  const output = { role: 'publish', key: 'publish/1', port: 'exported' };
+  const workflow: RegisteredWorkflow = {
+    id: 'text-export',
+    revision: 'v1',
+    objective: { metric: 'checked', direction: 'maximize' },
+    bind: () => ({ publish: copyNode('source', output.port) }),
+    graph: ({ execute }) =>
+      new StateGraph(state)
+        .addNode('publish', async ({ source }) => {
+          await execute({ role: output.role, key: output.key, inputs: { source } });
+          return {};
+        })
+        .addEdge(START, 'publish')
+        .addEdge('publish', END),
+    complete: (_, { runId }) => ({
+      status: 'verified',
+      outputs: [output],
+      ...reports.get(runId)!,
+    }),
+  };
+  const workspace = new Workspace(directory, registry, true, new WorkflowRegistry([workflow]));
+  const app = new Workbench(workspace, { run: false, decide: false, cancel: false, resume: false });
+  async function deliver(key: string, ratioMetric?: RatioMetric) {
+    reports.set(submissionId(key), {
+      score: reports.size,
+      ...(ratioMetric !== undefined && { ratioMetric }),
+    });
+    const { runId } = await workspace.write(writer => writer.submit('export', key));
+    return handle(runId);
+  }
+  const first = { ...metric, samples: { 'private-a': 987654.321, 'private-b': 1 } };
+  const baseline = await deliver('base', first);
+  const winner = await deliver('reordered', {
+    ...metric,
+    samples: { 'private-b': 2, 'private-a': 3 },
+  });
+  const others = [
+    await deliver('other-samples', { ...metric, samples: { 'private-a': 2, other: 4 } }),
+    await deliver('other-key', { ...first, key: 'cost' }),
+    await deliver('other-unit', { ...first, unit: 's' }),
+    await deliver('other-direction', { ...first, direction: 'maximize' }),
+    await deliver('invalid', { ...metric, samples: { 'private-a': 0 } }),
+    await deliver('null', null as unknown as RatioMetric),
+  ];
+  await deliver('without-samples');
+  const unpaired = await deliver('also-without-samples');
+  const { runs } = await app.dashboard();
+  expect(runs.every(run => run.delivery === 'delivered')).toBe(true);
+  expect(JSON.stringify(runs)).not.toMatch(/private-|987654\.321/);
+  const view = { ...baseView, groupBy: ['workflow'], bestPerTask: true };
+  const { rows } = query(runs, view);
+  expect(rows.map(row => row.id).sort()).toEqual([winner, unpaired, ...others].sort());
+  const ranked = rows.filter(row => row.best).map(row => row.id);
+  expect(ranked.sort()).toEqual([winner, unpaired].sort());
+  expect((await app.compare(baseline, winner)).paired).toBeDefined();
+  for (const id of others) {
+    expect((await app.compare(baseline, id)).unmatched).toBe(true);
+  }
+}, 45000);
 
 it('keeps native delivery, comparison and lineage distinct from recorded observations', () => {
   const first = sample('one');

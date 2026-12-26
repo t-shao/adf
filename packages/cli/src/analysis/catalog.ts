@@ -8,6 +8,7 @@ import { type WorkflowOwner as Owner, WorkflowInspector } from '../workflow-host
 import { Workspace } from '../workspace.js';
 import { analyze, type Observation } from './ability.js';
 import { metricUnit, query, type View } from './model.js';
+import { pairingIdentity } from './paired.js';
 import type { Phase, ReportLink, RunSummary } from './run.js';
 
 type Inspected = Awaited<ReturnType<WorkflowInspector['read']>>;
@@ -145,6 +146,7 @@ export function summarize(
         : undefined;
   const comparisonGroup =
     status.task?.reproducible !== false &&
+    inspection.metric !== null &&
     objective &&
     score !== undefined &&
     delivery === 'delivered'
@@ -156,6 +158,7 @@ export function summarize(
           objective.metric,
           objective.direction,
           metricUnit(status.task ?? {}, objective.metric) ?? null,
+          ...(inspection.metric ? [pairingIdentity(inspection.metric)] : []),
         ]).slice(0, 24)
       : undefined;
   return {

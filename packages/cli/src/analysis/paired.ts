@@ -25,6 +25,11 @@ export function ratioMetric(metric: RatioMetric) {
   return { key, label, unit, direction, samples };
 }
 
+/** Only use inside the host's session-scoped digest. Values and display labels may vary. */
+export function pairingIdentity(metric: ReturnType<typeof ratioMetric>) {
+  return [metric.key, metric.unit, metric.direction, [...metric.samples.keys()].sort()];
+}
+
 // Never compare by array position or silently drop unmatched cases. Each
 // matched sample has equal weight, including those with identical values.
 export function pairedReadings(

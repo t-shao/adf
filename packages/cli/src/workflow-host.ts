@@ -311,9 +311,7 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
                 expose,
                 ...(!inspect.analysis && !inspect.capture && { compiled: state }),
                 ...(state.registration && { registration: state.registration }),
-                ...(!fence &&
-                  inspect.history &&
-                  state.ratioMetric && { metric: state.ratioMetric }),
+                ...(!fence && state.ratioMetric !== undefined && { metric: state.ratioMetric }),
               },
               policy.memory,
             )

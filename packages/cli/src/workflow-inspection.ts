@@ -332,7 +332,7 @@ export async function inspectRun(
   return {
     ...graph,
     ...taskDetails(manifest, receipts),
-    ...(options.metric && { metric: privateMetric(options.metric) }),
+    ...(options.metric !== undefined && { metric: privateMetric(options.metric) }),
     ...(memory &&
       memoryOwner && { memoryDomain: digest([memoryOwner.project, memoryOwner.directory]) }),
     ...(decisionRecorded ? { decisionRecorded: true } : {}),
