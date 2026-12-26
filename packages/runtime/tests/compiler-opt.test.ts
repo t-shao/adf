@@ -44,6 +44,23 @@ function fixture(scores: readonly number[], hardFailure: readonly number[] = [])
   };
 }
 
+it('describes inherited preparation as a state update without invoking the worker', async () => {
+  const executor = fixture([]);
+  const graph = createCompilerOptGraph(executor, new MemorySaver(), {
+    start: { baseline: ref('inherited'), incumbent: null },
+    interruptAfterPrepare: true,
+  });
+  const prepared = await graph.invoke({ spec }, config);
+  expect(prepared.baseline.id).toBe('inherited');
+  expect(executor.prepare).not.toHaveBeenCalled();
+  const native = await graph.getGraphAsync();
+  expect(native.nodes.prepare?.metadata).toMatchObject({ adfStep: { kind: 'state' } });
+  const preview = await previewCompilerOpt();
+  expect(preview.nodes.prepare?.metadata).toMatchObject({
+    adfStep: { kind: 'worker', role: 'prepare' },
+  });
+});
+
 it('previews the native compiler topology without invoking an operation or reading a run', async () => {
   const executor = fixture([]);
   const graph = createCompilerOptGraph(executor, new MemorySaver());

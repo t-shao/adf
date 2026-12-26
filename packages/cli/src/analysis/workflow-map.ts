@@ -1,5 +1,6 @@
 import type { StepMetadata } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
+import { hasPendingWrites } from './checkpoint-history.js';
 import type { StepEvidence } from './run.js';
 import type { WorkflowBindings } from './workflow-bindings.js';
 
@@ -159,9 +160,10 @@ export class WorkflowTrace {
     const next = head.next.filter(name => this.names.has(name));
     return {
       ...this.graph,
-      steps: this.steps.reverse(),
+      steps: this.steps.toReversed(),
       next,
-      partial: partial || this.truncated || next.length !== head.next.length,
+      partial:
+        partial || this.truncated || hasPendingWrites(head) || next.length !== head.next.length,
       ...(head.tasks.some(task => task.interrupts.length) && { paused: true }),
       ...(head.tasks.some(task => Boolean(task.error)) && { failed: true }),
     };

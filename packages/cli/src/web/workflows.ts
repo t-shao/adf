@@ -25,11 +25,18 @@ function preview(source: WorkflowPreviewSource) {
       return identity;
     }
   }
-  return async () => {
-    pending ??= load();
-    const result = await pending;
-    if (!result.definition) pending = undefined;
-    return result;
+  return () => {
+    // A slow provider must not hold the entire catalog or shutdown open.
+    // Keep one in-flight call across refreshes, even after we stop waiting.
+    pending ??= new Promise<WorkflowPreview>(resolve => {
+      const timeout = setTimeout(() => resolve(identity), 2000);
+      void load().then(result => {
+        clearTimeout(timeout);
+        pending = result.definition ? Promise.resolve(result) : undefined;
+        resolve(result);
+      });
+    });
+    return pending;
   };
 }
 

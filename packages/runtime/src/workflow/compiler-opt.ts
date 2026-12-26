@@ -145,7 +145,11 @@ function compilerDefinition(
           endReason: null,
         };
       }),
-      step({ worker: 'prepare' }, ['spec'], ['baseline', 'iteration', 'incumbent', 'endReason']),
+      step(
+        start ? 'state' : { worker: 'prepare' },
+        ['spec'],
+        ['baseline', 'iteration', 'incumbent', 'endReason'],
+      ),
     )
     .addNode(
       'generate',

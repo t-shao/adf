@@ -262,3 +262,29 @@ it('rejects id collisions and retries a failed provider without blocking the bui
   expect(() => topology({ nodes: {}, edges: [] })).toThrow();
   expect(() => topology({ ...graph, edges: [{ source: 'ready', target: 'unknown' }] })).toThrow();
 });
+
+it('bounds the wait for a slow preview without starting duplicate work on refresh', async () => {
+  vi.useFakeTimers();
+  try {
+    let release!: () => void;
+    const slow = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const getGraphAsync = vi.fn(async () => {
+      await slow;
+      return { nodes: { done: {} }, edges: [] };
+    });
+    const entries = previewCatalog([{ id: 'slow', getGraphAsync }]);
+    const first = entries();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await first).map(item => item.id)).toContain('compiler-opt');
+    expect((await entries()).find(item => item.id === 'slow')?.definition).toBeUndefined();
+    expect(getGraphAsync).toHaveBeenCalledTimes(1);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await entries()).find(item => item.id === 'slow')?.definition?.nodes).toEqual(['done']);
+    expect(getGraphAsync).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
