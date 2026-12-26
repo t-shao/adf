@@ -1,6 +1,7 @@
 import type { WorkflowMap } from '../../analysis/workflow-map.js';
 import { nodeInfo } from '../../templates/presentation.js';
 import { el, icon, svg } from './elements.js';
+import { compactScale, connector, positions, project } from './workflow-layout.js';
 import {
   describeNode,
   inactiveRoute,
@@ -9,56 +10,6 @@ import {
   routeInfo,
 } from './workflow-node.js';
 import { edgeKey, pendingAt, previewBranches, recentDestination, visits } from './workflow-path.js';
-
-interface Position {
-  x: number;
-  y: number;
-}
-
-// Fold the native insertion order into alternating rows. Never infer an edge
-// from the layout. Keep a last singleton (END) on its predecessor's row.
-function positions(nodes: string[]) {
-  const result = new Map<string, Position>();
-  let row = 0;
-  for (let offset = 0; offset < nodes.length; row++) {
-    const remaining = nodes.length - offset;
-    const count = remaining <= 5 ? remaining : 4;
-    for (let index = 0; index < count; index++) {
-      const fraction = index / Math.max(3, count - 1);
-      const x = 88 + (row % 2 ? 1 - fraction : fraction) * 600;
-      result.set(nodes[offset + index]!, { x, y: 50 + row * 128 });
-    }
-    offset += count;
-  }
-  return { result, height: row * 128 - 4 };
-}
-
-function connector(from: Position, to: Position, compact: boolean, backwards: boolean) {
-  const { x, y } = from;
-  const width = compact ? 40 : 55;
-  const height = compact ? 46 : 28;
-  if (from === to) return `M${x + width} ${y + 12} c62 12 62 -57 1 -27`;
-  if (y === to.y) {
-    const sign = Math.sign(to.x - x);
-    if (!backwards && Math.abs(to.x - x) <= 201)
-      return `M${x + sign * width} ${y} H${to.x - sign * (width + 2)}`;
-    const side = backwards ? -1 : 1;
-    const start = x + sign * 20;
-    const end = to.x - sign * 20;
-    return [
-      `M${start} ${y + side * height} v${side * 8}`,
-      `q0 ${side * 16} ${sign * 16} ${side * 16} H${end - sign * 16}`,
-      `q${sign * 16} 0 ${sign * 16} ${-side * 16} v${-side * 6}`,
-    ].join(' ');
-  }
-  const direction = Math.sign(to.y - y);
-  const start = y + direction * height;
-  const end = to.y - direction * (height + 2);
-  if (x === to.x) return `M${x} ${start} V${end}`;
-  const lane = (y + to.y) / 2 + direction * 6;
-  const finish = to.x + Math.sign(x - to.x) * 16;
-  return `M${x} ${start} C${x} ${lane} ${x} ${lane} ${(x + finish) / 2} ${lane} S${finish} ${lane} ${finish} ${end}`;
-}
 
 function text(content: string, y: number, css: string) {
   const label = svg('text', { y, 'text-anchor': 'middle', class: css });
@@ -245,22 +196,6 @@ function graphNodes(
   });
 }
 
-function labelPosition(from: Position, to: Position, backwards: boolean) {
-  if (from === to) return { x: from.x + 88, y: from.y - 31 };
-  const x = (from.x + to.x) / 2;
-  if (from.y !== to.y) {
-    const vertical = from.x === to.x;
-    return {
-      x: x + (vertical ? 35 : 0),
-      y: (from.y + to.y) / 2 + (vertical ? 5 : Math.sign(to.y - from.y) * 6),
-    };
-  }
-  const span = Math.abs(to.x - from.x);
-
-  const straight = !backwards && span <= 201;
-  return { x, y: from.y + (straight ? -8 : backwards ? -48 : 56) };
-}
-
 function exitText(short: string, active: boolean) {
   return active ? `${short} · 结束` : '结束';
 }
@@ -300,11 +235,9 @@ function responsiveGraph(
     const size = compact ? `${layout.height} 556` : `810 ${layout.height}`;
     graph.setAttribute('viewBox', `0 0 ${size}`);
     graph.classList.toggle('compact', compact);
-    const vertical = 0.7;
     for (const { id, node, box, branch } of nodes) {
-      const { x, y } = layout.result.get(id)!;
-      const position = compact ? [y, x * vertical] : [x, y];
-      node.setAttribute('transform', `translate(${position.join(' ')})`);
+      const { x, y } = project(layout.result.get(id)!, compact);
+      node.setAttribute('transform', `translate(${x} ${y})`);
       branch.setAttribute('transform', compact ? 'translate(38 -21)' : 'translate(47 -21)');
       box.setAttribute('x', compact ? '-46' : '-55');
       box.setAttribute('width', compact ? '92' : '110');
@@ -315,16 +248,14 @@ function responsiveGraph(
         const offset = from.y === 50 ? 0 : from.x === 88 ? -37 : -57;
         part.textContent = exitText(short, !compact && line.classList.contains('wf-outgoing'));
         const position = compact
-          ? [from.y + 28, from.x * vertical - 35]
+          ? [from.y + 28, from.x * compactScale - 35]
           : [from.x + offset, from.y - 36];
         part.setAttribute('transform', `translate(${position.join(' ')})`);
       } else {
-        if (label) {
-          const { x, y } = labelPosition(from, to, backwards);
-          label.setAttribute('transform', `translate(${x} ${y})`);
-        }
-        part.setAttribute('d', connector(from, to, compact, backwards));
-        part.setAttribute('transform', compact ? `matrix(0 ${vertical} 1 0 0 0)` : '');
+        const { path, caption } = connector(from, to, compact, backwards);
+        part.setAttribute('d', path);
+        part.setAttribute('transform', compact ? `matrix(0 ${compactScale} 1 0 0 0)` : '');
+        label?.setAttribute('transform', `translate(${caption.x} ${caption.y})`);
       }
     }
   }

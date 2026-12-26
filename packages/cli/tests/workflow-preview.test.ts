@@ -3,6 +3,7 @@ import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import { expect, it, vi } from 'vitest';
 import { topology, type WorkflowMap } from '../src/analysis/workflow-map.js';
 import { displayLabel, presetBindings } from '../src/templates/inspection.js';
+import { connector, positions, project } from '../src/web/ui/workflow-layout.js';
 import { describeNode, inactiveRoute, routeInfo } from '../src/web/ui/workflow-node.js';
 import { mermaid, previewBranches, previewFocus, visits } from '../src/web/ui/workflow-path.js';
 import { previewCatalog } from '../src/web/workflows.js';
@@ -14,6 +15,37 @@ async function workflowPreviews() {
     return { workflow: id, id, definition };
   });
 }
+
+it('keeps the generation caption between its endpoints when transposing the map', async () => {
+  const compiler = (await workflowPreviews()).find(item => item.id === 'compiler-opt')!;
+  const { result, height } = positions(compiler.definition.nodes);
+  const from = result.get('generate')!;
+  const to = result.get('evaluate')!;
+  const { caption } = connector(from, to, true, false);
+  expect(caption.x).toBe(project(from, true).x);
+  expect(caption.x + 28).toBeLessThan(height);
+  expect(caption.y - 11).toBeGreaterThan(project(from, true).y + 28);
+  expect(caption.y + 4).toBeLessThan(project(to, true).y - 28);
+});
+
+it('keeps captions clear of dense rows, folded links and self loops', () => {
+  const { result, height } = positions(['a', 'b', 'c', 'd', 'e']);
+  const from = result.get('b')!;
+  const to = result.get('c')!;
+  const dense = connector(from, to, false, false);
+  expect(dense.caption.y - 11).toBeGreaterThan(from.y + 28);
+  for (const target of ['a', 'b', 'e']) {
+    const { caption } = connector(from, result.get(target)!, true, target === 'a');
+    expect(caption.x - 22).toBeGreaterThan(0);
+    expect(caption.x + 22).toBeLessThan(height);
+    for (const node of result.values()) {
+      const { x, y } = project(node, true);
+      const clear =
+        Math.abs(caption.x - x) > 46 + 22 || caption.y + 4 < y - 28 || caption.y - 11 > y + 28;
+      expect(clear).toBe(true);
+    }
+  }
+});
 
 it('gets worker roles, named routes and public state fields from all compiled definitions', async () => {
   const catalog = await workflowPreviews();

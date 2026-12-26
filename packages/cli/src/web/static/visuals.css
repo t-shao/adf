@@ -261,7 +261,7 @@
 }
 .wf-map .wf-route-label { display:none; font-size:12px; stroke:none; }
 .wf-map .wf-route-label rect { fill:var(--paper); }
-.wf-map:not(.compact) .wf-outgoing .wf-route-label { display:block; }
+.wf-map .wf-outgoing .wf-route-label { display:block; }
 .wf-flow:not(.wf-definition) .wf-other:not(.wf-actual-edge) :is(.wf-route-label,.wf-exit) {
   fill:var(--quiet);
   font-weight:500;
