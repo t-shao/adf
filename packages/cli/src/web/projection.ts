@@ -1,9 +1,9 @@
 import { computeCanonicalDigest as digest } from '@adf/kernel';
-import { commandRunner, generatorIds, reviewAgent } from '@adf/runtime/host';
+import { commandRunner, evaluationRunner, generatorIds, reviewAgent } from '@adf/runtime/host';
 import { metricUnit, outcome } from '../analysis/model.js';
 import { historyTrend } from '../analysis/trend.js';
-import { templateInput } from '../templates/assets.js';
-import { presetBindings } from '../templates/inspection.js';
+import { TemplateAssets, templateInput } from '../templates/assets.js';
+import { presetBindings, runBindings } from '../templates/inspection.js';
 import { finalGeneration, parseWorkflowTemplate } from '../templates/registry.js';
 import { choice, object } from '../templates/validation.js';
 import {
@@ -11,8 +11,11 @@ import {
   type WorkflowInspector,
   workflowOutputs,
 } from '../workflow-host.js';
+import { publicReview } from '../workflows/execution.js';
+import type { WorkflowRegistry } from '../workflows/registry.js';
 import { type Profile, profileFiles } from '../workspace.js';
 import type { Comparison, Grants, Preset, Review, RunDetail, RunSummary } from './contracts.js';
+import { matchedObservations } from './observations.js';
 
 function experience({ memory, memoryActivity }: WorkflowHostStatus) {
   if (!memory || !memoryActivity) return;
@@ -41,8 +44,8 @@ export function inspectorSnapshot(status: WorkflowHostStatus) {
     ...(status.nextStage ? { nextStage: status.nextStage } : {}),
     pendingApproval: 'approval' in status && Boolean(status.approval),
     ...('winner' in status && status.winner ? { score: status.winner.score } : {}),
-    outputs: workflowOutputs(status).map(({ kind, ref }) => ({
-      label: labels[kind],
+    outputs: workflowOutputs(status).map(({ kind, ref, name }) => ({
+      label: name ?? labels[kind],
       digest: ref.digest,
     })),
   };
@@ -52,6 +55,8 @@ export function availableApproval(status: WorkflowHostStatus): Review | undefine
   if (!('approval' in status) || !status.approval?.id) return undefined;
   const { id, diagnosis, value } = status.approval;
   if (diagnosis) return { approval: id, diagnosis: diagnosis.digest };
+  if (value && typeof value === 'object' && 'kind' in value && value.kind === 'workflow_review')
+    return { approval: id, request: publicReview(value) };
   const runner = reviewAgent(value);
   if (!runner) return undefined;
   const preview = value as Record<string, unknown>;
@@ -92,23 +97,58 @@ export function availableApproval(status: WorkflowHostStatus): Review | undefine
   };
 }
 
-function presetMetadata(source: string) {
-  const { raw, kind, maxIterations, template } = parseWorkflowTemplate(source);
+// A preset describes ports and grants only. Local file references are opaque
+// during listing and are resolved to real bytes only by the admission path.
+class PresetAssets extends TemplateAssets {
+  override input(value: unknown, field: string) {
+    const { path } = templateInput(value, field);
+    return path === undefined ? super.input(value, field) : digest(['preset-file', field, path]);
+  }
+}
+
+function presetMetadata(source: string, workflows?: WorkflowRegistry) {
+  const { raw, kind, maxIterations, template } = parseWorkflowTemplate(source, workflows);
+  const input = templateInput(raw.input, 'input');
+  if ('id' in template) {
+    const releases = new Set<string>();
+    const assets = new PresetAssets({ registerRelease: role => releases.add(role) });
+    const steps = template.build(raw, assets);
+    const roles = Object.entries(steps.nodes)
+      .filter(([, node]) => node.runner.id !== evaluationRunner.id)
+      .map(([role, node]) => ({
+        runner: node.runner.id,
+        executable: node.config.executable,
+        memory: node.config.memory,
+        release: releases.has(role) ? true : undefined,
+      }));
+    const bindings = runBindings({ steps, maxIterations });
+    return {
+      workflow: steps.id,
+      limit: maxIterations,
+      input,
+      roles,
+      bindings: { ...bindings, source: 'preset' as const },
+    };
+  }
   return {
     workflow: kind,
     bindings: presetBindings(kind, raw, maxIterations),
     limit: maxIterations,
-    input: templateInput(raw.input, 'input'),
+    input,
     roles: template.generators.map(name => object(raw[name], name)),
   };
 }
 
 /** Read only metadata from the owner template. Listing must not open Memory, resolve releases or read inputs. */
-export function describePreset(name: string, profile: Profile): Preset {
+export function describePreset(
+  name: string,
+  profile: Profile,
+  workflows?: WorkflowRegistry,
+): Preset {
   const { title, description } = profile;
   try {
     const { source, revision } = profileFiles(profile);
-    const { workflow, bindings, limit, input, roles } = presetMetadata(source);
+    const { workflow, bindings, limit, input, roles } = presetMetadata(source, workflows);
     const agents = roles.filter(
       role => choice(role.runner, 'runner', generatorIds) !== commandRunner.id,
     );
@@ -152,13 +192,18 @@ function publishedOutputs({ summary, status }: ViewedRun) {
     summary.phase === 'budget_exhausted' ||
     summary.phase === 'target_met';
   return deliver
-    ? workflowOutputs(status).map(({ kind, ref }) => ({ kind, digest: ref.digest }))
+    ? workflowOutputs(status).map(({ kind, ref, name }) => ({
+        kind,
+        digest: ref.digest,
+        ...(name && { name }),
+      }))
     : [];
 }
 
 function comparisonSeries(run: ViewedRun) {
   const history = run.inspection.history;
   if (!history || history.partial) return;
+  if (run.inspection.trend) return run.inspection.trend;
   const outputs = history.rounds?.length ? publishedOutputs(run) : [];
   return historyTrend(run.summary, history, outputs);
 }
@@ -167,7 +212,7 @@ export function detail(run: ViewedRun, grants: Grants): RunDetail {
   const { summary, status, inspection } = run;
   const { releases, executions } = status;
   const outputs = publishedOutputs(run);
-  const trend = historyTrend(summary, inspection.history, outputs);
+  const trend = inspection.trend ?? historyTrend(summary, inspection.history, outputs);
   const memory = experience(status);
   const review =
     grants.decide && summary.phase === 'waiting_approval' ? availableApproval(status) : undefined;
@@ -191,7 +236,10 @@ export function detail(run: ViewedRun, grants: Grants): RunDetail {
       ['pending', 'waiting_approval', 'cancel_requested', 'cancel_needs_recovery'].includes(
         status.status,
       ),
-    canResume: grants.resume && summary.phase === 'interrupted' && Boolean(inspection.next),
+    canResume:
+      grants.resume &&
+      summary.phase === 'interrupted' &&
+      Boolean(inspection.decisionRecorded || inspection.pending || inspection.next),
     ...(review ? { review } : {}),
     ...(memory ? { memory } : {}),
     ...(releases ? { releases } : {}),
@@ -239,16 +287,17 @@ export function compare(left: ViewedRun, right: ViewedRun): Comparison {
   // Runs without an objective can still share measured durations. They
   // never contribute a score delta.
   const overlay = sameObjective || (comparable && !first.objective && !second.objective);
-  const base = overlay && comparisonSeries(left);
-  const other = overlay && comparisonSeries(right);
+  const observations = overlay
+    ? matchedObservations(
+        { metric: left.inspection.metric, trend: comparisonSeries(left) },
+        { metric: right.inspection.metric, trend: comparisonSeries(right) },
+      )
+    : {};
   return {
     left: first,
     right: second,
-    ...(base &&
-      other && {
-        trends: [base, other] as [typeof base, typeof other],
-      }),
+    ...observations,
     same,
-    ...(delta !== undefined && Number.isFinite(delta) ? { delta } : {}),
+    ...(!observations.unmatched && delta !== undefined && Number.isFinite(delta) ? { delta } : {}),
   };
 }

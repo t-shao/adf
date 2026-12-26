@@ -16,7 +16,7 @@ function canAct(run: RunSummary, data: Dashboard) {
 
 function nextStep(run: RunSummary, data: Dashboard) {
   const write = data.access === 'write';
-  const stage = run.stage && steps[run.stage];
+  const stage = run.activity ?? (run.stage && steps[run.stage]);
   const state = outcome(run);
   if (run.phase === 'waiting_approval') {
     const reason =

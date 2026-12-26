@@ -137,9 +137,13 @@ export class WorkflowTrace {
     this.names = new Set(graph.nodes);
   }
 
-  static async open(compiled: Compiled, publicRoutes: readonly string[] = []) {
+  static async open(
+    compiled: Compiled,
+    publicRoutes: readonly string[] = [],
+    nodeLabels?: Readonly<Record<string, string>>,
+  ) {
     try {
-      return new WorkflowTrace(topology(await compiled.getGraphAsync(), publicRoutes));
+      return new WorkflowTrace(topology(await compiled.getGraphAsync(), publicRoutes, nodeLabels));
     } catch {
       // Drawing is optional and must never block a report or approval.
       return undefined;

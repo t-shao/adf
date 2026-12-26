@@ -1,4 +1,4 @@
-import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
+import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import { type BaseCheckpointSaver, Command, type StateSnapshot } from '@langchain/langgraph';
 import type { ReceiptStore } from '../storage/receipt-store.js';
@@ -32,24 +32,104 @@ interface Graph<Input> {
   getStateHistory(config: GraphConfig, options: { limit: number }): AsyncIterable<StateSnapshot>;
 }
 
-function pending(snapshot: StateSnapshot) {
-  const waiting = snapshot.tasks.flatMap(task => task.interrupts);
-  if (waiting.length > 1) throw new Error('Workflow host supports one approval per checkpoint');
-  const gate = waiting[0];
-  if (
-    gate &&
-    (!gate.id ||
-      !gate.value ||
-      typeof gate.value !== 'object' ||
-      Array.isArray(gate.value) ||
-      'decision' in gate.value)
-  )
-    throw new Error('Approval requires an identified request object without a decision');
-  return gate;
+function pending(session: GraphSession, snapshot: StateSnapshot) {
+  const ids = new Set<string>();
+  return snapshot.tasks
+    .flatMap(task => task.interrupts)
+    .map(gate => {
+      if (
+        !gate.id ||
+        ids.has(gate.id) ||
+        !gate.value ||
+        typeof gate.value !== 'object' ||
+        Array.isArray(gate.value) ||
+        'decision' in gate.value
+      )
+        throw new Error('Approval requires an identified request object without a decision');
+      ids.add(gate.id);
+      const receipt = binding(session, gate.value);
+      return {
+        id: gate.id,
+        gate,
+        receipt,
+        decision: session.receipts.readDecision(receipt, gate.id),
+      };
+    });
+}
+
+function currentGate(approvals: ReturnType<typeof pending>) {
+  return approvals.find(item => !item.decision) ?? approvals.at(-1);
 }
 
 function binding(session: GraphSession, value: unknown) {
   return { key: session.runId, inputDigest: digest(value), manifestDigest: session.manifestDigest };
+}
+
+// The saver persists the indexed Command and the task's ordered prefix separately.
+// Only the latter has reached interrupt(). A crash can leave the Command alone.
+async function appliedDecisions(
+  session: GraphSession,
+  checkpointer: BaseCheckpointSaver,
+  config: GraphConfig,
+  snapshot: StateSnapshot,
+) {
+  const tuple = await checkpointer.getTuple(config);
+  const writes = tuple?.pendingWrites?.filter(([, channel]) => channel === '__resume__') ?? [];
+  const tasks = new Map(snapshot.tasks.map(task => [task.id, task]));
+  const pendingIds = new Set(snapshot.tasks.flatMap(task => task.interrupts.map(gate => gate.id)));
+  const indexed = new Map<string, string>();
+  const invalid = () => new Error('Approval requires reconciliation; no action was repeated');
+  for (const [id, , values] of writes) {
+    if (tasks.has(id)) continue;
+    if (!Array.isArray(values) || !values.length) throw invalid();
+    // LangGraph can nest the same indexed answer on redelivery of a Command.
+    for (const answer of values.flat(Infinity)) {
+      if (!answer || typeof answer !== 'object' || !('decision' in answer)) throw invalid();
+      const { decision, ...value } = answer;
+      const recorded = session.receipts.readDecision(binding(session, value), id);
+      if (!recorded || recorded !== decision) throw invalid();
+      indexed.set(id, digest(answer));
+    }
+  }
+  // A completed sibling can retain its last interrupt while another task asks
+  // a second question. Reserve answers for those exact tasks before matching
+  // any historical prefix. Identical prompt text is not a task identity.
+  const applied = new Set<string>();
+  const earlier: string[] = [];
+  const possible = new Map<string, string>();
+  for (const [id, , answers] of writes) {
+    const task = tasks.get(id);
+    if (!task) continue;
+    if (!Array.isArray(answers)) throw invalid();
+    for (const [position, answer] of answers.entries()) {
+      const identity = digest(answer);
+      const current =
+        position === answers.length - 1
+          ? task.interrupts.find(gate => gate.id && indexed.get(gate.id) === identity)?.id
+          : undefined;
+      if (!current) earlier.push(identity);
+      else if (task.result !== undefined || task.error) applied.add(current);
+      else possible.set(current, identity);
+    }
+  }
+  const previous = new Map<string, number>();
+  for (const [id, identity] of indexed) {
+    if (!pendingIds.has(id)) previous.set(identity, (previous.get(identity) ?? 0) + 1);
+  }
+  function consumePrevious(identity: string) {
+    const count = previous.get(identity);
+    if (!count) return false;
+    previous.set(identity, count - 1);
+    return true;
+  }
+  for (const identity of earlier) {
+    if (!consumePrevious(identity)) throw invalid();
+  }
+  for (const [id, identity] of possible) {
+    if (!consumePrevious(identity)) applied.add(id);
+  }
+  if (Array.from(previous.values()).some(count => count > 0)) throw invalid();
+  return applied;
 }
 
 /** A durable decision can precede both the resume write and the next checkpoint. */
@@ -60,31 +140,29 @@ async function resumeCommand(
   snapshot: StateSnapshot,
   request: GraphAction,
 ) {
-  const gate = pending(snapshot);
-  if (request.action === 'decide' && (!gate || gate.id !== request.approval))
+  const approvals = pending(session, snapshot);
+  const current = currentGate(approvals);
+  if (request.action === 'decide' && (!current || current.id !== request.approval))
     throw new RpcFault('stale_conflict', 'Stale approval');
-  if (!gate) return snapshot.next.length ? null : undefined;
-  if (!gate.id) throw new Error('Approval has no interrupt identity');
-  const receipt = binding(session, gate.value);
-  const { receipts } = session;
-  const { decision, claimDecision } = request;
-  if (decision) {
-    if (claimDecision && receipts.readDecision(receipt, gate.id))
+  if (!current) return snapshot.next.length ? null : undefined;
+  if (request.decision) {
+    if (request.claimDecision && current.decision)
       throw new RpcFault('stale_conflict', 'Decision already recorded. Resume the run.');
-    claimDecision?.();
-    receipts.recordDecision(receipt, gate.id, decision);
+    request.claimDecision?.();
+    session.receipts.recordDecision(current.receipt, current.id, request.decision);
+    current.decision = request.decision;
   }
-  const recorded = receipts.readDecision(receipt, gate.id);
-  if (!recorded) return;
-  const response = { ...(gate.value as object), decision: recorded };
-  const tuple = await checkpointer.getTuple(config);
-  const writes = tuple?.pendingWrites?.filter(([, channel]) => channel === '__resume__') ?? [];
-  if (!writes.length)
-    return new Command<Record<string, unknown>, never, never>({ resume: { [gate.id]: response } });
-  const responses = writes.flatMap(([, , values]) => (Array.isArray(values) ? values : [values]));
-  if (!responses.some(value => canonicalJson(value) === canonicalJson(response)))
-    throw new Error('Approval requires reconciliation; no action was repeated');
-  return null;
+  // Parallel interrupts share a superstep. Persist one decision per request and
+  // let LangGraph resume all branches together once every interrupt is answered.
+  if (approvals.some(item => !item.decision)) return;
+  const applied = await appliedDecisions(session, checkpointer, config, snapshot);
+  const resume: Record<string, unknown> = Object.create(null);
+  for (const { id, gate, decision } of approvals) {
+    if (!applied.has(id)) resume[id] = { ...(gate.value as object), decision };
+  }
+  return Object.keys(resume).length
+    ? new Command<Record<string, unknown>, never, never>({ resume })
+    : null;
 }
 
 /** Advance a native compiled graph to its next interrupt or terminal state.
@@ -126,10 +204,9 @@ export async function advanceGraph<Input>(
       snapshot = await graph.getState(config);
     }
   }
-  const gate = pending(snapshot);
-  const decisionRecorded = Boolean(
-    gate?.id && session.receipts.readDecision(binding(session, gate.value), gate.id),
-  );
+  const current = currentGate(pending(session, snapshot));
+  const gate = current?.gate;
+  const decisionRecorded = Boolean(current?.decision);
   return {
     snapshot,
     gate,

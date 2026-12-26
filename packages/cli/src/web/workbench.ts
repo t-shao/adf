@@ -45,7 +45,7 @@ export class Workbench {
     if (histories.length && !(scope instanceof Workspace))
       throw new Error('History registration requires a workspace');
     this.recorded = new RecordedRuns(histories);
-    this.workflows = previewCatalog(previews);
+    this.workflows = previewCatalog([...(scope.workflows?.previews() ?? []), ...previews]);
     this.catalog = new RunCatalog(scope, this.active);
     if (scope instanceof Workspace) {
       this.workspace = scope;
@@ -112,7 +112,7 @@ export class Workbench {
     const presets = profiles
       ? [...profiles]
           .filter(([, profile]) => usesPresetInput(profile))
-          .map(([name, profile]) => describePreset(name, profile))
+          .map(([name, profile]) => describePreset(name, profile, workspace?.workflows))
       : [];
     return {
       single: this.isSingle,
@@ -228,7 +228,7 @@ export class Workbench {
     if (!this.grants.run || !workspace) throw new RpcFault('invalid_params');
     const profile = workspace.profile(name);
     if (!usesPresetInput(profile)) throw new RpcFault('invalid_params');
-    const current = describePreset(name, profile);
+    const current = describePreset(name, profile, workspace?.workflows);
     if (current.revision !== revision) throw new RpcFault('stale_conflict');
     const rerunOf = source === undefined ? undefined : this.catalog.binding(source).runId;
     if (source && !rerunOf) throw new RpcFault('run_not_found');

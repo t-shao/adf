@@ -28,3 +28,18 @@ export async function serveWorkbench(
     typeof host === 'function' || host === undefined ? { submitter: host, plans } : host;
   return serveInspector(args, options);
 }
+
+export type { RatioMetric } from './analysis/paired.js';
+export type { TrendSeries } from './analysis/trend.js';
+export type { TemplateAssets } from './templates/assets.js';
+export { commandNode, copyNode, generatorNode } from './templates/workflow.js';
+export type {
+  RegisteredWorkflow,
+  WorkflowCompletion,
+  WorkflowEvidence,
+  WorkflowInput,
+  WorkflowOperations,
+  WorkflowOutput,
+  WorkflowResources,
+  WorkflowReview,
+} from './workflows/registration.js';

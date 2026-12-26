@@ -67,11 +67,14 @@ class Client:
     connect = open
 
     @classmethod
-    def local(cls, *, workspace, registry=None, executable="adf", max_frame_bytes=DEFAULT_FRAME):
+    def local(cls, *, workspace, registry=None, executable="adf",
+              max_frame_bytes=DEFAULT_FRAME, allow_cancel=False):
         """Connect to an owner registry in a dedicated child process."""
         command = list(executable) if isinstance(executable, (tuple, list)) else [executable]
         registry = Path(registry) if registry is not None else Path(workspace).parent / "registry.json"
         command.extend(["serve-stdio", "--registry", str(registry), "--data-dir", str(workspace)])
+        if allow_cancel:
+            command.append("--allow-cancel")
         return cls.open(command, {"name": "adf-python", "version": "1", "language": "python"},
                         max_frame_bytes)
 
@@ -116,6 +119,10 @@ class Client:
 
     def status(self, run_id):
         return self.call("workflow.status", {"runId": run_id})
+
+    def cancel(self, run_id):
+        self._require("cancellation", "adf.cancellation/v1")
+        return self.call("workflow.cancel", {"runId": run_id})
 
     def resume(self, run_id):
         return self.call("workflow.resume", {"runId": run_id})

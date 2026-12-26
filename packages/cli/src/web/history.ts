@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import { commonMetrics } from '../analysis/model.js';
-import { pairedReadings, type RatioMetric, ratioMetric } from '../analysis/paired.js';
+import { type RatioMetric, ratioMetric } from '../analysis/paired.js';
 import {
   publicText,
   type RecordedPath,
@@ -13,6 +12,7 @@ import type { TrendSeries } from '../analysis/trend.js';
 import type { WorkflowMap } from '../analysis/workflow-map.js';
 import { isTemplateKind } from '../templates/registry.js';
 import type { Comparison, RunDetail, RunSummary } from './contracts.js';
+import { matchedObservations } from './observations.js';
 
 /** An immutable public recording registered by its authorized host. The
  * private key and matching criteria are never used as paths or sent to a client. */
@@ -126,15 +126,6 @@ export class RecordedRuns {
       left.summary.comparisonGroup !== right.summary.comparisonGroup
     )
       return result;
-    if (left.metric || right.metric) {
-      const paired = left.metric && right.metric && pairedReadings(left.metric, right.metric);
-      if (!paired) return result;
-      result.paired = paired;
-    }
-    if (left.trend && right.trend) {
-      const series: [TrendSeries, TrendSeries] = [left.trend, right.trend];
-      if (commonMetrics(series)?.length) result.trends = series;
-    }
-    return result;
+    return { ...result, ...matchedObservations(left, right) };
   }
 }

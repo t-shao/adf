@@ -105,6 +105,7 @@ function phase({ status, inspection }: Inspected, active: boolean): Phase {
       )
         return inspection.error || !active ? 'interrupted' : 'publishing';
       return status.status;
+    case 'completed':
     case 'verified':
     case 'no_valid_candidate':
     case 'rejected':
@@ -135,8 +136,13 @@ export function summarize(
       : !status.task && (current === 'verified' || ('consumed' in status && status.consumed))
         ? 'delivered'
         : undefined;
+  const metrics = 'delivery' in status ? status.delivery?.metrics : undefined;
   const score =
-    'winner' in status && Number.isFinite(status.winner?.score) ? status.winner?.score : undefined;
+    'winner' in status && Number.isFinite(status.winner?.score)
+      ? status.winner?.score
+      : objective
+        ? metrics?.[objective.metric]
+        : undefined;
   const comparisonGroup =
     status.task?.reproducible !== false &&
     objective &&
@@ -187,6 +193,8 @@ export function summarize(
     status.consumed
       ? { metrics: status.winner.evaluation.metrics }
       : {}),
+    ...(metrics && { metrics }),
+    ...(inspection.activity && { activity: inspection.activity }),
     workflow: status.workflow,
     phase: current,
     ...(delivery ? { delivery } : {}),
@@ -306,6 +314,7 @@ export class RunCatalog {
           'waiting_approval',
           'target_met',
           'budget_exhausted',
+          'completed',
           'verified',
           'cancelled',
           'no_valid_candidate',

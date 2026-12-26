@@ -30,6 +30,7 @@ import {
   type TaskRequest,
   taskSummary,
 } from './task-request.js';
+import { parseWorkflowTemplate } from './templates/registry.js';
 import { object, string } from './templates/validation.js';
 import {
   assertAuthority,
@@ -39,6 +40,8 @@ import {
   taskDefinition,
 } from './workflow-definition.js';
 import { executeWorkflowHost, historicalPoint, WorkflowInspector } from './workflow-host.js';
+import { type RegisteredWorkflow, workflowId } from './workflows/registration.js';
+import { WorkflowRegistry } from './workflows/registry.js';
 
 export interface ArchivedRun {
   readonly workflow: string;
@@ -50,11 +53,21 @@ export interface ArchivedRun {
 
 /** Owner-only projection. The archive stays open for the duration of the callback. */
 export async function withRunArchive<T>(
-  request: { registry: string; dataDir: string; runId: string },
+  request: {
+    registry: string;
+    dataDir: string;
+    runId: string;
+    workflows?: readonly RegisteredWorkflow[];
+  },
   project: (archive: RunArchive, run: ArchivedRun) => T | Promise<T>,
 ): Promise<T> {
   const { registry, dataDir, runId } = request;
-  const workspace = new Workspace(dataDir, registry, false);
+  const workspace = new Workspace(
+    dataDir,
+    registry,
+    false,
+    new WorkflowRegistry(request.workflows),
+  );
   const { owner, name } = workspace.binding(runId);
   if (!owner.publishEvidence) throw new RpcFault('invalid_params');
   return new WorkflowInspector().withArchive(owner, (archive, { manifest }) => {
@@ -62,7 +75,7 @@ export async function withRunArchive<T>(
     if (!task?.evidence || task.profile !== name) throw new RpcFault('stale_conflict');
     const rerunOf = workspace.rerunSource(runId, name);
     return project(archive, {
-      workflow: workflow.steps.kind,
+      workflow: workflowId(workflow.steps),
       task: taskSummary(task),
       ...(rerunOf && { rerunOf }),
       ...(workflow.releases && { releases: workflow.releases }),
@@ -154,10 +167,15 @@ export class Workspace {
   private readonly lockPath: string;
 
   /** Only the first opener builds the catalog. Never wait on an execution or an RPC session. */
-  static async open(directory: string, registry: string, initialize: boolean) {
+  static async open(
+    directory: string,
+    registry: string,
+    initialize: boolean,
+    workflows?: WorkflowRegistry,
+  ) {
     for (let retry = 0; ; retry++) {
       try {
-        return new Workspace(directory, registry, initialize);
+        return new Workspace(directory, registry, initialize, workflows);
       } catch (error) {
         if (
           !(error instanceof RpcFault) ||
@@ -174,6 +192,7 @@ export class Workspace {
     directory: string,
     private readonly registry: string,
     initialize: boolean,
+    readonly workflows = new WorkflowRegistry(),
   ) {
     this.currentProfiles();
     const requested = resolve(directory);
@@ -230,7 +249,7 @@ export class Workspace {
       if (!current?.task || name !== manifest.profile)
         throw new RpcFault('stale_conflict', 'Workflow registration was withdrawn');
       const { description } = taskDefinition(
-        { ...current, task: current.task },
+        { ...current, task: current.task, workflows: this.workflows },
         cache,
         manifest.authority ? 'scope' : undefined,
       );
@@ -313,6 +332,7 @@ export class Workspace {
         runId,
         checkTask: this.authority(name),
         publishEvidence: Boolean(task?.evidence),
+        workflows: this.workflows,
       },
     };
   }
@@ -424,7 +444,7 @@ export class WorkspaceWriter {
       );
     const prepared = profile.task
       ? prepareTask(
-          { ...profile, task: profile.task },
+          { ...profile, task: profile.task, workflows: this.workspace.workflows },
           fork
             ? {
                 fork: fork.request,
@@ -437,6 +457,7 @@ export class WorkspaceWriter {
       : undefined;
     const checkTask = this.workspace.authority(name);
     if (prepared) checkTask(prepared.task);
+    else parseWorkflowTemplate(source, this.workspace.workflows);
     const claim = this.claim(binding);
     if (claim?.state === 'completed') return claim.result as Submission;
     if (claim?.state !== 'new')
@@ -458,6 +479,7 @@ export class WorkspaceWriter {
     }
     const status = await executeWorkflowHost({
       action: 'run',
+      workflows: this.workspace.workflows,
       expectedProfile,
       ...(prepared ? { prepared, checkTask } : {}),
       runId,
