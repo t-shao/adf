@@ -29,11 +29,11 @@ export function project(point: Position, compact: boolean) {
   return compact ? { x: point.y, y: point.x * compactScale } : point;
 }
 
-// On a long edge the midpoint can line up with another node. Use the
-// first gap instead. The densest compact row has a 105px pitch.
+// Use the last gap on a long detour. The first may contain a self-loop,
+// and the midpoint can line up with another node.
 function compactGap(from: Position, to: Position) {
   const delta = (to.x - from.x) * compactScale;
-  return from.x * compactScale + Math.sign(delta) * Math.min(60, Math.abs(delta) / 2) + 4;
+  return to.x * compactScale - Math.sign(delta) * Math.min(60, Math.abs(delta) / 2) + 4;
 }
 
 // Paths use native row coordinates. Transpose only the caption anchor so
@@ -44,9 +44,16 @@ export function connector(from: Position, to: Position, compact: boolean, backwa
   const height = compact ? 46 : 28;
   const middle = project({ x: (x + to.x) / 2, y: (y + to.y) / 2 }, compact);
   if (from === to) {
+    // Turn around the lower right corner, clear of a vertical next edge.
+    if (compact) {
+      return {
+        path: `M${x + width} ${y + 23} c31 -3 27 47 -24 25`,
+        caption: { x: middle.x + 48, y: middle.y + 53 },
+      };
+    }
     return {
-      path: `M${x + width} ${y + 12} c62 12 62 -57 1 -27`,
-      caption: compact ? { x: middle.x, y: middle.y + 60 } : { x: x + 88, y: y - 31 },
+      path: `M${x + width} ${y + 12} c44 12 44 -57 1 -27`,
+      caption: { x: x + 82, y: y - 36 },
     };
   }
   if (y === to.y) {

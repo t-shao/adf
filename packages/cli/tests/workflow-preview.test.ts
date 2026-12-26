@@ -47,6 +47,16 @@ it('keeps captions clear of dense rows, folded links and self loops', () => {
   }
 });
 
+it('separates retry and next captions when a node can also loop to itself', () => {
+  const { result } = positions([START, 'check', 'next', 'finish', END]);
+  const check = result.get('check')!;
+  for (const compact of [true, false]) {
+    const retry = connector(check, check, compact, false).caption;
+    const next = connector(check, result.get('next')!, compact, false).caption;
+    expect(Math.abs(retry.x - next.x) >= 44 || Math.abs(retry.y - next.y) >= 16).toBe(true);
+  }
+});
+
 it('gets worker roles, named routes and public state fields from all compiled definitions', async () => {
   const catalog = await workflowPreviews();
   const expected = new Map([
