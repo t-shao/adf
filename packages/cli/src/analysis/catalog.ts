@@ -149,8 +149,7 @@ export function summarize(
           inspection.evaluator,
           objective.metric,
           objective.direction,
-          metricUnit({ objective, ...(status.task?.labels && { labels: status.task.labels }) }) ??
-            null,
+          metricUnit(status.task ?? {}, objective.metric) ?? null,
         ]).slice(0, 24)
       : undefined;
   return {

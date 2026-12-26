@@ -2,6 +2,7 @@
 
 import type { Stage } from '../analysis/run.js';
 import type { WorkflowBindings, WorkflowPort } from '../analysis/workflow-bindings.js';
+import type { WorkflowEdge } from '../analysis/workflow-map.js';
 
 interface Presentation {
   name: string;
@@ -114,6 +115,7 @@ export function legacyFeedback(workflow: string | undefined, summary: string) {
 export interface NodeInfo {
   label: string;
   purpose: string;
+  approval?: boolean;
   input: string;
   output: string;
 }
@@ -133,7 +135,11 @@ const ports: Record<Stage, [string, string]> = {
 
 // Labels are presentation hints only. Nodes, branches and reachability come
 // exclusively from the compiled LangGraph definition.
-export function nodeInfo(workflow: string, id: string): NodeInfo {
+export function nodeInfo(
+  workflow: string,
+  id: string,
+  outputs?: readonly WorkflowPort[],
+): NodeInfo {
   if (id === '__start__')
     return {
       label: '开始',
@@ -150,8 +156,20 @@ export function nodeInfo(workflow: string, id: string): NodeInfo {
     };
   if (workflowInfo(workflow).stages.includes(id as Stage)) {
     const stage = id as Stage;
-    const [input, output] = ports[stage];
-    return { label: steps[stage], purpose: explanations[stage], input, output };
+    const [input, defaultOutput] = ports[stage];
+    const output =
+      stage === 'verify' && outputs
+        ? outputs.some(port => port.name === 'regression')
+          ? '验证结论、回归记录'
+          : '验证结论（pass / reject）'
+        : defaultOutput;
+    return {
+      label: steps[stage],
+      purpose: explanations[stage],
+      input,
+      output,
+      ...(stage === 'review' && { approval: true }),
+    };
   }
   return { label: id, purpose: '由工作流定义的节点。', input: '流程状态', output: '状态更新' };
 }
@@ -172,6 +190,16 @@ export const branchLabels: Record<string, readonly [short: string, condition: st
   next_round: ['继续迭代', '本轮未达到停止阈值且仍有预算'],
   deliver_winner: ['交付', '达到目标，或预算耗尽且有有效候选'],
 };
+
+export function templateRoute(
+  workflow: string,
+  { source, conditional, route }: WorkflowEdge,
+): readonly [string, string] | undefined {
+  if (!workflowInfo(workflow).stages.includes(source as Stage)) return;
+  if (conditional)
+    return route && Object.hasOwn(branchLabels, route) ? branchLabels[route] : undefined;
+  if (source === 'evaluate') return ['完成评测', '包括硬性检查未通过的轮次，由选优节点判断资格'];
+}
 
 export interface Contract {
   runner?: string;

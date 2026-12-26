@@ -1,9 +1,9 @@
 import type { WorkerBinding, WorkflowBindings } from '../../analysis/workflow-bindings.js';
 import type { WorkflowDefinition, WorkflowEdge, WorkflowMap } from '../../analysis/workflow-map.js';
 import {
-  branchLabels,
   type Contract,
   nodeInfo,
+  templateRoute,
   workerContract,
   workflowInfo,
 } from '../../templates/presentation.js';
@@ -46,7 +46,7 @@ function engineFor(
       detail: 'LangGraph 可在同一步向此节点分发多个任务。',
     };
   if (step?.kind === 'interrupt') {
-    if (context.workflow === 'bug-triage' && id === 'review')
+    if (nodeInfo(context.workflow, id).approval)
       return {
         kind: 'human',
         label: '人工审批',
@@ -97,7 +97,6 @@ function engineFor(
 
 export function describeNode(context: MapContext, id: string) {
   const { workflow, bindings, definition } = context;
-  const info = { ...nodeInfo(workflow, id) };
   const step =
     definition.annotations && Object.hasOwn(definition.annotations, id)
       ? definition.annotations[id]
@@ -117,11 +116,7 @@ export function describeNode(context: MapContext, id: string) {
   const branches = definition.edges.filter(
     edge => edge.source === id && edge.conditional && !inactiveRoute(context, edge),
   );
-  if (workflow === 'bug-triage' && id === 'verify') {
-    info.output = outputs.some(port => port.name === 'regression')
-      ? '验证结论、回归记录'
-      : '验证结论（pass / reject）';
-  }
+  const info = nodeInfo(workflow, id, outputs);
   if (!workflowInfo(workflow).stages.length && step) {
     info.input = inputs.map(port => port.name).join('、') || step.reads.join('、') || '未声明';
     info.output = outputs.map(port => port.name).join('、') || step.writes.join('、') || '未声明';
@@ -151,14 +146,11 @@ export function routeInfo(
   edge: WorkflowEdge,
 ): readonly [string, string, 'implicit'?] {
   if (inactiveRoute(context, edge)) return ['未启用', '此分支在当前版本未启用'];
-  const known = workflowInfo(context.workflow).stages.some(stage => stage === edge.source);
-  if (edge.conditional && known && edge.route && Object.hasOwn(branchLabels, edge.route))
-    return branchLabels[edge.route]!;
+  const label = templateRoute(context.workflow, edge);
+  if (label) return label;
   if (edge.conditional) return ['按条件', edge.route ?? '由工作流状态决定'];
   if (context.definition.annotations?.[edge.source]?.kind === 'parallel')
     return ['汇合', '本步任务完成后进入下一步', 'implicit'];
-  if (context.workflow === 'compiler-opt' && edge.source === 'evaluate')
-    return ['完成评测', '包括硬性检查未通过的轮次，由选优节点判断资格'];
   if (edge.target === '__end__') return ['结束', '此节点完成后结束执行', 'implicit'];
   return ['直接', '当前节点完成后进入下一步', 'implicit'];
 }

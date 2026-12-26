@@ -1,36 +1,31 @@
-import type { TrendGroup, TrendMetric, TrendPoint } from '../../analysis/trend.js';
+import type { TrendMetric, TrendPoint, TrendSeries } from '../../analysis/trend.js';
 import { bindPoint, tickIndexes, tickLabels } from './chart.js';
 import { el, svg } from './elements.js';
 import { metricValue, readingOf } from './measurements.js';
 
-export type Stage = TrendPoint['stage'];
-export type Column = { stage: Stage; points: (TrendPoint | undefined)[] };
+export type Column = { round: number; points: (TrendPoint | undefined)[] };
 
-export function stageName(stage: Stage, prefix: string) {
-  if (stage === 'baseline') return '基线';
-  if (stage === 'verify') return '独立复测';
-  return prefix ? `${prefix}${stage}` : `第 ${stage} 轮`;
+export function roundName(round: number) {
+  return `第 ${round} 轮`;
 }
 
-function description(point: TrendPoint | undefined, metric: TrendMetric, total?: number) {
+function description(point: TrendPoint | undefined, metric: TrendMetric) {
   if (!point) return '该轮未运行';
   const value = readingOf(point, metric);
-  const measured = value == null ? '无有效读数' : metricValue(metric, value, total);
+  const measured = value == null ? '无有效读数' : metricValue(metric, value);
   return [measured, point.selected && value !== undefined && '选中', point.note]
     .filter(Boolean)
     .join(' · ');
 }
 
-/** Align by generation number. Verification has its own column even when the
- * two searches ended at different iterations. No carry-forward or interpolation. */
-export function alignTrend(groups: TrendGroup[]): Column[] {
-  const lookups = groups.map(group => new Map(group.points.map(point => [point.stage, point])));
-  const stages = new Set(lookups.flatMap(lookup => [...lookup.keys()]));
-  const order = (stage: Stage) =>
-    stage === 'baseline' ? -Infinity : stage === 'verify' ? Infinity : stage;
-  return [...stages]
-    .sort((left, right) => order(left) - order(right))
-    .map(stage => ({ stage, points: lookups.map(lookup => lookup.get(stage)) }));
+// Align by recorded round, leaving holes when one run ends earlier or
+// lacks a measurement. Never carry a previous score forward.
+export function alignTrend(series: Pick<TrendSeries, 'points'>[]): Column[] {
+  const lookups = series.map(item => new Map(item.points.map(point => [point.round, point])));
+  const rounds = new Set(lookups.flatMap(lookup => [...lookup.keys()]));
+  return [...rounds]
+    .sort((left, right) => left - right)
+    .map(round => ({ round, points: lookups.map(lookup => lookup.get(round)) }));
 }
 
 // Keep ordinary axes readable without expanding a near-tie into a zero-based scale.
@@ -58,18 +53,9 @@ function numericTicks(minimum: number, maximum: number) {
   return ticks;
 }
 
-function countTicks(total: number) {
-  const intervals = [4, 5, 3].find(count => total % count === 0);
-  if (!intervals) return tickIndexes(total + 1);
-  return Array.from({ length: intervals + 1 }, (_, index) => (index * total) / intervals);
-}
-
-export function trendScale(values: number[], format?: TrendMetric['format'], total?: number) {
+export function trendScale(values: number[]) {
   if (!values.length) return { ticks: [], labels: [], y: (_value: number) => 99 };
-  const ticks =
-    format === 'count' && total && values.every(value => value >= 0 && value <= total)
-      ? countTicks(total)
-      : numericTicks(Math.min(...values), Math.max(...values));
+  const ticks = numericTicks(Math.min(...values), Math.max(...values));
   const minimum = ticks[0]!;
   const maximum = ticks.at(-1)!;
   // Normalize signed objectives before subtracting to avoid +/-MAX_VALUE overflow.
@@ -77,9 +63,7 @@ export function trendScale(values: number[], format?: TrendMetric['format'], tot
   const low = minimum / factor;
   const span = maximum / factor - low;
   const y = (value: number) => (span === 0 ? 99 : 171 - ((value / factor - low) / span) * 145);
-  const labels = tickLabels(format === 'percent' ? ticks.map(value => value * 100) : ticks);
-  const suffix = format === 'speedup' ? '×' : format === 'percent' ? '%' : '';
-  return { y, ticks, labels: labels.map(label => label + suffix) };
+  return { y, ticks, labels: tickLabels(ticks) };
 }
 
 function label(x: string | number, y: number, text: string, css: string) {
@@ -92,8 +76,6 @@ function mark(x: string, y: number, point: TrendPoint, missing: boolean) {
   const spot = svg('svg', { x, y, width: 1, height: 1, overflow: 'visible' });
   if (missing) {
     spot.append(svg('path', { d: 'M-4 -4 L4 4 M-4 4 L4 -4', class: 'wf-missing' }));
-  } else if (point.stage === 'verify') {
-    spot.append(svg('path', { d: 'M0 -7 L7 0 0 7 -7 0 Z', class: 'wf-verification' }));
   } else {
     if (point.selected) spot.append(svg('circle', { r: 8, class: 'wf-chosen' }));
     spot.append(svg('circle', { r: 4, class: 'wf-observation' }));
@@ -101,14 +83,12 @@ function mark(x: string, y: number, point: TrendPoint, missing: boolean) {
   return spot;
 }
 
-function plotArea(columns: Column[], metric: TrendMetric, target: number | null, total?: number) {
+function plotArea(columns: Column[], metric: TrendMetric, target: number | null) {
   const values = columns.flatMap(column =>
     column.points.flatMap(point => readingOf(point, metric) ?? []),
   );
   const { y, ticks, labels } = trendScale(
     values.length && target !== null ? [...values, target] : values,
-    metric.format,
-    total,
   );
   const graph = svg('svg', {
     width: '100%',
@@ -130,17 +110,6 @@ function plotArea(columns: Column[], metric: TrendMetric, target: number | null,
       svg('line', { x1: 0, x2: '100%', y1: y(target), y2: y(target), class: 'wf-threshold' }),
     );
   }
-  if (columns.length > 1 && columns.at(-1)?.stage === 'verify') {
-    graph.append(
-      svg('line', {
-        x1: `${100 - spacing / 2}%`,
-        x2: `${100 - spacing / 2}%`,
-        y1: 9,
-        y2: 221,
-        class: 'wf-divider',
-      }),
-    );
-  }
   const selected = svg('line', { y1: 12, y2: 198, class: 'wf-cursor' });
   graph.append(selected);
   return { graph, x, y, spacing, selected };
@@ -160,13 +129,7 @@ function drawSeries(
     const value = readingOf(point, metric);
     const last = columns[index - 1]?.points[series];
     const prior = readingOf(last, metric);
-    const previous = last?.stage === 'baseline' ? 0 : last?.stage;
-    if (
-      value != null &&
-      prior != null &&
-      typeof previous === 'number' &&
-      point.stage === previous + 1
-    ) {
+    if (value != null && prior != null && last && point.round === last.round + 1) {
       path.append(svg('line', { x1: x(index - 1), y1: y(prior), x2: x(index), y2: y(value) }));
     }
     const height = value == null ? 192 : y(value);
@@ -182,9 +145,9 @@ function watchLabels(graph: SVGSVGElement, labels: SVGTextElement[]) {
   new ResizeObserver(() => {
     const frame = graph.getBoundingClientRect();
     if (!frame.width) return;
-    const occupied = [
-      ...graph.querySelectorAll('.wf-observation,.wf-missing,.wf-verification,.wf-chosen'),
-    ].map(node => node.getBoundingClientRect());
+    const occupied = [...graph.querySelectorAll('.wf-observation,.wf-missing,.wf-chosen')].map(
+      node => node.getBoundingClientRect(),
+    );
     for (const caption of labels) {
       const box = caption.getBoundingClientRect();
       const visible =
@@ -205,20 +168,14 @@ function watchLabels(graph: SVGSVGElement, labels: SVGTextElement[]) {
 
 interface PlotSettings {
   metric: TrendMetric;
-  prefix: string;
   target: number | null;
-  initial: Stage;
+  initial: number;
   names: string[];
-  total: number | undefined;
 }
 
 type PlotArea = ReturnType<typeof plotArea>;
 
-function selectedLabels(
-  { graph, x, y }: PlotArea,
-  columns: Column[],
-  { metric, prefix, total }: PlotSettings,
-) {
+function selectedLabels({ graph, x, y }: PlotArea, columns: Column[], { metric }: PlotSettings) {
   // Direct labels belong to the measured points. Keep the legend descriptive.
   const labels: SVGTextElement[] = [];
   for (const [index, column] of columns.entries()) {
@@ -232,7 +189,7 @@ function selectedLabels(
       const caption = label(
         x(index),
         y(value) + (valley ? 26 : -15),
-        `${stageName(column.stage, prefix)} · ${metricValue(metric, value, total)}`,
+        `${roundName(column.round)} · ${metricValue(metric, value)}`,
         `wf-pin-label wf-series-${series}`,
       );
       caption.setAttribute(
@@ -254,7 +211,7 @@ function selectedLabels(
 function columnControls(
   { x, spacing }: PlotArea,
   columns: Column[],
-  { metric, names, total, prefix }: PlotSettings,
+  { metric, names }: PlotSettings,
   choose: (index: number, preview?: boolean) => void,
   activate?: (point: TrendPoint) => void,
 ) {
@@ -262,24 +219,18 @@ function columnControls(
   const ticksToKeep = tickIndexes(columns.length);
   for (const [index, column] of columns.entries()) {
     const text = column.points.map(
-      (point, series) =>
-        (names.length > 1 ? `${names[series]} ` : '') + description(point, metric, total),
+      (point, series) => (names.length > 1 ? `${names[series]} ` : '') + description(point, metric),
     );
     const control = svg('g', {
       role: 'button',
       class: 'wf-column',
-      'aria-label': [stageName(column.stage, prefix), ...text].join('，'),
-      'data-stage': column.stage,
+      'aria-label': [roundName(column.round), ...text].join('，'),
+      'data-round': column.round,
     });
     const center = columns.length === 1 ? 50 : spacing * index;
     const left = index === 0 ? 0 : center - spacing / 2;
     const right = index === columns.length - 1 ? 100 : center + spacing / 2;
-    const caption =
-      typeof column.stage === 'number'
-        ? `${prefix}${column.stage}`
-        : column.stage === 'verify'
-          ? '复测'
-          : '基线';
+    const caption = String(column.round);
     const sparse = ticksToKeep.includes(index);
     if (sparse || columns.length <= 20) {
       control.append(label(x(index), 218, caption, sparse ? 'wf-step' : 'wf-step wf-minor'));
@@ -313,8 +264,8 @@ export function plot(
   show: (column: Column, preview: boolean) => void,
   activate?: (point: TrendPoint) => void,
 ) {
-  const { metric, target, initial, total, names } = settings;
-  const area = plotArea(columns, metric, target, total);
+  const { metric, target, initial, names } = settings;
+  const area = plotArea(columns, metric, target);
   const { graph, x, selected } = area;
   for (const series of names.keys()) drawSeries(area, columns, metric, series);
   selectedLabels(area, columns, settings);
@@ -336,12 +287,12 @@ export function plot(
   }
   graph.append(...controls);
   graph.onpointerleave = () => choose(pinned, true);
-  const position = columns.findIndex(column => column.stage === initial);
+  const position = columns.findIndex(column => column.round === initial);
   choose(position < 0 ? columns.length - 1 : position);
   return {
     canvas: el('div', 'wf-canvas', graph),
-    select(stage: Stage) {
-      const index = columns.findIndex(column => column.stage === stage);
+    select(round: number) {
+      const index = columns.findIndex(column => column.round === round);
       if (index >= 0) choose(index);
     },
   };

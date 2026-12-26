@@ -1,10 +1,14 @@
+import { taskNode } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
 import { visitAncestry } from '../src/analysis/checkpoint-history.js';
 import { historyTrend, rounds } from '../src/analysis/trend.js';
 import { WorkflowTrace } from '../src/analysis/workflow-map.js';
+import { inputIdentity } from '../src/task-request.js';
+import { TemplateAssets } from '../src/templates/assets.js';
+import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { inputName, materialName, nodeInfo, roleName } from '../src/templates/presentation.js';
-import { finalGeneration } from '../src/templates/registry.js';
+import { finalGeneration, templateBindings } from '../src/templates/registry.js';
 import type { Experience, RunDetail, StepEvidence } from '../src/web/contracts.js';
 import { compare, detail, summarize, type ViewedRun } from '../src/web/projection.js';
 import { tickIndexes, tickLabels } from '../src/web/ui/chart.js';
@@ -121,33 +125,18 @@ it('projects the observed LangGraph path without counting a pending approval or 
   expect(await WorkflowTrace.open(failed)).toBeUndefined();
 });
 
-it('aligns unequal searches by iteration and keeps independent verification separate', () => {
-  const options = { scene: null, total: 32, threshold: 0.8 };
-  const first = { stage: 1, metrics: null };
-  const last = { stage: 'verify' as const, metrics: null };
-  const third = { stage: 3, metrics: null };
-  const columns = alignTrend([
-    { ...options, points: [first, last] },
-    { ...options, points: [first, third, last] },
-  ]);
-  expect(columns.map(column => column.stage)).toEqual([1, 3, 'verify']);
+it('aligns unequal searches by the actual round, with no carry forward', () => {
+  const first = { round: 1, metrics: null };
+  const third = { round: 3, metrics: null };
+  const columns = alignTrend([{ points: [first] }, { points: [first, third] }]);
+  expect(columns.map(column => column.round)).toEqual([1, 3]);
   expect(columns[1]?.points).toEqual([undefined, third]);
-  expect(columns[2]?.points).toEqual([last, last]);
-  const scale = trendScale([0, 0], 'count', 32);
-  expect(scale.ticks.every(Number.isInteger)).toBe(true);
-  expect(scale.y(0)).toBeGreaterThan(scale.y(32));
-  const close = trendScale([0.99543, 0.99894, 1], 'speedup', 32);
-  expect(new Set(close.labels).size).toEqual(close.ticks.length);
 });
 
-it('uses legible scales for ratios, integer case counts and near ties', () => {
-  const speed = trendScale([1, 0.995, 11.524, 11.52], 'speedup');
-  expect(speed.labels).toEqual(['0×', '3×', '6×', '9×', '12×']);
-  const rate = trendScale([0.0576, 0.5888, 0.8], 'percent');
-  expect(rate.labels).toEqual(['0%', '20%', '40%', '60%', '80%']);
-  expect(trendScale([0], 'count', 32).ticks).toEqual([0, 8, 16, 24, 32]);
-  expect(trendScale([0], 'count', 7).ticks).toEqual([0, 1, 3, 4, 6, 7]);
-  const tied = trendScale([1, 1 + Number.EPSILON], 'speedup');
+it('keeps axis labels legible for near ties and zero', () => {
+  const close = trendScale([0.99543, 0.99894, 1]);
+  expect(new Set(close.labels).size).toEqual(close.ticks.length);
+  const tied = trendScale([1, 1 + Number.EPSILON]);
   expect(tied.ticks).toEqual([1, 1 + Number.EPSILON]);
   expect(tied.labels[0]).not.toBe(tied.labels[1]);
   expect(tied.y(1)).toBeGreaterThan(tied.y(1 + Number.EPSILON));
@@ -321,14 +310,10 @@ it('shares trend projections across runs without overlaying incompatible or inco
   const paired = compare(left, right);
   expect(paired.trends?.[1]).toMatchObject({
     metrics: [{ unit: '字节', target: 211, direction: 'minimize' }],
-    groups: [
-      {
-        points: [
-          { metrics: { value: null } },
-          { metrics: { value: 0 }, selected: true },
-          { metrics: { value: null } },
-        ],
-      },
+    points: [
+      { round: 1, metrics: { value: null } },
+      { round: 2, metrics: { value: 0 }, selected: true },
+      { round: 3, metrics: { value: null } },
     ],
   });
   const labels = { bytes: { label: '输出大小', unit: 'KiB' } };
@@ -344,9 +329,14 @@ it('shares trend projections across runs without overlaying incompatible or inco
   expect(
     compare(left, { ...right, inspection: { ...right.inspection, history: partial } }).trends,
   ).toBeUndefined();
-  expect(
-    historyTrend(right.summary, partial)?.groups[0]?.points.some(point => point.selected),
-  ).toBe(false);
+  expect(historyTrend(right.summary, partial)?.points.some(point => point.selected)).toBe(false);
+  const complete = right.inspection.history!;
+  for (const chart of [
+    historyTrend({ ...right.summary, delivery: 'failed' }, complete),
+    historyTrend({ ...right.summary, phase: 'cancelled' }, complete),
+    historyTrend(right.summary, { ...complete, rounds: [] }),
+  ])
+    expect(chart?.points.some(point => point.selected)).toBe(false);
   const scale = trendScale([-Number.MAX_VALUE, 0, Number.MAX_VALUE]);
   expect(scale.ticks.every(value => Number.isFinite(scale.y(value)))).toBe(true);
   expect(scale.y(0)).toBeCloseTo(98.5);
@@ -365,11 +355,11 @@ it('marks a published winner only when the evidence agrees, even with tied score
   ];
   const history = { events, rounds: evidence, partial: false };
   const points = (digest: string) =>
-    historyTrend(summary, history, [{ kind: 'candidate', digest }])?.groups[0]?.points;
+    historyTrend(summary, history, [{ kind: 'candidate', digest }])?.points;
   expect(
     points('published')
       ?.filter(point => point.selected)
-      .map(point => point.stage),
+      .map(point => point.round),
   ).toEqual([2]);
   expect(points('different')?.some(point => point.selected)).toBe(false);
   const inherited = {
@@ -377,9 +367,7 @@ it('marks a published winner only when the evidence agrees, even with tied score
     origin: { mode: 'state' as const, parent: 'old', offset: 3, round: 3 },
   };
   expect(
-    historyTrend(inherited, { events, partial: false })?.groups[0]?.points.some(
-      point => point.selected,
-    ),
+    historyTrend(inherited, { events, partial: false })?.points.some(point => point.selected),
   ).toBe(false);
 });
 
@@ -397,9 +385,9 @@ it('keeps repair timing and shared node names specific to the workflow', () => {
     ],
   });
   expect(chart?.metrics.map(metric => metric.node)).toEqual(['fix', 'verify']);
-  expect(chart?.groups[0]?.points).toEqual([
-    { stage: 1, metrics: { fix: 0, verify: null }, note: '验证未通过' },
-    { stage: 2, metrics: { fix: 43, verify: 37 }, note: '验证通过' },
+  expect(chart?.points).toEqual([
+    { round: 1, metrics: { fix: 0, verify: null }, note: '验证未通过' },
+    { round: 2, metrics: { fix: 43, verify: 37 }, note: '验证通过' },
   ]);
   expect(
     historyTrend(repair, {
@@ -810,4 +798,57 @@ it('keeps the frozen input relation and names only the reported scenario measure
   );
   expect(sourceLabel('Same input. passed.', 'passed.')).toBe('相同输入');
   expect(sourceLabel('Same input. columns=95, offset=0. passed.', 'passed.', metrics)).toBe('来源');
+});
+
+it('separates evaluator bindings in rankings and overlays even when input bytes are identical', () => {
+  const generator = {
+    runner: 'shell-exec',
+    command: { executable: '/bin/cp', args: ['{{input.baseline}}', '{{output.candidate}}'] },
+  };
+  const evalSpec = {
+    metric: 'bytes',
+    direction: 'minimize',
+    aggregation: 'exact',
+    toolchainVersion: 'fixture',
+    compilerArgs: [],
+    verifierExecutable: '/bin/test',
+    verifier: { text: 'check' },
+    testSet: { text: 'sample' },
+    referenceOutput: { text: 'expected' },
+  };
+  const initial = compilerOptExecution({ generator, evalSpec }, new TemplateAssets({}));
+  function bound(id: string, role: 'generate' | 'evaluate') {
+    const file = {
+      roles: [role],
+      name: 'table',
+      entry: false,
+      kind: 'text',
+      mode: 'snapshot',
+      sha256: 'a'.repeat(64),
+      verified: true,
+    } as const;
+    const source = inputIdentity('source', [file]);
+    const { evaluator } = templateBindings({
+      kind: 'compiler-opt',
+      ...initial,
+      generate: taskNode(initial.generate, 'generate', { table: file }),
+      evaluate: taskNode(initial.evaluate, 'evaluate', { table: file }),
+    });
+    const { status, inspection: base } = run(id, 200);
+    const event = { stage: 'evaluate', round: 1, result: 'passed', score: 200 } as const;
+    const inspection = { ...base, source, evaluator, history: { partial: false, events: [event] } };
+    const summary = summarize({ status, inspection }, { id, title: 'run' }, false, 'test-session');
+    return { status, inspection, summary };
+  }
+  const left = bound('left', 'generate');
+  const right = bound('right', 'evaluate');
+  const result = compare(left, right);
+  expect(result.same.source).toBe(true);
+  expect(result.same.evaluator).toBe(false);
+  expect(result.trends).toBeUndefined();
+  expect(result.delta).toBeUndefined();
+  expect(left.summary.comparisonGroup).not.toBe(right.summary.comparisonGroup);
+  const other = bound('other', 'generate');
+  expect(other.summary.comparisonGroup).toBe(left.summary.comparisonGroup);
+  expect(compare(left, other).trends).toHaveLength(2);
 });

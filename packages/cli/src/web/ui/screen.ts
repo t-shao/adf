@@ -233,6 +233,7 @@ export function screenKeys(view: Screen, developer: boolean, activeView: View = 
   const { data, page, run, comparison, diagnosis } = view;
   const { runs, ...settings } = data;
   const rows = JSON.stringify([runs, run?.id, settings]);
+  const canCompare = comparisonAvailable(runs);
   const includesRows = ['compare', 'performance', 'results', 'learning'].includes(page);
   const family =
     run && !data.single
@@ -242,7 +243,7 @@ export function screenKeys(view: Screen, developer: boolean, activeView: View = 
     family,
     frame: JSON.stringify([
       page,
-      (page === 'learning' || page === 'workflows') && view.canonical,
+      (page === 'learning' || page === 'workflows' || (!developer && canCompare)) && view.canonical,
       view.fromResults,
       view.fromResults && run?.id,
       view.fromResults && view.focusRound,
@@ -253,7 +254,7 @@ export function screenKeys(view: Screen, developer: boolean, activeView: View = 
       data.access,
       data.grants,
       data.presets.length > 0,
-      comparisonAvailable(runs),
+      canCompare,
     ]),
     rows,
     content:

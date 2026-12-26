@@ -1,4 +1,4 @@
-import { inheritedWinner, metricUnit, selectedRound } from './model.js';
+import { inheritedWinner, metricUnit, outcome, selectedRound } from './model.js';
 import type { History, RunSummary, StepEvidence } from './run.js';
 
 /** A workflow declares what a measurement means. Only public, finite values
@@ -8,32 +8,20 @@ export interface TrendMetric {
   label: string;
   unit?: string;
   node?: string;
-  format?: 'speedup' | 'percent' | 'count' | 'decimal';
   direction?: 'minimize' | 'maximize';
-  reference?: string;
   target?: number;
-  groupTarget?: boolean;
 }
 
 export interface TrendPoint {
-  stage: 'baseline' | number | 'verify';
+  round: number;
   metrics: Record<string, number | null> | null;
   selected?: boolean;
   note?: string;
 }
 
-export interface TrendGroup {
-  scene: string | null;
-  total?: number;
-  threshold?: number | null;
-  points: TrendPoint[];
-}
-
 export interface TrendSeries {
   metrics: TrendMetric[];
-  groups: TrendGroup[];
-  prefix?: string;
-  node?: string;
+  points: TrendPoint[];
   note?: string;
 }
 
@@ -56,7 +44,7 @@ function repairTrend(history: History): TrendSeries | undefined {
   const points = new Map<number, Duration>();
   for (const event of history.events) {
     if (!event.round || (event.stage !== 'fix' && event.stage !== 'verify')) continue;
-    const point: Duration = points.get(event.round) ?? { stage: event.round, metrics: {} };
+    const point: Duration = points.get(event.round) ?? { round: event.round, metrics: {} };
     point.metrics[event.stage] = event.intervalMs ?? null;
     if (event.stage === 'verify') {
       if (event.result === 'passed') point.note = '验证通过';
@@ -73,7 +61,7 @@ function repairTrend(history: History): TrendSeries | undefined {
   if (!metrics.length) return;
   return {
     metrics,
-    groups: [{ scene: null, points: rows }],
+    points: rows,
     note: '按相邻检查点计时，含排队或审批等待',
   };
 }
@@ -92,7 +80,7 @@ export function historyTrend(
   const scores: TrendPoint[] = [];
   for (const { index, round, value } of rounds(history.events)) {
     scores.push({
-      stage: round,
+      round,
       metrics: { value: value ?? null },
       ...(history.events[index]?.result === 'failed' && { note: '验证未通过' }),
       ...(history.events[index]?.result === 'invalid' && { note: '无效成绩' }),
@@ -104,16 +92,17 @@ export function historyTrend(
   if (!history.partial && run.score !== undefined) {
     // Legacy runs may have only a winning score. Respect the first tie, but
     // never infer a winner for a resumed search from a parent's score.
-    const scoreOnly = !history.rounds?.length && run.origin?.mode !== 'state';
+    const scoreOnly =
+      history.rounds === undefined && run.origin?.mode !== 'state' && outcome(run) === 'delivered';
     const winner = scores.find(
-      point => point.metrics?.value === run.score && (scoreOnly || selected?.round === point.stage),
+      point => point.metrics?.value === run.score && (scoreOnly || selected?.round === point.round),
     );
     if (winner) winner.selected = true;
   }
   return {
-    node: 'evaluate',
     metrics: [
       {
+        node: 'evaluate',
         key: 'value',
         label: label?.label ?? (metric === 'bytes' ? '文件大小' : metric),
         direction,
@@ -121,7 +110,7 @@ export function historyTrend(
         ...(target !== undefined && { target }),
       },
     ],
-    groups: [{ scene: null, points: scores }],
+    points: scores,
     ...(inherited && { note: '沿用历史最佳' }),
   };
 }

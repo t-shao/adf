@@ -275,7 +275,7 @@ export function comparePage(data: Dashboard, result?: Comparison, back?: string)
         : '轮次、经验或运行环境都可能影响结果，无法仅凭这次对比确定原因。',
     ),
   );
-  const trend = comparisonTrend(result.trends, { names });
+  const trend = comparisonTrend(`${left.id}/${right.id}`, names, result.trends);
   page.append(
     selectors,
     el('div', 'comparison', finding),

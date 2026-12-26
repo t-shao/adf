@@ -1,7 +1,25 @@
 import { expect, it } from 'vitest';
 import type { WorkflowDefinition, WorkflowMap } from '../src/analysis/workflow-map.js';
 import { describeNode, observedTargets, routeInfo } from '../src/web/ui/workflow-node.js';
-import { recentDestination } from '../src/web/ui/workflow-path.js';
+import { latestIndex, recentDestination } from '../src/web/ui/workflow-path.js';
+
+it('does not present the previous iteration as a decision on a pending node', () => {
+  const flow: WorkflowMap = {
+    nodes: ['prepare', 'measure'],
+    edges: [
+      { source: 'prepare', target: 'measure', conditional: true },
+      { source: 'measure', target: 'prepare', conditional: true },
+    ],
+    steps: [{ nodes: ['prepare'], observation: 'old' }, { nodes: ['measure'] }],
+    next: ['prepare'],
+    partial: false,
+    paused: true,
+  };
+  expect(recentDestination(flow, 'prepare', 1)).toEqual(['measure']);
+  expect(recentDestination(flow, 'measure', 2)).toEqual(['prepare']);
+  expect(recentDestination(flow, 'prepare', 2)).toEqual([]);
+  expect(latestIndex(flow, 'prepare', 2)).toBe(-1);
+});
 
 it('keeps familiar node names and routes local to their own workflow', () => {
   const route = { source: 'review', target: 'verify', conditional: true, route: 'approved' };
@@ -33,6 +51,28 @@ it('keeps familiar node names and routes local to their own workflow', () => {
   expect(known.inputs).toEqual(worker.inputs);
   expect(known.outputs).toEqual([]);
   expect(known.input).toBe('query');
+});
+
+it('reserves approval and verification semantics for the matching template', () => {
+  const definition: WorkflowDefinition = {
+    nodes: ['review', 'verify'],
+    edges: [],
+    annotations: {
+      review: { kind: 'interrupt', reads: [], writes: [] },
+      verify: { kind: 'worker', role: 'verify', reads: [], writes: [] },
+    },
+  };
+  const repair = { workflow: 'bug-triage', definition };
+  expect(describeNode(repair, 'review').engine.kind).toBe('human');
+  expect(describeNode({ ...repair, workflow: 'external' }, 'review').engine.kind).toBe('interrupt');
+  expect(describeNode(repair, 'verify').output).not.toContain('回归记录');
+  const verify = { runner: 'shell-exec', regression: true };
+  expect(
+    describeNode(
+      { ...repair, bindings: { source: 'preset', workers: { verify }, limit: 1 } },
+      'verify',
+    ).output,
+  ).toContain('回归记录');
 });
 
 it('uses actual agent and port information before template defaults', () => {

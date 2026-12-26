@@ -342,9 +342,9 @@ it('loads both histories via HTTP for a comparable pair without disclosing artif
       { key: 'fix', node: 'fix', label: '修复耗时', unit: 'ms' },
       { key: 'verify', node: 'verify', label: '验证耗时', unit: 'ms' },
     ]);
-    expect(series.groups[0].points).toEqual([
+    expect(series.points).toEqual([
       {
-        stage: 1,
+        round: 1,
         note: '验证通过',
         metrics: { fix: expect.any(Number), verify: expect.any(Number) },
       },
@@ -402,6 +402,8 @@ it('resumes a durable decision after interruption without exposing the old appro
     decisionRecorded: true,
   });
   const single = new Workbench(state.binding(runId).owner, grants);
+  const standalone = await serve(single);
+  expect((await standalone.get('/workflows')).status).toBe(404);
   expect(await single.singleStatus()).not.toHaveProperty('approval');
   expect(await single.read('current', false)).not.toHaveProperty('review');
   const client = await serve(new Workbench(state, grants));
@@ -532,9 +534,9 @@ it('shares the stdio ledger, restricts approval and returns only the verified ru
     ['verify'],
   ]);
   expect(result.flow?.next).toEqual([]);
-  expect(result.trend?.groups[0]?.points).toEqual([
+  expect(result.trend?.points).toEqual([
     {
-      stage: 1,
+      round: 1,
       note: '验证通过',
       metrics: {
         fix: result.history?.events[3]?.intervalMs,

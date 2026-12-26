@@ -8,23 +8,10 @@ export function readingOf(point: TrendPoint | undefined, metric: TrendMetric) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function formatSpeedup(value: number) {
-  const rounded = value.toFixed(3);
-  // A case in the slowdown filter must not appear to exactly match the baseline.
-  if (rounded === '1.000' && value !== 1) {
-    const precise = value.toFixed(5);
-    if (precise !== '1.00000') return `${precise}×`;
-    return value < 1 ? '<1.000×' : '>1.000×';
-  }
-  return `${rounded}×`;
-}
-
-export function metricValue(metric: TrendMetric, value: number, total?: number) {
-  if (metric.format === 'speedup') return formatSpeedup(value);
-  if (metric.format === 'percent') return `${(value * 100).toFixed(2)}%`;
-  if (metric.format === 'count' && total) return `${value} / ${total}`;
-  const text = metric.format === 'decimal' ? value.toFixed(4) : number(value);
-  return [text, metric.unit].filter(Boolean).join(' ');
+export function metricValue(metric: TrendMetric, value: number) {
+  const text = number(value);
+  if (!metric.unit) return text;
+  return metric.unit === '%' ? `${text}%` : `${text} ${metric.unit}`;
 }
 
 export function selector(label: string, options: [string, string][]) {

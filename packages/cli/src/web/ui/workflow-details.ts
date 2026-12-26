@@ -4,7 +4,7 @@ import { nodeBudget, nodeInfo } from '../../templates/presentation.js';
 import { button, el, fold, icon } from './elements.js';
 import { describeNode, inactiveRoute, type MapContext, routeInfo } from './workflow-node.js';
 
-import { recentDestination } from './workflow-path.js';
+import { latestIndex, recentDestination } from './workflow-path.js';
 
 type NodeView = ReturnType<typeof describeNode>;
 type Select = (id: string) => void;
@@ -94,7 +94,7 @@ function groupDetail(context: MapContext, id: string, cursor: number) {
   if (matches.size !== 1) return;
   const [parallel] = matches;
   if (!parallel) return;
-  const step = trace?.steps.slice(0, cursor).findLast(step => step.nodes.includes(parallel));
+  const step = trace?.steps[latestIndex(trace, parallel, cursor)];
   const count = step?.nodes.filter(name => name === parallel).length;
   const sources = active.filter(edge => edge.target === parallel).map(edge => edge.source);
   const targets = active.filter(edge => edge.source === parallel).map(edge => edge.target);
@@ -238,9 +238,8 @@ export function nodeDetails(
     latest,
     note && !context.trace && el('span', 'wf-budget', note),
   );
-  const observed = context.trace?.steps
-    .slice(0, cursor)
-    .findLast(step => step.nodes.includes(id))?.observation;
+  const { trace } = context;
+  const observed = trace?.steps[latestIndex(trace, id, cursor)]?.observation;
   const inactive = node.engine.kind === 'off';
   const description = inactive ? node.engine.detail : observed || node.purpose;
   const { branches, upstream } = navigation(context, id, cursor, select, count);

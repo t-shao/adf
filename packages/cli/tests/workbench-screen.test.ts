@@ -70,6 +70,17 @@ it('previews a preset on an empty read-only workbench without loading or submitt
   expect(api.compare).not.toHaveBeenCalled();
 });
 
+it('updates daily comparison and return links when changing runs and reversing pairs', async () => {
+  const api = reader();
+  api.data.runs = api.data.runs.map(run => ({ ...run, workflow: 'bug-triage' }));
+  const read = async (id: string) => ({ ...api.run, id, workflow: 'bug-triage' });
+  const frame = async (path: string) =>
+    screenKeys(await readScreen({ ...api, read }, signal, { ...target, hash: `#/${path}` }), false)
+      .frame;
+  expect(await frame('run/first')).not.toBe(await frame('run/second'));
+  expect(await frame('compare/first/second')).not.toBe(await frame('compare/second/first'));
+});
+
 it('consumes decision acknowledgements without resubmitting when a write fails', async () => {
   const success = Response.json({ id: 'current' });
   const conflict = Response.json({ error: 'stale' }, { status: 409 });

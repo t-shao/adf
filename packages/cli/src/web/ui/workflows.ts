@@ -6,7 +6,7 @@ import { flowPanel } from './workflow-map.js';
 function presetContext(preset: Preset) {
   const fields = [
     `最多 ${preset.limit} 轮`,
-    preset.agent && '助手逐步授权',
+    preset.agent && '使用助手',
     preset.memory && '经验检索',
   ];
   const context = el('p', 'wf-preset-meta muted');
@@ -69,7 +69,8 @@ export function workflowsPage(data: Dashboard, items: WorkflowPreview[], current
     el('h2', '', preset?.title ?? title(chosen)),
     preset ? presetContext(preset) : el('code', 'muted', chosen.id),
   );
-  const view = chosen.definition && flowPanel(chosen.id, chosen.definition, preset?.bindings);
+  const view =
+    chosen.definition && flowPanel(chosen.id, chosen.definition, { preset: preset?.bindings });
   const detail = el(
     'div',
     'wf-visuals',

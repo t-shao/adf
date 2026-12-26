@@ -1,8 +1,28 @@
 import type { TrendPoint, TrendSeries } from '../../analysis/trend.js';
 import type { RunDetail } from '../contracts.js';
 import { button, el, setFoldOpen } from './elements.js';
-import { type TrendInteractions, trendPanel } from './trend.js';
-import { flowPanel } from './workflow-map.js';
+import { type TrendSelection, trendPanel } from './trend.js';
+import { type FlowSelection, flowPanel } from './workflow-map.js';
+
+// Retain only view coordinates during an in-place refresh. The old element and
+// its coordinates become collectable as soon as the user changes runs.
+interface Selection {
+  trend: TrendSelection;
+  flow: FlowSelection;
+  map?: boolean;
+}
+
+const selections = new WeakMap<Element, Selection>();
+
+function createPanel(scope: string) {
+  const previous = document.querySelector<HTMLElement>('.wf-visuals');
+  const saved = previous?.dataset.scope === scope ? selections.get(previous) : undefined;
+  const selection: Selection = saved ?? { trend: {}, flow: {} };
+  const panel = el('section', 'wf-visuals');
+  panel.dataset.scope = scope;
+  selections.set(panel, selection);
+  return { panel, selection };
+}
 
 interface Interactions {
   onEvent?(index: number): void;
@@ -18,25 +38,28 @@ function openEvidence(round: number) {
 }
 
 export function runVisuals(run: RunDetail, actions: Interactions = {}) {
-  const flow = run.flow && flowPanel(run.workflow ?? 'workflow', run.flow);
+  const { panel: section, selection } = createPanel(run.id);
+  const flow =
+    run.flow && flowPanel(run.workflow ?? 'workflow', run.flow, { selection: selection.flow });
   const trend =
     run.trend &&
-    trendPanel([run.trend], {
-      links,
-      activate(point, node) {
-        if (typeof point.stage !== 'number') return;
-        const index = run.history?.events.findIndex(
-          event => event.round === point.stage && event.stage === node,
-        );
-        if (index === undefined || index < 0) return;
-        if (actions.onEvent) actions.onEvent(index);
-        else openEvidence(point.stage);
+    trendPanel(
+      [run.trend],
+      {
+        links,
+        activate(point, node) {
+          const index = run.history?.events.findIndex(
+            event => event.round === point.round && event.stage === node,
+          );
+          if (index === undefined || index < 0) return;
+          if (actions.onEvent) actions.onEvent(index);
+          else openEvidence(point.round);
+        },
       },
-    });
+      selection.trend,
+    );
   if (!trend && !flow) return;
   const header = el('div', 'section-heading');
-  const section = el('section', 'wf-visuals', header);
-  section.dataset.run = run.id;
   const performance = button('性能趋势', () => change(false), '', 'opt');
   const workflow = button('工作流图', () => change(true), '', 'branch');
   const tabs = el('div', 'layout-switch', performance, workflow);
@@ -44,13 +67,12 @@ export function runVisuals(run: RunDetail, actions: Interactions = {}) {
   tabs.setAttribute('aria-label', '运行图表');
   function links(point: TrendPoint, node?: string) {
     const row = el('div', 'inline wf-jumps');
-    const { stage } = point;
-    if (typeof stage !== 'number') return row;
-    if (run.history?.rounds?.some(item => item.round === stage))
-      row.append(button('本轮方案', () => openEvidence(stage), 'text-link'));
-    if (flow && run.flow?.steps.some(step => step.round === stage)) {
+    const { round } = point;
+    if (run.history?.rounds?.some(item => item.round === round))
+      row.append(button('本轮方案', () => openEvidence(round), 'text-link'));
+    if (flow && run.flow?.steps.some(step => step.round === round)) {
       const target =
-        node && run.flow.steps.some(step => step.round === stage && step.nodes.includes(node))
+        node && run.flow.steps.some(step => step.round === round && step.nodes.includes(node))
           ? node
           : undefined;
       row.append(
@@ -58,7 +80,7 @@ export function runVisuals(run: RunDetail, actions: Interactions = {}) {
           '回看路径',
           () => {
             change(true);
-            flow.locate(stage, target);
+            flow.locate(round, target);
           },
           'text-link',
         ),
@@ -72,30 +94,24 @@ export function runVisuals(run: RunDetail, actions: Interactions = {}) {
     const keyboard = tabs.contains(document.activeElement);
     performance.setAttribute('aria-pressed', String(!map));
     workflow.setAttribute('aria-pressed', String(map));
-    section.dataset.view = map ? 'map' : 'trend';
+    selection.map = map;
     const title = trend && flow ? tabs : el('h2', '', map ? '工作流图' : '性能趋势');
     header.replaceChildren(title, view.filters);
     section.replaceChildren(header, view.panel);
     if (keyboard) (map ? workflow : performance).focus({ preventScroll: true });
   }
-  const previous = document.querySelector<HTMLElement>('.wf-visuals');
-  const viewingMap = previous?.dataset.run === run.id && previous.dataset.view === 'map';
-  change(!trend || (!!flow && viewingMap));
+  change(!trend || (!!flow && selection.map === true));
   return {
     panel: section,
     selectRound: trend?.selectRound,
   };
 }
 
-export function comparisonTrend(series?: TrendSeries[], options: TrendInteractions = {}) {
+export function comparisonTrend(scope: string, names: string[], series?: TrendSeries[]) {
   if (!series?.length) return;
-  const view = trendPanel(series, options);
+  const { panel, selection } = createPanel(scope);
+  const view = trendPanel(series, { names }, selection.trend);
   if (!view) return;
-  const panel = el(
-    'section',
-    'wf-visuals',
-    el('div', 'section-heading', el('h2', '', '性能趋势'), view.filters),
-    view.panel,
-  );
+  panel.append(el('div', 'section-heading', el('h2', '', '性能趋势'), view.filters), view.panel);
   return panel;
 }

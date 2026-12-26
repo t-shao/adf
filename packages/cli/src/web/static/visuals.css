@@ -29,7 +29,7 @@
 .wf-reference:empty, .wf-legend:empty, .wf-jumps:empty, .wf-picks:empty,
 .wf-trend-actions:not(:has(button, a)) { display:none; }
 .wf-trend { scroll-margin-block:calc(var(--toolbar) + 20px) 30px; }
-.wf-line-key, .wf-ring-key, .wf-verify-key, .wf-missing-key {
+.wf-line-key, .wf-ring-key, .wf-missing-key {
   display:inline-flex;
   align-items:center;
   gap:7px;
@@ -76,11 +76,10 @@
 .wf-step { text-anchor: middle; }
 .wf-guide { stroke: var(--line); }
 .wf-threshold { stroke: var(--warning); stroke-width: 1.25; stroke-dasharray: 5 5; }
-.wf-divider { stroke: #ccd4e2; stroke-dasharray: 3 4; }
 .wf-cursor { stroke: var(--accent); opacity: .1; stroke-width: 24; stroke-linecap: round; }
 .wf-series line { stroke: var(--series); stroke-width: 2.25; stroke-linecap: round; }
 .wf-series-1 line { stroke-dasharray: 6 4; }
-.wf-observation, .wf-verification { fill: var(--series); stroke: var(--paper); stroke-width: 1.75; }
+.wf-observation { fill: var(--series); stroke: var(--paper); stroke-width: 1.75; }
 .wf-chosen { fill: var(--paper); stroke: var(--series); stroke-width: 2; }
 .wf-missing { fill: none; stroke: var(--warning); stroke-width: 2; stroke-linecap: round; }
 .wf-column { cursor: pointer; }

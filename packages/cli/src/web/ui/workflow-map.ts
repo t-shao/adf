@@ -7,7 +7,7 @@ import { interval, selector } from './measurements.js';
 import { nodeDetails, nodeTable } from './workflow-details.js';
 import { diagram, pendingState } from './workflow-graph.js';
 import type { MapContext } from './workflow-node.js';
-import { edgeKey, mermaid, previewFocus } from './workflow-path.js';
+import { edgeKey, latestIndex, mermaid, pendingAt, previewFocus } from './workflow-path.js';
 
 const results = {
   passed: '通过',
@@ -23,12 +23,11 @@ function latestVisit(
   flow: WorkflowMap,
   id: string,
   cursor: number,
-  move: (position: number) => void,
+  move: (position: number, selected?: string) => void,
 ) {
-  const index = flow.steps.slice(0, cursor).findLastIndex(step => step.nodes.includes(id));
+  if (pendingAt(flow, id, cursor)) return el('span', 'warning wf-latest', pendingState(flow));
+  const index = latestIndex(flow, id, cursor);
   const step = flow.steps[index];
-  const pending = cursor === flow.steps.length && flow.next.includes(id);
-  if (pending) return el('span', 'warning wf-latest', pendingState(flow));
   if (!step || id === '__start__') return;
   const positions: [string, string][] = [];
   for (const [stepIndex, record] of flow.steps.entries()) {
@@ -40,7 +39,7 @@ function latestVisit(
   picker.value = String(index + 1);
   picker.onchange = () => {
     const parent = picker.closest('.wf-inspector');
-    move(Number(picker.value));
+    move(Number(picker.value), id);
     parent?.querySelector<HTMLSelectElement>('.wf-latest select')?.focus({ preventScroll: true });
   };
   const label = [
@@ -59,7 +58,7 @@ function latestVisit(
     'inline wf-latest',
     positions.length > 1 && picker,
     visit,
-    index + 1 !== cursor && button('定位最近一次', () => move(index + 1), 'text-link'),
+    index + 1 !== cursor && button('定位最近一次', () => move(index + 1, id), 'text-link'),
   );
 }
 
@@ -116,32 +115,32 @@ function flowLegend({ definition, trace: flow }: MapContext) {
   return legend;
 }
 
-export function flowPanel(
-  workflow: string,
-  definition: WorkflowDefinition | WorkflowMap,
-  preset?: WorkflowBindings,
+export interface FlowSelection {
+  cursor?: number;
+  focus?: string;
+  full?: boolean;
+  list?: boolean;
+}
+
+function flowView(
+  context: MapContext,
+  selection: FlowSelection,
+  controls: ReturnType<typeof playback> | undefined,
+  selectFromGraph: (id: string) => void,
+  follow: (id: string) => void,
 ) {
-  const flow = 'steps' in definition ? definition : undefined;
-  const bindings = flow?.bindings ?? preset;
-  const context: MapContext = {
-    workflow,
-    definition,
-    ...(flow && { trace: flow }),
-    ...(bindings && { bindings }),
-  };
+  const { workflow, definition, trace: flow } = context;
   const mode = selector('流程图显示', [
     ['path', flow ? '执行路径' : '聚焦节点'],
     ['all', '全部分支'],
   ]);
+  if (selection.full) mode.value = 'all';
   const download = downloadDiagram(workflow, definition);
   const listing = button('', () => showList(Boolean(table.hidden)), 'plain', 'layouts');
   const listLabel = el('span', '', '节点清单');
   listing.append(listLabel);
   listing.setAttribute('aria-pressed', 'false');
   const filters = el('div', 'inline wf-controls', mode, listing, download);
-  const last = flow?.steps.length ?? 0;
-  const first = flow?.steps[0]?.nodes[0] === '__start__' ? 1 : 0;
-  const controls = flow && playback(first, last, move);
   const info = el('section', 'wf-inspector');
   info.setAttribute('aria-label', '节点详情');
   info.setAttribute('aria-live', 'polite');
@@ -149,9 +148,6 @@ export function flowPanel(
   const stats = `LangGraph · ${definition.nodes.length} 个节点 · ${definition.edges.length} 条连接`;
   download.title = stats;
   mode.title = flow ? '切换本次执行路径与全部分支' : '聚焦节点保留相邻连接，展开选中节点的全部出口';
-  let cursor = last;
-  let focus = '';
-  let expanded = false;
   const { frame, update } = diagram(context, selectFromGraph);
   frame.setAttribute('aria-description', stats);
   info.tabIndex = -1;
@@ -171,12 +167,45 @@ export function flowPanel(
     table,
   );
   function showList(visible: boolean) {
+    selection.list = visible;
     listing.setAttribute('aria-pressed', String(visible));
     listLabel.textContent = visible ? '返回流程图' : '节点清单';
     table.hidden = !visible;
     for (const element of [legend, frame, info, mode]) element.hidden = visible;
     if (controls) controls.panel.hidden = visible;
   }
+  return { panel, filters, info, mode, showList, update };
+}
+
+export function flowPanel(
+  workflow: string,
+  definition: WorkflowDefinition | WorkflowMap,
+  {
+    preset,
+    selection = {},
+  }: { preset?: WorkflowBindings | undefined; selection?: FlowSelection } = {},
+) {
+  const flow = 'steps' in definition ? definition : undefined;
+  const bindings = flow?.bindings ?? preset;
+  const context: MapContext = {
+    workflow,
+    definition,
+    ...(flow && { trace: flow }),
+    ...(bindings && { bindings }),
+  };
+  const last = flow?.steps.length ?? 0;
+  const first = flow?.steps[0]?.nodes[0] === '__start__' ? 1 : 0;
+  const controls = flow && playback(first, last, move);
+  const { panel, filters, info, mode, showList, update } = flowView(
+    context,
+    selection,
+    controls,
+    selectFromGraph,
+    follow,
+  );
+  let cursor = last;
+  let focus = '';
+  let expanded = false;
   function follow(id: string) {
     select(id);
     info.focus({ preventScroll: true });
@@ -187,10 +216,12 @@ export function flowPanel(
     // Keep the graph in place unless the selected summary would be off screen.
     const summary = info.querySelector('.wf-node-heading');
     if (summary && summary.getBoundingClientRect().bottom > window.innerHeight) {
-      info.scrollIntoView({ block: 'nearest' });
+      summary.scrollIntoView({ block: 'nearest' });
     }
   }
-  function select(id: string) {
+  function select(id: string, explicit = true) {
+    if (explicit) selection.focus = id;
+    else delete selection.focus;
     focus = id;
     expanded = info.querySelector<HTMLDetailsElement>('.wf-technical')?.open ?? expanded;
     const counts = update(cursor, focus, mode.value === 'all');
@@ -210,6 +241,8 @@ export function flowPanel(
   }
   function move(position: number, selected?: string) {
     cursor = Math.min(last, Math.max(first, position));
+    if (cursor === last) delete selection.cursor;
+    else selection.cursor = cursor;
     const step = flow?.steps[cursor - 1];
     const pending = cursor === last && flow?.next[0];
     const id =
@@ -219,10 +252,15 @@ export function flowPanel(
       (flow ? '__start__' : previewFocus(definition)) ||
       '__start__';
     controls?.update(cursor, nodeInfo(workflow, step?.nodes[0] ?? id).label, step?.round);
-    select(id);
+    select(id, !!selected);
   }
-  mode.onchange = () => update(cursor, focus, mode.value === 'all');
-  move(last);
+  mode.onchange = () => {
+    selection.full = mode.value === 'all';
+    update(cursor, focus, selection.full);
+  };
+  const saved = selection.focus;
+  move(selection.cursor ?? last, saved && definition.nodes.includes(saved) ? saved : undefined);
+  if (selection.list) showList(true);
   return {
     panel,
     filters,

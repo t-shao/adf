@@ -111,7 +111,9 @@ export function templateBindings(steps: Steps) {
     workers: [steps.prepareBaseline, generate, evaluate, steps.consumeWinner],
     memory: { generate },
     tools: [toolchain.verifierExecutable],
-    evaluator: evalSpec.digest,
+    // The same EvalSpec can be bound with different auxiliary evaluation
+    // inputs. Keep this comparison identity out of the persisted manifest.
+    evaluator: digest([evalSpec.digest, evaluate]),
     objective: { metric, direction, ...(threshold === undefined ? {} : { target: threshold }) },
     conditions: [
       evalSpec.digest,

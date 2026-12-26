@@ -1,33 +1,34 @@
-import type { TrendGroup, TrendMetric, TrendPoint, TrendSeries } from '../../analysis/trend.js';
-import { button, el, icon, svg } from './elements.js';
+import type { TrendMetric, TrendPoint, TrendSeries } from '../../analysis/trend.js';
+import { button, el, icon } from './elements.js';
 import { metricValue, readingOf, selector } from './measurements.js';
-import { alignTrend, type Column, plot, type Stage, stageName } from './trend-plot.js';
+import { alignTrend, type Column, plot, roundName } from './trend-plot.js';
 
-export interface TrendInteractions {
+export interface TrendSelection {
+  metric?: string;
+  round?: number;
+}
+
+interface Interactions {
   names?: string[];
   links?(point: TrendPoint, node?: string): HTMLElement;
   activate?(point: TrendPoint, node?: string): void;
 }
 
-function reference(series: TrendSeries[], group: TrendGroup, metric: TrendMetric) {
-  const reference =
-    metric.reference ??
-    (metric.direction === 'minimize'
+function reference(series: TrendSeries[], metric: TrendMetric) {
+  const direction =
+    metric.direction === 'minimize'
       ? '越低越好'
       : metric.direction === 'maximize'
         ? '越高越好'
-        : '');
-  return [
-    group.total && `${group.total} 例`,
-    reference,
-    series.every(item => item.note === series[0]?.note) && series[0]?.note,
-  ]
+        : '';
+  const note = series[0]?.note;
+  return [direction, note && series.every(item => item.note === note) && note]
     .filter(Boolean)
     .join(' · ');
 }
 
 function legendFor(
-  groups: TrendGroup[],
+  series: TrendSeries[],
   names: string[],
   metric: TrendMetric,
   target: number | null,
@@ -35,247 +36,145 @@ function legendFor(
   const legend = el('div', 'inline wf-legend');
   legend.setAttribute('role', 'group');
   legend.setAttribute('aria-label', '图例');
-  if (groups.length > 1) {
-    for (const [index, label] of names.entries()) {
+  if (series.length > 1) {
+    for (const [index, label] of names.entries())
       legend.append(el('span', `wf-line-key wf-series-${index}`, label));
-    }
   }
-  if (
-    groups.some(group =>
-      group.points.some(point => point.selected && readingOf(point, metric) != null),
-    )
-  ) {
+  const points = series.flatMap(item => item.points);
+  if (points.some(point => point.selected && readingOf(point, metric) !== undefined))
     legend.append(el('span', 'wf-ring-key', '选中候选'));
-  }
-  if (
-    groups.some(group =>
-      group.points.some(
-        point => point.stage === 'verify' && readingOf(point, metric) !== undefined,
-      ),
-    )
-  ) {
-    const diamond = svg('svg', { width: 12, height: 12, 'aria-hidden': 'true' });
-    diamond.append(svg('path', { d: 'M6 0L12 6 6 12 0 6Z', fill: 'currentColor' }));
-    legend.append(el('span', 'wf-verify-key', diamond, '独立复测'));
-  }
-  if (target !== null) {
-    const label = metric.groupTarget ? '逐例目标' : '目标';
-    legend.append(
-      el('span', 'wf-goal', `${label} ${metricValue(metric, target, groups[0]!.total)}`),
-    );
-  }
-  if (groups.some(group => group.points.some(point => readingOf(point, metric) == null)))
+  if (target !== null) legend.append(el('span', 'wf-goal', `目标 ${metricValue(metric, target)}`));
+  if (points.some(point => readingOf(point, metric) === undefined))
     legend.append(el('span', 'wf-missing-key', icon('close', 13), '无有效读数'));
   return legend;
 }
 
-function reading(
-  point: TrendPoint | undefined,
-  metric: TrendMetric,
-  group: TrendGroup,
-  prefix: string,
-  index: number,
-  label?: string,
-) {
+function reading(point: TrendPoint | undefined, metric: TrendMetric, index: number, name?: string) {
   const value = readingOf(point, metric);
-  const selected = group.points.find(
-    item => item.selected && readingOf(item, metric) !== undefined,
-  );
-  const frozen =
-    point?.stage === 'verify' && selected ? `来自 ${stageName(selected.stage, prefix)}` : undefined;
-  const detail = [point?.selected && value !== undefined && '选中', frozen, point?.note]
+  const note = [point?.selected && value !== undefined && '选中', point?.note]
     .filter(Boolean)
     .join(' · ');
-  const display =
-    value != null ? metricValue(metric, value, group.total) : point ? '无有效读数' : '该轮未运行';
+  const display = value != null ? metricValue(metric, value) : point ? '无有效读数' : '该轮未运行';
   return el(
     'div',
     'wf-value',
-    label && el('span', `wf-key wf-series-${index}`, label),
+    name && el('span', `wf-key wf-series-${index}`, name),
     el('strong', value == null ? 'muted' : '', display),
-    detail && el('span', 'muted wf-decision', detail),
+    note && el('span', 'muted wf-decision', note),
   );
 }
 
-function roundPicker(columns: Column[], prefix: string, select: (stage: Stage) => void) {
-  const choice = selector(
-    '定位轮次',
-    columns.map(column => [String(column.stage), stageName(column.stage, prefix)]),
-  );
-  choice.onchange = () => select(columns[choice.selectedIndex]!.stage);
-  return choice;
-}
-
-function sharedTarget(
-  series: TrendSeries[],
-  groups: TrendGroup[],
-  metric: TrendMetric,
-): number | null {
-  const targets = series.map((item, index) =>
-    metric.groupTarget
-      ? groups[index]!.threshold
-      : item.metrics.find(spec => spec.key === metric.key)?.target,
-  );
-  const first = targets[0];
-  if (
-    typeof first !== 'number' ||
-    !Number.isFinite(first) ||
-    targets.some(value => value !== first)
-  )
+function sharedTarget(series: TrendSeries[], metric: TrendMetric) {
+  const target = metric.target;
+  if (target === undefined || !Number.isFinite(target)) return null;
+  if (!series.every(item => item.metrics.find(spec => spec.key === metric.key)?.target === target))
     return null;
-  return groups.some(group => group.points.some(point => readingOf(point, metric) !== undefined))
-    ? first
+  return series.some(item => item.points.some(point => readingOf(point, metric) !== undefined))
+    ? target
     : null;
 }
 
-function sameMetric(first: TrendMetric, second: TrendMetric) {
-  return (
-    first.key === second.key &&
-    first.unit === second.unit &&
-    first.direction === second.direction &&
-    first.format === second.format &&
-    first.reference === second.reference &&
-    Boolean(first.groupTarget) === Boolean(second.groupTarget)
+function selectedRounds(series: TrendSeries[], metric: TrendMetric) {
+  return new Set(
+    series.flatMap(item =>
+      item.points
+        .filter(point => point.selected && readingOf(point, metric) !== undefined)
+        .map(point => point.round),
+    ),
   );
 }
 
-function winnerLinks(
-  groups: TrendGroup[],
-  metric: TrendMetric,
-  prefix: string,
-  select: (stage: Stage) => void,
-) {
+function roundLinks(rounds: Set<number>, choose: (round: number) => void) {
   const links = el('div', 'inline wf-picks');
-  const selected = new Set(
-    groups.flatMap(group =>
-      group.points
-        .filter(point => point.selected && readingOf(point, metric) !== undefined)
-        .map(point => point.stage),
-    ),
-  );
-  for (const stage of selected) {
-    const jump = button(
-      `选中 ${stageName(stage, prefix)}`,
-      () => select(stage),
-      'text-link wf-winner',
-    );
-    jump.title = '定位选中轮次';
-    links.append(jump);
-  }
+  for (const round of rounds)
+    links.append(button(`选中 ${roundName(round)}`, () => choose(round), 'text-link wf-winner'));
   return links;
 }
 
-function trendControls(first: TrendSeries, series: TrendSeries[]) {
-  const metrics = first.metrics.filter(metric =>
-    series.every(item => item.metrics.some(spec => sameMetric(metric, spec))),
-  );
-  const options = first.groups.filter(group =>
+function commonMetrics(series: TrendSeries[]) {
+  return series[0]?.metrics.filter(metric =>
     series.every(item =>
-      item.groups.some(
+      item.metrics.some(
         other =>
-          other.scene === group.scene && other.total === group.total && other.points.length > 0,
+          metric.key === other.key &&
+          metric.unit === other.unit &&
+          metric.direction === other.direction,
       ),
     ),
   );
-  if (!metrics.length || !options.length) return;
-  const choice = selector(
-    '趋势指标',
-    metrics.map(item => [item.key, [item.label, item.unit].filter(Boolean).join(' · ')]),
+}
+
+export function trendPanel(
+  series: TrendSeries[],
+  actions: Interactions = {},
+  selection: TrendSelection = {},
+) {
+  const metrics = commonMetrics(series);
+  if (!metrics?.length || series.length > 2 || series.some(item => !item.points.length)) return;
+  const names = series.map(
+    (_, index) => actions.names?.[index] ?? (index === 0 ? '基准运行' : '对照运行'),
   );
-  const scene = selector(
-    '趋势场景',
-    options.map(group => [group.scene ?? '', group.scene ?? '全部场景']),
-  );
-  const metricName = el(
-    'strong',
-    'wf-metric',
-    metrics[0]!.label,
-    metrics[0]!.unit && ` · ${metrics[0]!.unit}`,
-  );
+  const columns = alignTrend(series);
+  const last = columns.at(-1)!.round;
+  const options: [string, string][] = metrics.map(metric => [
+    metric.key,
+    [metric.label, metric.unit].filter(Boolean).join(' · '),
+  ]);
+  const choice = selector('趋势指标', options);
+  if (selection.metric && metrics.some(metric => metric.key === selection.metric))
+    choice.value = selection.metric;
+  const meta = el('span', 'wf-reference muted');
   const filters = el(
     'div',
     'inline wf-controls',
-    metrics.length > 1 ? choice : metricName,
-    options.length > 1 && scene,
+    meta,
+    metrics.length > 1 ? choice : el('strong', 'wf-metric', options[0]![1]),
   );
-  const meta = el('span', 'wf-reference muted');
-  filters.prepend(meta);
-  return { choice, scene, metrics, options, filters, meta };
-}
-
-export function trendPanel(series: TrendSeries[], interactions: TrendInteractions = {}) {
-  const first = series[0];
-  if (!first || series.length > 2) return;
-  const prefix = first.prefix ?? '';
-  const names = series.map(
-    (_, index) => interactions.names?.[index] ?? (index === 0 ? '基准运行' : '对照运行'),
-  );
-  const controls = trendControls(first, series);
-  if (!controls) return;
-  const { choice, scene, metrics, options, filters, meta } = controls;
-  const defaultNode = first.node;
   const panel = el('div', 'wf-trend');
-  const readout = el('div', 'wf-readout');
   const values = el('div', 'wf-values');
   values.setAttribute('aria-live', 'polite');
   values.setAttribute('aria-atomic', 'true');
   const links = el('div', 'inline wf-trend-actions');
-  let active: Stage | undefined;
-  let selectRound: (stage: Stage) => void;
+  const picker = selector(
+    '定位轮次',
+    columns.map(column => [String(column.round), roundName(column.round)]),
+  );
+  let selectRound: (round: number) => void;
+  picker.onchange = () => selectRound(Number(picker.value));
   function render() {
-    const selectedGroup = options[scene.selectedIndex]!;
-    const groups = series.map(
-      item => item.groups.find(group => group.scene === selectedGroup.scene)!,
-    );
-    const columns = alignTrend(groups);
-    const last = columns.at(-1)!.stage;
-    const metric = metrics[choice.selectedIndex]!;
-    const selected =
-      series.length === 1 && last !== 'verify'
-        ? selectedGroup.points.find(
-            point => point.selected && readingOf(point, metric) !== undefined,
-          )
-        : undefined;
-    const initial = active ?? selected?.stage ?? last;
-    const node = metric.node ?? defaultNode;
-    const target = sharedTarget(series, groups, metric);
-    meta.textContent = reference(series, selectedGroup, metric);
-    const picker = roundPicker(columns, prefix, stage => selectRound(stage));
-    const winners = winnerLinks(groups, metric, prefix, stage => selectRound(stage));
-    readout.replaceChildren(picker, values, winners, links);
+    const metric = metrics![choice.selectedIndex]!;
+    const winners = selectedRounds(series, metric);
+    const initial =
+      selection.round ?? (series.length === 1 ? winners.values().next().value : undefined) ?? last;
+    const target = sharedTarget(series, metric);
+    meta.textContent = reference(series, metric);
+    selection.metric = metric.key;
+    const jumps = roundLinks(winners, round => selectRound(round));
+    const readout = el('div', 'wf-readout', picker, values, jumps, links);
+    let initialRead = true;
     function read(column: Column, preview: boolean) {
-      if (!preview) active = column.stage;
-      picker.value = String(column.stage);
-      const rows = column.points.map((point, index) =>
-        reading(
-          point,
-          metric,
-          groups[index]!,
-          prefix,
-          index,
-          series.length > 1 ? names[index] : undefined,
+      if (!preview && !initialRead) {
+        if (column.round === last) delete selection.round;
+        else selection.round = column.round;
+      }
+      picker.value = String(column.round);
+      values.replaceChildren(
+        ...column.points.map((point, index) =>
+          reading(point, metric, index, series.length > 1 ? names[index] : undefined),
         ),
       );
-      values.replaceChildren(...rows);
       links.replaceChildren();
-      if (interactions.links && column.points[0])
-        links.append(interactions.links(column.points[0], node));
+      if (actions.links && column.points[0])
+        links.append(actions.links(column.points[0], metric.node));
     }
-    const drawing = plot(
-      columns,
-      { metric, prefix, target, initial, names, total: selectedGroup.total },
-      read,
-      point => interactions.activate?.(point, node),
+    const drawing = plot(columns, { metric, target, initial, names }, read, point =>
+      actions.activate?.(point, metric.node),
     );
+    initialRead = false;
     selectRound = drawing.select;
-    const legend = legendFor(groups, names, metric, target);
-    panel.replaceChildren(legend, drawing.canvas, readout);
+    panel.replaceChildren(legendFor(series, names, metric, target), drawing.canvas, readout);
   }
-  choice.onchange = scene.onchange = render;
+  choice.onchange = render;
   render();
-  return {
-    panel,
-    filters,
-    selectRound: (stage: Stage) => selectRound(stage),
-  };
+  return { panel, filters, selectRound: (round: number) => selectRound(round) };
 }

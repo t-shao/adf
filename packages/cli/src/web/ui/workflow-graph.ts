@@ -8,7 +8,7 @@ import {
   observedTargets,
   routeInfo,
 } from './workflow-node.js';
-import { edgeKey, previewBranches, recentDestination, visits } from './workflow-path.js';
+import { edgeKey, pendingAt, previewBranches, recentDestination, visits } from './workflow-path.js';
 
 interface Position {
   x: number;
@@ -148,6 +148,46 @@ function graphFrame(context: MapContext, select: (id: string) => void) {
 
 type Frame = ReturnType<typeof graphFrame>;
 
+function showPreview(
+  frame: HTMLElement,
+  peek: HTMLElement,
+  node: SVGGElement,
+  id: string,
+  info: ReturnType<typeof describeNode>,
+  endpoint: boolean,
+) {
+  const area = frame.getBoundingClientRect();
+  const bounds = node.getBoundingClientRect();
+  const anchor = bounds.left - area.left + bounds.width / 2;
+  peek.replaceChildren(
+    el('strong', '', info.label, info.label !== id && el('code', '', ' · ', id)),
+    el('p', '', info.purpose),
+    el(
+      'div',
+      '',
+      !endpoint &&
+        el(
+          'p',
+          'wf-peek-executor',
+          [
+            info.engine.label,
+            info.worker?.model ?? info.runner,
+            info.branches > 1 && `${info.branches} 个条件出口`,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        ),
+      !endpoint &&
+        info.engine.kind !== 'off' &&
+        el('p', 'wf-peek-ports', info.input, icon('arrow', 14), info.output),
+    ),
+  );
+  peek.hidden = false;
+  peek.style.left = `${Math.min(area.width - peek.offsetWidth - 3, Math.max(3, anchor - peek.offsetWidth / 2))}px`;
+  const above = bounds.top - area.top - peek.offsetHeight - 8;
+  peek.style.top = `${above > 0 ? above : bounds.bottom - area.top + 8}px`;
+}
+
 function graphNodes(
   context: MapContext,
   ids: string[],
@@ -181,36 +221,7 @@ function graphNodes(
       peek.hidden = true;
     };
     function show() {
-      const area = frame.getBoundingClientRect();
-      const bounds = node.getBoundingClientRect();
-      const anchor = bounds.left - area.left + bounds.width / 2;
-      peek.replaceChildren(
-        el('strong', '', info.label, info.label !== id && el('code', '', ' · ', id)),
-        el('p', '', info.purpose),
-        el(
-          'div',
-          '',
-          !endpoint &&
-            el(
-              'p',
-              'wf-peek-executor',
-              [
-                info.engine.label,
-                info.worker?.model ?? info.runner,
-                info.branches > 1 && `${info.branches} 个条件出口`,
-              ]
-                .filter(Boolean)
-                .join(' · '),
-            ),
-          !endpoint &&
-            info.engine.kind !== 'off' &&
-            el('p', 'wf-peek-ports', info.input, icon('arrow', 14), info.output),
-        ),
-      );
-      peek.hidden = false;
-      peek.style.left = `${Math.min(area.width - peek.offsetWidth - 3, Math.max(3, anchor - peek.offsetWidth / 2))}px`;
-      const above = bounds.top - area.top - peek.offsetHeight - 8;
-      peek.style.top = `${above > 0 ? above : bounds.bottom - area.top + 8}px`;
+      showPreview(frame, peek, node, id, info, endpoint);
     }
     node.onpointerenter = event => {
       if (event.pointerType !== 'touch') show();
@@ -375,7 +386,7 @@ export function diagram(context: MapContext, select: (id: string) => void) {
     }
     for (const { id, node, caption, endpoint, info } of nodes) {
       const total = counts.nodes.get(id) ?? 0;
-      const pending = atHead && trace.next.includes(id);
+      const pending = trace && pendingAt(trace, id, cursor);
       const parallel = counts.parallel.get(id);
       const value =
         parallel && total === parallel

@@ -30,10 +30,10 @@ let collapsed = false;
 let resultsHome = 'results';
 let libraryHome = 'learning';
 
-function activePage(page: Page, developer: boolean, fromResults: boolean, back?: string): Page {
+function activePage(page: Page, showCompare: boolean, fromResults: boolean, back?: string): Page {
   if (page === 'performance') return 'results';
   if (page === 'run') return fromResults ? 'results' : 'overview';
-  if (page === 'compare' && !developer) return back?.startsWith('run/') ? 'overview' : 'results';
+  if (page === 'compare' && !showCompare) return back?.startsWith('run/') ? 'overview' : 'results';
   return page === 'firstRun' ? 'overview' : page;
 }
 

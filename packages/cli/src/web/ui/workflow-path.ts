@@ -98,8 +98,18 @@ export function previewFocus(definition: WorkflowDefinition) {
   );
 }
 
+/** An earlier iteration cannot supply a result for the new pending visit. */
+export function pendingAt(flow: WorkflowMap, id: string, cursor: number) {
+  return cursor === flow.steps.length && flow.next.includes(id);
+}
+
+export function latestIndex(flow: WorkflowMap, id: string, cursor: number) {
+  if (pendingAt(flow, id, cursor)) return -1;
+  return flow.steps.findLastIndex((step, index) => index < cursor && step.nodes.includes(id));
+}
+
 export function recentDestination(flow: WorkflowMap, id: string, cursor: number): string[] {
-  const latest = flow.steps.slice(0, cursor).findLastIndex(step => step.nodes.includes(id));
+  const latest = latestIndex(flow, id, cursor);
   if (latest < 0) return [];
   const current = flow.steps[latest]!;
   const next = flow.steps[latest + 1]?.nodes ?? flow.next;
