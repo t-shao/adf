@@ -169,6 +169,7 @@ export function compilerValidation(options: CompilerValidation) {
           await worker.recordIdentity(source);
           trials.push(
             await prepareCompilerHoldout({
+              developmentNode: target.node,
               source,
               nodes,
               gate,

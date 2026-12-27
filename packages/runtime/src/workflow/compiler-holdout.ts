@@ -6,6 +6,7 @@ import {
 } from '@adf/kernel';
 import type { BaseCheckpointSaver } from '@langchain/langgraph';
 import { isDigest } from '../host/feedback/scope.js';
+import { evaluationNode } from '../host/rsi/assets.js';
 import type { Holdout, HoldoutPair, HoldoutSource } from '../host/rsi/gate.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { createCompilerPromptCohort, readCompilerPromptReport } from './compiler-prompt-pair.js';
@@ -15,6 +16,8 @@ import { compilerOptWorkerOperations, type WorkflowWorker } from './worker-opera
 interface CompilerHoldoutInput {
   readonly source: ArtifactPointer;
   readonly nodes: Parameters<typeof compilerOptWorkerOperations>[2];
+  /** Original RSI target when development alone records a trajectory. */
+  readonly developmentNode?: CompilerHoldoutInput['nodes']['generate'];
   readonly gate: Holdout['gate'];
   readonly controlsDigest: string;
   readonly worker: WorkflowWorker;
@@ -40,6 +43,9 @@ export async function prepareCompilerHoldout(input: CompilerHoldoutInput) {
     (memory && !memory.readOnly)
   )
     throw new Error('Invalid compiler holdout controls or writable memory');
+  const development = normalizeJsonValue(input.developmentNode ?? generate);
+  if (digest(evaluationNode(development)) !== digest(nodes.generate))
+    throw new Error('Compiler development and validation generators differ');
   const options = memory ? { memory } : {};
   const operations = compilerOptWorkerOperations(worker, blobs, nodes, options);
   const memoryDigest = operations.memory?.digest;
@@ -73,8 +79,12 @@ export async function prepareCompilerHoldout(input: CompilerHoldoutInput) {
     ...(memoryDigest ? { memoryDigest } : {}),
   };
 
-  async function run(rsi: HoldoutSource, proposalId: string): Promise<HoldoutPair> {
-    const target = { workflow: 'compiler-opt', role: 'generate', node: nodes.generate };
+  async function pair(
+    rsi: HoldoutSource,
+    proposalId: string,
+    mode: 'execute' | 'recover',
+  ): Promise<HoldoutPair> {
+    const target = { workflow: 'compiler-opt', role: 'generate', node: development };
     const variants = rsi.variants(target, proposalId);
     const test = variants.tests.find(
       item =>
@@ -94,10 +104,22 @@ export async function prepareCompilerHoldout(input: CompilerHoldoutInput) {
       const revision = variants[side];
       const variantDigest = digest(revision.node);
       if (variantDigest !== plan.variants[side]) throw new Error('RSI variant mismatch');
-      for (const text of revision.texts) await blobs.putBytes(Buffer.from(text));
-      const arm = await cohort.runArm(digest([experimentDigest, side]), sourceCheckpoint, () =>
-        compilerOptWorkerOperations(worker, blobs, { ...nodes, generate: revision.node }, options),
-      );
+      const key = digest([experimentDigest, side]);
+      if (mode === 'execute') {
+        for (const text of revision.texts) await blobs.putBytes(Buffer.from(text));
+      }
+      // A lost acknowledgement permits a terminal read, never a resume or new dispatch.
+      const arm =
+        mode === 'recover'
+          ? await cohort.readArm(key, sourceCheckpoint)
+          : await cohort.runArm(key, sourceCheckpoint, () =>
+              compilerOptWorkerOperations(
+                worker,
+                blobs,
+                { ...nodes, generate: revision.node },
+                options,
+              ),
+            );
       const report = await readCompilerPromptReport(arm, gate.evalSpecDigest, ref =>
         worker.resolveArtifact(ref),
       );
@@ -113,5 +135,9 @@ export async function prepareCompilerHoldout(input: CompilerHoldoutInput) {
     return { baseline: await measure('baseline'), proposed: await measure('proposed') };
   }
 
-  return { holdout: structuredClone(holdout), run };
+  return {
+    holdout: structuredClone(holdout),
+    run: (reader: HoldoutSource, id: string) => pair(reader, id, 'execute'),
+    recover: (id: string, reader: HoldoutSource) => pair(reader, id, 'recover'),
+  };
 }

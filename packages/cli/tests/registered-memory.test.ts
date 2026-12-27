@@ -153,7 +153,7 @@ function setup(capture = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'adf-stock-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const owner = { project: 'warehouse', directory: join(root, 'project'), topics };
-  const executable = realpathSync('/bin/true');
+  const executable = realpathSync('/usr/bin/true');
   const makeNode = (assets: TemplateAssets, stable = false) =>
     generatorNode(
       {

@@ -21,7 +21,7 @@ export interface PreparedTrial {
   readonly holdout: RsiRequest['holdouts'][number];
   run: (source: HoldoutSource, proposalId: string) => Promise<HoldoutPair>;
   /** Read previously committed receipts only. No worker dispatch or new evidence. */
-  recover?: (proposalId: string) => Promise<HoldoutPair | undefined>;
+  recover?: (proposalId: string, reader: HoldoutSource) => Promise<HoldoutPair | undefined>;
 }
 
 /** Trusted code supplied to the embedding host. The browser can select only a frozen plan. */
@@ -202,7 +202,7 @@ export class Validations {
             proposal.id,
             trial.holdout.taskDigest,
             () => trial.run(reader, proposal.id),
-            trial.recover ? () => trial.recover!(proposal.id) : undefined,
+            trial.recover ? () => trial.recover!(proposal.id, reader) : undefined,
           ),
         );
       }
