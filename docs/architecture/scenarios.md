@@ -99,6 +99,7 @@ RSI 的两条提案路径共用独立对照和发布审批。所有者可以直�
 | 阶段 | 参与模块 | 不能越过的红线 |
 |---|---|---|
 | **提名** | [ProjectRsi](../../packages/runtime/src/host/rsi/project.ts)（或外部优化器如 [GEPA](../../benchmarks/gepa-compiler-prompt/README.md)） | 只基于开发记录提出改动，每次只改一个节点的 Prompt 或一份 Skill；开发高分和 Hindsight 建议不能替代独立测试结果 |
+| **离线选优（可选）** | [prepareShadowReplay](../../packages/cli/src/improvement/shadow.ts) → 复用 `ValidationPlan.split.selection`、Memory 与配对统计 | 先登记分母，按同请求做 A/A、A/B，按任务族等权汇总。固定资产共用只读快照，学习对照只写两份临时项目。结果只供检查 |
 | **冻结** | [prepareCompilerHoldout](../../packages/runtime/src/workflow/compiler-holdout.ts) → `ProjectRsi.propose` | 固定原节点、候选文本、环境配置 `controlsDigest` 与独立测试集计划；测试集严禁与开发记录重叠；若开记忆，旧版与新版共用同一只读快照 |
 | **对照** | [compiler-prompt-pair](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)（或自定义对照）→ 复用 `StateGraph` + `TaskWorker` + OS 沙箱 | 旧版（`baseline`）与新版（`proposed`）从同一起点各自生成候选并在沙箱评测；测试集原始报告留在评测宿主，严禁回流反思或开发反馈 |
 | **评审** | [RSI 评审](../../packages/runtime/src/host/rsi/gate.ts) + [EvalGate](../../packages/experiment/src/gate.ts) / [工作流规则](../design/workflow-rsi.md#由工作流定义验收规则) | 核对报告来源、同一起点和评测器一致；数值门禁（正确性 + 提升幅度 + 限制）或已登记的确定性工作流规则（`rsi.registerRule`）全部通过才进入待负责人审核，任一项不通过即拒绝 |

@@ -9,11 +9,11 @@ import {
   computeCanonicalDigest as digest,
 } from '@adf/kernel';
 import {
-  type BlobStore,
+  BlobStore,
   evaluationNode,
   loadHostPolicy,
   MemoryHost,
-  type MemoryRun,
+  MemoryRun,
   type ReceiptStore,
   type ReflectionContext,
   type Revision,
@@ -31,6 +31,7 @@ import {
   generatorNode,
   type LocalTrial,
   prepareLocalTrials,
+  prepareShadowReplay,
   type RegisteredWorkflow,
   type ValidationPlan,
   withCliArchive,
@@ -576,6 +577,7 @@ it.skipIf(!atif)(
           });
           expect(result.change).toEqual(suggestion.change);
         }
+        await selectStock(test, suggestion.change);
         await validateCaptured(test, suggestion.change);
         expect(node.config.trajectory).toBe('development');
         const review = rsi.timeline(target).find(event => event.kind === 'review')!;
@@ -702,9 +704,6 @@ function stockPlan(
   } finally {
     project.close();
   }
-  // The owner selects the generic rule on the declared selection input. No final access.
-  expect(transfer(selection, original, true)).not.toBe(selection);
-  expect(transfer(selection, text, true)).toBe(selection);
   const task = taskDigest(final);
   const evalSpecDigest = digest(check);
   let dispatches = 0;
@@ -802,6 +801,9 @@ function stockPlan(
     original,
     text,
     task,
+    selection,
+    fixture,
+    contractDigest: development.document.contractDigest!,
     get dispatches() {
       return dispatches;
     },
@@ -809,6 +811,51 @@ function stockPlan(
       return testedNode;
     },
   };
+}
+
+// Run only the declared selection request on a snapshot taken before either decision.
+async function selectStock(test: ReturnType<typeof stockPlan>, change = test.plan.change) {
+  const { selection, plan, original, contractDigest } = test;
+  const { owner, definition, node, root } = test.fixture;
+  const project = MemoryHost.open(owner);
+  try {
+    const blobs = new BlobStore(join(root, 'replay'));
+    const scope = {
+      runId: 'selection',
+      workflow: definition.id,
+      roles: { export: evaluationNode(node) },
+      contractDigest,
+    };
+    const frozen = await project.freeze(scope, blobs);
+    const memory = new MemoryRun(owner, scope, frozen.manifest, blobs);
+    const replay = await prepareShadowReplay(
+      project.rsi,
+      blobs,
+      { ...plan, change },
+      {
+        requests: [{ input: selection, external: 'stock-schema-v1', soloMs: 10 }],
+        deadlineMs: 12,
+        mode: { kind: 'fixed', baseline: { kind: 'prompt', text: original }, memory: [memory] },
+      },
+      {
+        decide({ input, asset, memory }) {
+          const learned = memory.ids.some(id =>
+            memory.recall(id)?.includes('preserve leading zeros'),
+          );
+          return { output: transfer(input, asset.text, learned), ms: 10 };
+        },
+        grade(_task, output) {
+          return { passed: output === selection };
+        },
+      },
+    );
+    const result = await replay.run();
+    expect(result).toMatchObject({ status: 'inspect', count: 1, gain: 1 });
+    expect(JSON.stringify(result)).not.toContain(test.task);
+    expect(test.dispatches).toBe(0);
+  } finally {
+    project.close();
+  }
 }
 
 it('validates a registered Prompt in the workbench and pins stable and rollback in new CLI runs', async () => {
@@ -819,6 +866,7 @@ it('validates a registered Prompt in the workbench and pins stable and rollback 
   const documents = history('recall');
   const test = stockPlan(fixture, documents);
   const { workspace, plan, original, text, task } = test;
+  await selectStock(test);
   const grants = {
     run: false,
     resume: false,

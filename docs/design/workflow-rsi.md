@@ -62,6 +62,28 @@ const validationRoles = { ...roles, [target.role]: evaluationNode(target.node) }
 - **建议与验收分开。** 运行时只接收指定资产内的增量，沿用假设和字节预算。可选审查器只看假设与前后文本，返回 `null` 或 `{ concern, probe }`。格式错误和异常记为 `unavailable`。审查结果不参与计分。审查过后重读证据与基线，发生变化必须重做。建议本身不预留样本、不发布。所有者独立选优后把锁定的 `change` 交给原验证计划，照常人工审核、发布和回滚。
 - **验证不采集轨迹。** `evaluationNode` 只去掉开发采集声明，`preview.variants` 和 `variants()` 绑定相同的无采集节点。注册工作流把上例 `validationRoles` 传给 `prepareLocalTrials`，内置编译验证模板也必须省略采集字段。评测授权和发布后的实际开发节点授权分别核对，二者摘要可能不同。验证侧依旧拒绝开启采集的节点。
 
+## 离线同请求影子对照
+
+`@adf/cli` 的 `prepareShadowReplay` 只做选优前的诊断。使用与 [工作台](#工作台中的对照与发布) 相同的 `ValidationPlan`，按 `split.selection` 的登记顺序提供输入和决策前的外部响应快照。首版支持 UTF-8 文本或规范化的 JSON 文本，输入字节的 SHA-256 必须等于 `taskDigest`。把采样规则、回放实现、评分函数、设备条件与版本纳入所有者的 `plan.revision`。接口不调用计划中的终测准备函数。
+
+```ts
+import { prepareShadowReplay } from '@adf/cli';
+
+const replay = await prepareShadowReplay(project.rsi, blobs, plan, {
+  requests, // 每行含 input、external、未镜像时实测或模拟的 soloMs
+  deadlineMs: 100,
+  mode: { kind: 'fixed', baseline, memory: readOnlySnapshots },
+}, { decide, grade });
+const result = await replay.run();
+```
+
+1. **先登记再回放。** 准备时复用项目分区登记，在本地 CAS 按顺序保存请求摘要、任务族、外部响应摘要、时限、版本和对照顺序。所有者在运行前记下 `replay.id`，进程中断仍有原始分母。每个句柄只运行一次。重建句柄可重放同一选优窗口，多次重放不能算新增证据。输入与外部快照内容由所有者保存在受控目录。
+2. **隔离读写。** 固定资产时 A、镜像 A 和 B 都基于同一只读 `MemoryRun`，每次重置召回额度。A 用 `baseline`，B 用 `plan.change`。学习对照时两侧都用 `plan.change`，改传 `mode: { kind: 'learning', target, topics, seed, baseline, proposed }`，最后两项为学习策略摘要。`seed` 是已批准的 `{summary, fact}` 序列。从同一份种子建立两个私有临时 Memory 项目，均无外部提供方，首个决策前检查快照摘要。双方完成本次决策与评分后，分别调用 `learn(policyDigest, event)`，把返回的可选经验只写入本侧。镜像不写回。不完整请求两侧都不学习。结束时清理两个目录。
+3. **记录损失和干扰。** 同一设备上按任务族交替镜像 A→A→B 与 B→A→镜像 A，奇数族多出的首位也轮换。A/A 输出或判定不一致，或两次 A 与独跑参考耗时的最大比值大于 1.05 时停止。未发出的请求仍计入分母。超时、缺失、无效输出或异常都不能通过删除样本补齐。任何未完成的窗口均不排名。
+4. **只建议复核。** 先按同请求计算通过与否的差值，再按族等权平均。示例默认要求平均提升至少 5 个百分点、没有退化的族或关键失败，各族配对耗时几何平均比不超过 1.10。仅返回 `inspect`、`reject`、`incomplete` 或 `interference`。合格也需锁定候选，使用独立终测并人工发布。单族、少量样本和重复比较不能证明统计显著性。
+
+这是受信宿主的同步、纯数据回放。`decide` 只收本次数据、资产和只读召回会话，只允许返回 `{output, ms}` 或缺失。`grade` 使用固定预期给出 `{passed, critical?}`。`ms` 是回放记录的时长，没有在线计时或抢占。接口没有提交、发消息或调用外部工具的通道，不能沙箱化任意 JS 闭包。不得传入不受信代码、真实服务或有副作用的回调。真实资源争用与灰度效果需要另行验证。见[配对回放反例](../../packages/cli/tests/shadow-replay.test.ts)和[外部工作流贯通测试](../../packages/cli/tests/registered-memory.test.ts)。
+
 ## 工作台中的对照与发布
 
 工作区使用 `--allow-memory --allow-rsi` 可查看「经验与改进」中的验证计划、开发依据、文本差异、结论、历史版本及撤销记录。两项权限都开启才会返回资产文本。正文按需读取。页面显示留出对照的通过组数和规则，不显示留出任务、报告、调用详情或原始样本。模型归纳只能提供思路。
