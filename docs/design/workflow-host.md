@@ -79,6 +79,23 @@ process.exitCode = await executeCli(process.argv.slice(2), { workflows: [workflo
 - `objective` 声明指标、方向和可选目标，`score` 来自交付验证。`trend(values)` 只返回允许公开的轮次和指标。`ratioMetric` 可随已验证结果提供逐样本正数读数，样本 ID 和原始配对表留在宿主。样本、单位或方向不匹配时仅并列展示。
 - 默认按输入、工作流版本、参数、绑定节点与执行程序指纹判断可比性。若只有生成策略在变，`evaluation(parameters)` 可明确列出评测角色和其余固定条件。遗漏评测条件会令结果失去可比性。重跑从新运行开始。内置模板的历史轮次证明和 `task.explore` 不会自动套用在自定义图上。
 
+### 外部图的开发反馈
+
+登记原生图后，在生成节点声明 `memory: { topics: ['stock'] }`，并在项目中授权主题。宿主在 `operations.execute` 内绑定该角色冻结的 `adfMemory`，检查生成物的父引用。图不传递 Memory 路径或自行拼装快照。新运行按项目、工作流、角色和评测契约选取经验。契约包含图版本、评测节点和工具、目标与 `evaluation().conditions`。所有者须列全评测角色和非节点条件，变更评测语义时更新 revision。缺省只按图版本隔离，不能自动写回。
+
+`complete` 可在 `verified` 或 `rejected` 中附上这一项。
+
+```ts
+const feedback = {
+  candidate: { role: 'export', key: 'export/1', port: 'candidate' },
+  verification: { role: 'check', key: 'check/1' },
+  summary: '库存编码格式',
+  fact: '将 SKU 作为字符串导出，保留前导零。'
+}
+```
+
+宿主读取本次运行中两个不同角色的提交回执，校验候选、输入谱系和结论。普通检查命令用退出码 0、1 对应 pass、reject。标准评测器还须有与候选一致的唯一报告。事实文本由受信适配器负责筛选，宿主只能核对事实的证据来源。重复恢复按评测尝试幂等，冲突报错，查看和只读留出运行均不写入。切换契约后旧快照可检查，旧的无契约目录不能继续写回。见 [CLI 合成集成测试](../../packages/cli/tests/registered-memory.test.ts)。
+
 ### 本机 stdio
 
 宿主在本机登记配置和策略，客户端按名称选择。握手使用 `adf.rpc/v1`、客户端信息和可选帧大小上限，无需声明 IR 版本。使用 [Python stdio](../../clients/README.md) 前确认握手能力 `capabilities.workflow = adf.workflow/v1`，方法使用 `workflow.*`，提交或审批响应丢失时用原幂等键核对已提交结果。

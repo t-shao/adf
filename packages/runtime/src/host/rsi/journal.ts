@@ -90,6 +90,30 @@ export function openRsiStore(
 class Journal {
   constructor(private readonly db: DatabaseSync) {}
 
+  /** Reject a relabelled failure before any new final sample is dispatched. The exact
+   * proposal remains idempotent. No verdict or rejection detail enters the proposer view. */
+  appendProposal(draft: RsiProposal) {
+    const rejected = this.db
+      .prepare(`SELECT proposal.id FROM rsi_events AS proposal
+      JOIN rsi_events AS verdict ON json_extract(verdict.body,'$.proposalId')=proposal.id
+      WHERE proposal.kind='proposal' AND proposal.target=? AND verdict.kind='review'
+        AND json_extract(verdict.body,'$.verdict')='reject'
+        AND json_extract(proposal.body,'$.evidenceDigest')=?`)
+      .iterate(draft.target, draft.evidenceDigest);
+    const change = (entry: RsiProposal) =>
+      digest([
+        entry.tests[0]!.plan.variants.baseline,
+        entry.assets.map(({ kind, id, digest }) => [kind, id, digest]),
+      ]);
+    const key = change(draft);
+    for (const row of rejected) {
+      const previous = this.proposal(String(row.id), draft.target);
+      if (previous.id !== identity(draft) && change(previous) === key)
+        throw new Error('Repeated rejected change on the same development evidence');
+    }
+    return this.append(draft);
+  }
+
   appendReview(entry: RsiReview) {
     // A replay must keep the original approval ID, including pre-aggregate v1 reviews.
     const { impact: _impact, ...original } = entry;

@@ -1,3 +1,4 @@
+import { captureEvaluation } from '@adf/experiment';
 import {
   type ArtifactPointer,
   type ArtifactRef,
@@ -11,7 +12,7 @@ import { processState, type ReceiptStore } from '../storage/receipt-store.js';
 import { type ArchivedContext, pointerKey, samePointer, taskIdentity } from '../worker/identity.js';
 import { observation } from '../worker/trajectory.js';
 import type { SuccessfulResult } from '../worker/worker-port.js';
-import { admittedAgent } from './runner-identities.js';
+import { admittedAgent, evaluationRunner } from './runner-identities.js';
 
 /** Scoped to a single host-opened run. Content alone never identifies its producer. */
 export interface ArchiveRef {
@@ -192,6 +193,41 @@ export class RunArchive {
 
   attempt(attemptId: string) {
     return this.read(attemptId);
+  }
+
+  /** Resolve the standard report attached to this exact producer and evaluation.
+   * Plain command verifiers have no structured report. */
+  verifiedReport(candidate: ArchiveRef, verifierId: string) {
+    const producer = this.attempt(candidate.attemptId);
+    const artifact = producer.output(candidate.port);
+    const verifier = this.attempt(verifierId);
+    const row = this.receipts.processEvidence(this.runId, verifierId);
+    check(row && artifact.digest === candidate.digest && this.consumed(verifierId, artifact));
+    const ports = Object.keys(verifier.result.outputs).filter(
+      port => verifier.result.outputs[port]?.kind === 'eval-report',
+    );
+    if (!ports.length && row.runner_id !== evaluationRunner.id) return;
+    check(
+      ports.length === 1 &&
+        row.runner_id === evaluationRunner.id &&
+        row.runner_version === evaluationRunner.version,
+    );
+    const report = verifier.output(ports[0]!);
+    check(
+      report.evalReport &&
+        verifier.result.outcome === (report.evalReport.hardGatePassed ? 'pass' : 'reject'),
+    );
+    this.blobs.verify(report.digest);
+    captureEvaluation(
+      { ref: artifact, attemptId: producer.attemptId, envelopeDigest: producer.envelopeDigest },
+      report.evalReport.evalSpecDigest,
+      {
+        attemptId: verifierId,
+        evaluator: { ...evaluationRunner, envelopeDigest: verifier.envelopeDigest },
+      },
+      report,
+    );
+    return report;
   }
 
   /** Private owner access only. A stopped or failed agent may still have useful observations.

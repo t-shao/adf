@@ -331,6 +331,7 @@ export class FeedbackLedger {
           WHERE value IN (SELECT value FROM json_each($requested))) AS overlap
       FROM feedback
       WHERE workflow=$workflow AND role=$role AND retired IS NULL AND seq <= $through
+        AND json_extract(body,'$.contractDigest') IS $contract
         AND json_extract(body,'$.runId') <> $exclude AND overlap > 0
         AND NOT EXISTS (SELECT 1 FROM json_each(body,'$.topics')
           WHERE value NOT IN (SELECT value FROM json_each($allowed)))
@@ -348,6 +349,7 @@ export class FeedbackLedger {
     const params = {
       $workflow: selection.workflow,
       $role: selection.role,
+      $contract: selection.contractDigest ?? null,
       $requested: canonicalJson(topics),
       $allowed: canonicalJson(this.policy.topics),
       $notes: context?.includeStrategy ? 1 : 0,
@@ -361,6 +363,7 @@ export class FeedbackLedger {
       if (
         document.workflow !== selection.workflow ||
         document.role !== selection.role ||
+        document.contractDigest !== selection.contractDigest ||
         document.runId === excludeRun ||
         !document.topics.some(topic => topics.includes(topic))
       ) {
@@ -376,9 +379,9 @@ export class FeedbackLedger {
     const sets = this.db
       .prepare(`
       SELECT DISTINCT json_extract(body,'$.topics') AS topics FROM feedback
-      WHERE workflow=? AND role=? AND retired IS NULL
+      WHERE workflow=? AND role=? AND retired IS NULL AND json_extract(body,'$.contractDigest') IS ?
     `)
-      .iterate(selection.workflow, selection.role);
+      .iterate(selection.workflow, selection.role, selection.contractDigest ?? null);
     let maximum = 0;
     for (const row of sets) {
       const topics: string[] = JSON.parse(String(row.topics));

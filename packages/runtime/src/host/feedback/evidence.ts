@@ -13,6 +13,8 @@ import {
 } from './scope.js';
 
 export interface MemoryScope {
+  /** Registered workflow revision and frozen evaluation conditions. */
+  readonly contractDigest?: string;
   readonly project: string;
   readonly workflow: string;
   readonly role: string;
@@ -42,6 +44,7 @@ export interface StrategyEvidence {
 }
 
 export interface MemorySelection {
+  readonly contractDigest?: string;
   readonly workflow: string;
   readonly role: string;
   readonly topics: readonly string[];
@@ -83,8 +86,18 @@ export function attemptContext(
   return { ...(proposal && { proposal }), ...(metrics && { metrics: { ...metrics } }) };
 }
 
+/** Minimal link to the exact registered development trial. No artifact body or trace. */
+export interface TrialLink {
+  readonly producerId: string;
+  readonly port: string;
+  readonly candidateDigest: string;
+  readonly nodeDigest: string;
+  readonly outcome: 'pass' | 'reject';
+}
+
 export interface MemoryObservation extends MemorySelection, Omit<DevelopmentEvidence, 'project'> {
   readonly summary: string;
+  readonly trial?: TrialLink;
   readonly context?: AttemptContext;
   readonly taskDigest?: string;
   /** Local holdout exclusion for an entry resource whose task has other inputs. */
@@ -98,6 +111,7 @@ export interface MemoryObservation extends MemorySelection, Omit<DevelopmentEvid
 export type RunFeedback = Pick<
   MemoryObservation,
   | 'context'
+  | 'trial'
   | 'attemptId'
   | 'reportDigest'
   | 'summary'
@@ -189,10 +203,32 @@ export function projectDocument(
   input: MemoryObservation,
   supersedes?: string,
 ): FeedbackDocument {
-  const { workflow, role, runId, partition, reportDigest, summary, fact, taskDigest, attemptId } =
-    input;
+  const {
+    workflow,
+    role,
+    runId,
+    partition,
+    reportDigest,
+    summary,
+    fact,
+    taskDigest,
+    attemptId,
+    contractDigest,
+    trial,
+  } = input;
   if (
     partition !== 'development' ||
+    (contractDigest !== undefined && !isDigest(contractDigest)) ||
+    (trial !== undefined &&
+      (!contractDigest ||
+        !attemptId ||
+        !taskDigest ||
+        !fields(trial, ['producerId', 'candidateDigest', 'nodeDigest', 'outcome', 'port']) ||
+        !memoryName(trial.port) ||
+        !validText(trial.producerId, 160) ||
+        !isDigest(trial.candidateDigest) ||
+        !isDigest(trial.nodeDigest) ||
+        !['pass', 'reject'].includes(trial.outcome))) ||
     ('project' in input && input.project !== policy.project) ||
     !memoryName(workflow) ||
     !memoryName(role) ||
@@ -225,6 +261,8 @@ export function projectDocument(
     reportDigest,
     summary,
     fact,
+    ...(contractDigest && { contractDigest }),
+    ...(trial && { trial }),
     ...(context ? { context } : {}),
     ...(implementation === undefined ? {} : { implementation }),
     ...(taskDigest === undefined ? {} : { taskDigest }),

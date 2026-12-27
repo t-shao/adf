@@ -97,6 +97,7 @@ export function assessMeasurements(
       document.partition !== 'development' ||
       document.workflow !== scope.workflow ||
       document.role !== scope.role ||
+      document.contractDigest !== scope.contractDigest ||
       !Array.isArray(document.topics) ||
       document.topics.length !== topics.length ||
       !topics.every((topic, index) => document.topics[index] === topic) ||

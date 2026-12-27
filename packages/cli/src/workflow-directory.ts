@@ -28,7 +28,7 @@ import {
   validateRunnerCredentials,
 } from '@adf/runtime/host';
 import type { TaskManifest } from './task-request.js';
-import { isTemplateKind, templateBindings } from './templates/registry.js';
+import { isTemplateKind, registeredScope, templateBindings } from './templates/registry.js';
 import {
   bindRunners,
   type Descriptor,
@@ -52,6 +52,7 @@ function memoryRequest(
   return {
     runId,
     workflow: workflowId(steps),
+    ...registeredScope(steps),
     roles,
     taskDigest: task?.inputDigest ?? source.digest,
   };
@@ -89,6 +90,11 @@ function restoreMemory(
   const request = memoryRequest(descriptor, pinned?.runId ?? '', task);
   if (!request && !pinned) return;
   if (!request || !pinned || !owner) throw new Error('Missing or unexpected memory manifest');
+  // Legacy registered snapshots are inspectable, never silently resumed under a new contract.
+  if (readOnly && !pinned.contractDigest && request.contractDigest) {
+    const { contractDigest: _legacy, ...legacy } = request;
+    return new MemoryRun(owner, legacy, pinned, blobs);
+  }
   // Approvals, status and retries only consult the immutable run. Open the project on feedback.
   return new MemoryRun(
     owner,

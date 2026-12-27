@@ -97,7 +97,7 @@ export function selection(
 }
 
 export function journal(rsi: RsiReader, { target }: Source) {
-  return rsi.history(target).map(({ id, at }) => ({ ...rsi.inspect(id), at }));
+  return rsi.timeline(target);
 }
 
 const identifier = (value: unknown): value is string =>

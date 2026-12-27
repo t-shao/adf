@@ -121,6 +121,15 @@ function registeredBindings(steps: RegisteredSteps) {
   };
 }
 
+/** Pin registered evidence and releases to the owner's evaluator, never the mutable Prompt. */
+export function registeredScope(steps: Steps) {
+  if (steps.kind !== 'registered') return {};
+  const contractDigest = steps.evaluation
+    ? registeredBindings(steps).evaluator
+    : digest([steps.id, steps.revision]);
+  return { contractDigest };
+}
+
 /** Bindings are derived from the admitted descriptor, never added to the persisted manifest. */
 export function templateBindings(steps: Steps) {
   if (steps.kind === 'registered') return registeredBindings(steps);

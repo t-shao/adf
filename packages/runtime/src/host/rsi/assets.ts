@@ -4,6 +4,7 @@ import { fields, isDigest, memoryName } from '../feedback/scope.js';
 import { admitsAgentInput } from '../runner-identities.js';
 
 export interface RsiTarget {
+  readonly contractDigest?: string;
   readonly workflow: string;
   readonly role: string;
   /** Original, policy-controlled node, before any releases. */
@@ -33,10 +34,12 @@ export interface RevisionAsset extends AssetRef {
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
-export function targetKey(project: string, { workflow, role, node }: RsiTarget) {
+export function targetKey(project: string, { workflow, role, node, contractDigest }: RsiTarget) {
+  if (contractDigest !== undefined && !isDigest(contractDigest))
+    throw new Error('Invalid evaluation contract');
   if (!memoryName(workflow) || !memoryName(role) || !admitsAgentInput(node.runner, 'textAssets'))
     throw new Error('RSI requires an admitted agent role with text assets');
-  return digest([project, workflow, role, node]);
+  return digest([project, workflow, role, node, ...(contractDigest ? [contractDigest] : [])]);
 }
 
 function references(node: ExecStepNode) {

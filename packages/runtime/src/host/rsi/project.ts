@@ -124,7 +124,12 @@ export class ProjectRsi {
     const { target, topics, basis, summary, change } = input;
     const { workflow, role, node } = target;
     const key = targetKey(this.policy.project, target);
-    const scope = { workflow, role, topics: memoryTopics(topics, this.policy.topics) };
+    const scope = {
+      workflow,
+      role,
+      topics: memoryTopics(topics, this.policy.topics),
+      ...(target.contractDigest && { contractDigest: target.contractDigest }),
+    };
     if (
       node.config.memory !== undefined &&
       digest(approvedMemory(node, this.policy, workflow, role).topics) !== digest(scope.topics)
@@ -235,7 +240,7 @@ export class ProjectRsi {
       return this.store.transaction(journal => {
         journal.baseline(draft);
         this.checkEvidence(draft);
-        return journal.append(draft);
+        return journal.appendProposal(draft);
       });
     });
   }
@@ -416,6 +421,43 @@ export class ProjectRsi {
 
   inspect(id: string) {
     return this.store.transaction(journal => journal.read(id), 'read');
+  }
+
+  /** Owner-only. One consistent read across proposals, receipts, decisions and rollbacks. */
+  timeline(target: RsiTarget) {
+    const key = targetKey(this.policy.project, target);
+    return this.store.transaction(
+      journal => journal.history(key).map(({ id, at }) => ({ ...journal.read(id), at })),
+      'read',
+    );
+  }
+
+  /** Newest distinct development trials only. Never derive suggestions from release verdicts. */
+  developmentHistory(scope: MemorySelection, limit = 20) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new Error('Invalid development history limit');
+    return this.store.transaction(() => {
+      const seen = new Set<string>();
+      const rows = [];
+      for (const { id, document } of this.evidence(scope, 'observations')) {
+        const { taskDigest, trial, implementation, reportDigest } = document;
+        const result = trial
+          ? [trial.nodeDigest, trial.candidateDigest, trial.outcome]
+          : implementation
+            ? [
+                implementation.evalSpecDigest,
+                implementation.candidateDigest,
+                implementation.measurement ?? null,
+              ]
+            : reportDigest;
+        const key = digest([taskDigest ?? null, result]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push({ id, document });
+        if (rows.length === limit) break;
+      }
+      return rows;
+    }, 'read');
   }
 
   history(target: RsiTarget) {

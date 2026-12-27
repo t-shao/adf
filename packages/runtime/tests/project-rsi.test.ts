@@ -130,6 +130,46 @@ function reviewed(input = request) {
   return { draft, pairs, review };
 }
 
+it('separates the owner timeline from reusable development trials, including after recovery', async () => {
+  const { rsi } = project;
+  const before = rsi.developmentHistory(scope);
+  expect(before).toHaveLength(4);
+  expect(rsi.developmentHistory(scope, 1)).toEqual(before.slice(0, 1));
+  expect(() => rsi.developmentHistory(scope, 101)).toThrow(/limit/);
+  const draft = rsi.propose(request);
+  const reject = rsi.review(
+    draft.id,
+    draft.tests.map(test => syntheticPair(test, 11)),
+  );
+  expect(reject.verdict).toBe('reject');
+  expect(rsi.propose(request).id).toBe(draft.id);
+  expect(() =>
+    rsi.propose({ ...request, summary: 'New title', holdouts: [syntheticHoldout('another')] }),
+  ).toThrow(/Repeated rejected/);
+  const { review } = reviewed({ ...request, change: skill, holdouts: [syntheticHoldout('fresh')] });
+  const published = rsi.publish(review.id, decision);
+  rsi.rollback(published.id, decision);
+  project.close();
+  project = open();
+  const restored = project.rsi;
+  expect(restored.timeline(target).map(entry => entry.kind)).toEqual([
+    'rollback',
+    'publish',
+    'review',
+    'proposal',
+    'review',
+    'proposal',
+  ]);
+  expect(restored.timeline({ ...target, contractDigest: digest('new evaluation') })).toEqual([]);
+  expect(restored.developmentHistory(scope)).toEqual(before);
+  expect(JSON.stringify(before)).not.toContain(draft.tests[0]!.taskDigest);
+  expect(
+    restored.developmentHistory({ ...scope, contractDigest: digest('new evaluation') }),
+  ).toEqual([]);
+  project.retract(ids[0]!, 'Invalid input');
+  expect(restored.developmentHistory(scope)).toHaveLength(3);
+});
+
 it('reserves an exact preview and protects a workbench plan against changed evidence or holdouts', async () => {
   const { rsi } = project;
   const before = rsi.preview(request);
