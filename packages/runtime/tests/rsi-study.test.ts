@@ -339,6 +339,33 @@ it('backfills the task in a pre-index frozen snapshot without an evaluation', as
   expect(() => project.rsi.registerSplit({ ...split, selection: [task] })).toThrow(/overlaps/);
 });
 
+it('locks one strict candidate before a second plan can preselect a different final cohort', () => {
+  const input = request();
+  const firstPlan = project.rsi.propose(input);
+  const extra = syntheticHoldout('alternate');
+  const other = {
+    ...input,
+    summary: 'Same candidate, different plan',
+    holdouts: [extra],
+    split: { ...split, final: [sample('alternate', extra.taskDigest)] },
+  };
+  const concurrent = open();
+  try {
+    expect(concurrent.rsi.propose(input).id).toBe(firstPlan.id);
+    expect(() => concurrent.rsi.propose(other)).toThrow(/reserved/);
+    expect(concurrent.rsi.available(digest('fresh'), [extra.taskDigest])).toBe(true);
+    expect(concurrent.rsi.timeline(target)).toHaveLength(1);
+    expect(
+      concurrent.rsi.propose({
+        ...other,
+        change: { kind: 'prompt', text: 'Copy identifiers verbatim.' },
+      }).id,
+    ).not.toBe(firstPlan.id);
+  } finally {
+    concurrent.close();
+  }
+});
+
 it('reserves atomically, recovers receipts without another dispatch, and never recycles on rollback', async () => {
   const input = request();
   const initial = project.rsi.preview(input, holdouts);

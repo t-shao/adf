@@ -166,14 +166,18 @@ class Journal {
     saveReceipt(this.db, proposal, task, pair);
   }
 
-  /** Reject a relabelled failure before any new final sample is dispatched. The exact
-   * proposal remains idempotent. No verdict or rejection detail enters the proposer view. */
+  /** Lock a strict candidate at reservation, before two plans can race to different
+   * final cohorts. Legacy proposals retain their rejection-only duplicate check. */
   appendProposal(draft: RsiProposal) {
-    const rejected = this.db
-      .prepare(`SELECT proposal.id FROM rsi_events AS proposal
-      JOIN rsi_events AS verdict ON json_extract(verdict.body,'$.proposalId')=proposal.id
-      WHERE proposal.kind='proposal' AND proposal.target=? AND verdict.kind='review'
-        AND json_extract(verdict.body,'$.verdict')='reject'
+    const id = identity(draft);
+    if (this.db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(id))
+      return this.proposal(id, draft.target);
+    const prior = this.db
+      .prepare(`SELECT proposal.id, json_extract(verdict.body,'$.verdict') AS decision
+      FROM rsi_events AS proposal LEFT JOIN rsi_events AS verdict
+        ON verdict.kind='review' AND json_extract(verdict.body,'$.proposalId')=proposal.id
+      WHERE proposal.kind='proposal' AND proposal.target=?
+        AND (json_type(proposal.body,'$.split')='object' OR json_extract(verdict.body,'$.verdict')='reject')
         AND json_extract(proposal.body,'$.evidenceDigest')=?`)
       .iterate(draft.target, draft.evidenceDigest);
     const change = (entry: RsiProposal) =>
@@ -182,10 +186,12 @@ class Journal {
         entry.assets.map(({ kind, id, digest }) => [kind, id, digest]),
       ]);
     const key = change(draft);
-    for (const row of rejected) {
+    for (const row of prior) {
       const previous = this.proposal(String(row.id), draft.target);
-      if (previous.id !== identity(draft) && change(previous) === key)
+      if (change(previous) !== key) continue;
+      if (row.decision === 'reject')
         throw new Error('Repeated rejected change on the same development evidence');
+      throw new Error('Candidate already reserved for final validation');
     }
     const proposal = this.append(draft);
     allocate(
