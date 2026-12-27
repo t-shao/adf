@@ -30,6 +30,8 @@ export interface MemoryRunRequest {
   readonly workflow: string;
   readonly roles: Readonly<Record<string, ExecStepNode>>;
   readonly taskDigest?: string;
+  /** Entry bytes for excluding seen development inputs, never part of Recall. */
+  readonly sourceDigest?: string;
 }
 
 export interface MemoryManifest {
@@ -50,6 +52,7 @@ export function scopes(
   if (
     !memoryName(workflow) ||
     (contractDigest !== undefined && !isDigest(contractDigest)) ||
+    (request.sourceDigest !== undefined && (!isDigest(request.sourceDigest) || !taskDigest)) ||
     !memoryName(runId) ||
     (taskDigest !== undefined && !isDigest(taskDigest))
   )

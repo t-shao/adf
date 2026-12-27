@@ -84,6 +84,7 @@ export async function retain(
     workflow,
     role,
     runId,
+    ...(document.contractDigest && { contractDigest: document.contractDigest }),
     partition,
     reportDigest,
     fact: parts.join('\n'),
@@ -115,6 +116,7 @@ export async function recall(
   confirm: (job: SubmittedFeedback, state: 'completed' | 'unknown') => void,
 ): Promise<RecallBatch> {
   const { project, workflow, role, topics, limits } = scope;
+  const contract = scope.contractDigest ? { contractDigest: scope.contractDigest } : {};
   let ready = pending.ready;
   if ('submit' in provider) {
     await Promise.all(
@@ -122,7 +124,10 @@ export async function recall(
         let state: Confirmation;
         try {
           state = await traceOperation('memory', 'confirm', async span => {
-            const value = await provider.check({ project, workflow, role }, job.operation);
+            const value = await provider.check(
+              { project, workflow, role, ...contract },
+              job.operation,
+            );
             if (value !== 'completed' && value !== 'unknown' && value !== 'submitted')
               throw new Error('Unexpected memory transfer status');
             span.setAttribute('adf.outcome', value);
@@ -144,6 +149,7 @@ export async function recall(
         project,
         workflow,
         role,
+        ...contract,
         query: [workflow, role, ...topics].join(' '),
         limit: limits.entries,
       }),

@@ -1,6 +1,6 @@
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
-import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
+import { type AssetRef, computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import {
   FileLock,
@@ -20,10 +20,13 @@ import { resolveScope, type Source } from './sources.js';
 export interface PreparedTrial {
   readonly holdout: RsiRequest['holdouts'][number];
   run: (source: HoldoutSource, proposalId: string) => Promise<HoldoutPair>;
+  /** Read previously committed receipts only. No worker dispatch or new evidence. */
+  recover?: (proposalId: string) => Promise<HoldoutPair | undefined>;
 }
 
 /** Trusted code supplied to the embedding host. The browser can select only a frozen plan. */
-export interface ValidationPlan extends Pick<RsiRequest, 'basis' | 'summary' | 'change'> {
+export interface ValidationPlan
+  extends Pick<RsiRequest, 'basis' | 'summary' | 'change' | 'hypothesis' | 'split'> {
   readonly profile: string;
   readonly role: string;
   /** Digest of the owner-controlled cases, tools, limits and preparation code. */
@@ -50,13 +53,22 @@ export function registered(plans: readonly ValidationPlan[], source: Source) {
 
 function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
   if (!/^[0-9a-f]{64}$/.test(plan.revision)) throw new Error('An owner plan revision is required');
-  const { basis, change, summary } = plan;
+  const { basis, change, summary, hypothesis, split } = plan;
+  const config = source.target.node.config;
+  const base =
+    change.kind === 'prompt'
+      ? (config.promptRef as AssetRef)
+      : (config.skills as AssetRef[] | undefined)?.find(skill => skill.id === change.id);
+  const blob = base && source.assets.blobs.get(base.digest);
   const request = normalizeJsonValue({
     target: source.target,
     topics: source.scope.topics,
     basis,
     change,
     summary,
+    ...(hypothesis && { hypothesis }),
+    ...(split && { split }),
+    ...(hypothesis && blob && { original: Buffer.from(blob.bytes).toString('utf8') }),
   });
   const rule = plan.rule ? rsi.registerRule(source.target, plan.rule) : undefined;
   if (!plan.cases.length) throw new Error('Empty validation plan');
@@ -71,6 +83,13 @@ function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
   const selection = rsi.preview(request, roster);
   if (!selection.eligible) return selection;
   const id = digest(['adf.validation/v1', source.scope.id, plan.revision, roster, selection.token]);
+  if (
+    !rsi.available(
+      id,
+      roster.map(test => test.taskDigest),
+    )
+  )
+    return { eligible: false, reason: 'consumed' } as const;
   return { ...selection, request, rule, id, roster };
 }
 
@@ -168,7 +187,14 @@ export class Validations {
       const pairs: HoldoutPair[] = [];
       for (const trial of prepared.trials) {
         check();
-        pairs.push(await trial.run(reader, proposal.id));
+        pairs.push(
+          await rsi.runTrial(
+            proposal.id,
+            trial.holdout.taskDigest,
+            () => trial.run(reader, proposal.id),
+            trial.recover ? () => trial.recover!(proposal.id) : undefined,
+          ),
+        );
       }
       check();
       rsi.review(proposal.id, pairs);

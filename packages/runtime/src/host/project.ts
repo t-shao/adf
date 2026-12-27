@@ -257,6 +257,7 @@ export class ProjectMemory {
     const request = structuredClone(input);
     const { runId } = request;
     const targets = scopes(request, this.policy);
+    if (request.taskDigest) this.ledger.developmentInput(request.taskDigest, request.sourceDigest);
     const binding = digest([targets, this.provider?.id ?? null]);
     let stored = this.ledger.frozen(runId, binding);
     if (!stored) {
@@ -332,6 +333,7 @@ export const MemoryHost = {
       | 'history'
       | 'timeline'
       | 'developmentHistory'
+      | 'available'
       | 'inspect'
       | 'assess'
       | 'preview'

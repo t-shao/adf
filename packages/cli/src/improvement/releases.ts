@@ -184,8 +184,17 @@ export async function readChange(
         minImprovement: gate.minImprovement,
       };
     });
+    const claim = selected.hypothesis;
+    const hypothesis = claim && {
+      mechanism: claim.mechanism,
+      prediction: claim.prediction,
+      guard: claim.guard,
+      asset: claim.asset,
+      ...(claim.coordination && { coordination: claim.coordination }),
+    };
     return {
       ...difference(source, log, selected),
+      ...(hypothesis && { hypothesis, editBytes: selected.editBytes! }),
       ...(review?.kind === 'review' && review.impact ? { impact: review.impact } : {}),
       evidence,
       total: selected.documentIds.length,

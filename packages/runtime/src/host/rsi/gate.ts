@@ -72,11 +72,13 @@ export function freezeHoldouts(change: Change, cases: readonly Holdout<Gate>[]) 
   )
     throw new Error('RSI requires a short change summary and a positive improvement gate');
   const controls = new Set<string>();
+  const samples = new Set<string>();
   return cases.map(test => {
     const { taskDigest, sourceCheckpoint, evaluator, gate, memoryDigest, controlsDigest } = test;
     const key = digest([sourceCheckpoint, controlsDigest]);
     if (
       !isDigest(taskDigest) ||
+      samples.has(taskDigest) ||
       !isDigest(controlsDigest) ||
       !sourceCheckpoint.trim() ||
       controls.has(key) ||
@@ -84,6 +86,7 @@ export function freezeHoldouts(change: Change, cases: readonly Holdout<Gate>[]) 
     )
       throw new Error('Invalid or repeated holdout case');
     controls.add(key);
+    samples.add(taskDigest);
     const proposal: EvolutionProposal = {
       proposalId: digest([binding, test]),
       baselineBundleDigest: variants.baseline,
@@ -117,16 +120,16 @@ export function freezeHoldouts(change: Change, cases: readonly Holdout<Gate>[]) 
 export type FrozenHoldout = ReturnType<typeof freezeHoldouts>[number];
 
 /** Never accept a caller-provided verdict. Verify provenance and both gates for every frozen pair. */
-export function evaluateHoldouts(
+export function compareHoldouts(
   tests: readonly FrozenHoldout[],
   pairs: readonly HoldoutPair[],
-  rule?: WorkflowRule,
+  rule: boolean,
 ) {
   if (!tests.length || tests.length !== pairs.length)
     throw new Error('Incomplete RSI holdout evidence');
   const attempts = new Set<string>();
   const reports = new Set<string>();
-  const records = tests.map(({ plan, sourceCheckpoint, experimentDigest }, index) => {
+  return tests.map(({ plan, sourceCheckpoint, experimentDigest }, index) => {
     const { baseline, proposed } = pairs[index]!;
     for (const arm of [baseline, proposed]) {
       if (arm.sourceCheckpoint !== sourceCheckpoint || reports.has(arm.report.digest))
@@ -159,6 +162,14 @@ export function evaluateHoldouts(
       throw new Error('Holdout does not match the frozen RSI experiment');
     return { ...record, decision: result.verdict.decision, reason: result.verdict.reasonCode };
   });
+}
+
+export function evaluateHoldouts(
+  tests: readonly FrozenHoldout[],
+  pairs: readonly HoldoutPair[],
+  rule?: WorkflowRule,
+) {
+  const records = compareHoldouts(tests, pairs, Boolean(rule));
   if (!rule) return records;
   const decision = decide(rule, pairs);
   return records.map(record => ({ ...record, ...decision }));

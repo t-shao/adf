@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
+import { assertDevelopment, initializeSamples } from '../rsi/samples.js';
 import {
   attemptContext,
   comparisonGroup,
@@ -127,10 +128,17 @@ export class FeedbackLedger {
         }
         if (this.db.prepare('SELECT project FROM owner WHERE version=1').get()?.project !== project)
           throw new Error('Wrong memory project or version');
+        if (
+          this.db
+            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'")
+            .get()
+        )
+          initializeSamples(this.db);
         // Index only the current format. Local reads stop as soon as the catalog is full.
         this.db.exec(`
           CREATE INDEX IF NOT EXISTS feedback_kind
             ON feedback(workflow,role,json_extract(body,'$.kind'),seq DESC) WHERE retired IS NULL;
+          CREATE INDEX IF NOT EXISTS feedback_identity ON feedback(json_extract(body,'$.taskDigest'));
           CREATE INDEX IF NOT EXISTS feedback_task
             ON feedback(workflow,role,json_extract(body,'$.kind'),json_extract(body,'$.taskDigest'),seq DESC)
             WHERE retired IS NULL;
@@ -206,6 +214,20 @@ export class FeedbackLedger {
     return row && String(row.spec);
   }
 
+  private linkInput(task: string, source: string) {
+    const prior = this.db.prepare('SELECT source FROM feedback_inputs WHERE task=?').get(task);
+    if (prior && prior.source !== source) throw new Error('Conflicting development entry');
+    if (!prior) this.db.prepare('INSERT INTO feedback_inputs VALUES (?,?)').run(task, source);
+  }
+
+  /** A development dispatch exposes its input even when the worker never reports a fact. */
+  developmentInput(task: string, source?: string) {
+    this.transaction(() => {
+      assertDevelopment(this.db, task, source);
+      if (source) this.linkInput(task, source);
+    });
+  }
+
   // A retired development example is still a seen example.
   overlaps(tasks: readonly string[], specifications: readonly string[]) {
     // Older read-only projects have no entry index. Opening for a write adds it without
@@ -218,9 +240,10 @@ export class FeedbackLedger {
     ) {
       const seen = this.db
         .prepare(
-          'SELECT 1 FROM feedback_inputs WHERE source IN (SELECT value FROM json_each(?)) LIMIT 1',
+          `SELECT 1 FROM feedback_inputs WHERE source IN (SELECT value FROM json_each($tasks))
+          OR task IN (SELECT value FROM json_each($tasks)) LIMIT 1`,
         )
-        .get(canonicalJson(tasks));
+        .get({ $tasks: canonicalJson(tasks) });
       if (seen) return true;
     }
     // Untagged v1 reports only recorded the specification in their fixed fact suffix.
@@ -252,14 +275,14 @@ export class FeedbackLedger {
     const { workflow, role, runId, reportDigest, attemptId } = document;
     const event = digest([workflow, role, runId, attemptId ?? reportDigest, supersedes ?? null]);
     return this.transaction(() => {
-      if (input.sourceDigest && document.taskDigest) {
-        const task = document.taskDigest;
-        const link = this.db.prepare('SELECT source FROM feedback_inputs WHERE task=?').get(task);
-        if (link && link.source !== input.sourceDigest)
-          throw new Error('Conflicting development entry');
-        if (!link)
-          this.db.prepare('INSERT INTO feedback_inputs VALUES (?,?)').run(task, input.sourceDigest);
-      }
+      assertDevelopment(
+        this.db,
+        document.taskDigest,
+        input.sourceDigest,
+        input.evalSpecDigest ?? document.implementation?.evalSpecDigest ?? legacySpec(document),
+      );
+      if (input.sourceDigest && document.taskDigest)
+        this.linkInput(document.taskDigest, input.sourceDigest);
       const prior = this.db.prepare('SELECT id, state FROM feedback WHERE event=?').get(event);
       if (prior) {
         if (prior.id !== id) throw new Error('Conflicting feedback for the same event');

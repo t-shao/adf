@@ -262,6 +262,7 @@ it('holds an exact workbench plan across an interrupted validation and separates
     };
     let calls = 0;
     let closed = 0;
+    let committed: ReturnType<typeof syntheticPair> | undefined;
     const plan: ValidationPlan = {
       profile: 'repair',
       role: 'diagnose',
@@ -293,11 +294,15 @@ it('holds an exact workbench plan across an interrupted validation and separates
               holdout,
               async run(reader, id) {
                 calls++;
-                if (calls === 1) throw new Error('Simulated interruption');
                 const frozen = reader.variants(target, id);
-                return syntheticPair(frozen.tests[0]!, 0, true, 0, {
+                committed = syntheticPair(frozen.tests[0]!, 0, true, 0, {
                   baselineFailure: 'correctness_failed',
                 });
+                if (calls === 1) throw new Error('Simulated interruption');
+                return committed;
+              },
+              async recover() {
+                return committed;
               },
             },
           ],
@@ -359,7 +364,7 @@ it('holds an exact workbench plan across an interrupted validation and separates
     await expect(host.validate(request)).rejects.toThrow();
     await first;
     await host.validate(request);
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
     expect(closed).toBe(2);
     const reviewed = await page();
     expect(reviewed.versions).toEqual([]);
@@ -400,9 +405,27 @@ it('holds an exact workbench plan across an interrupted validation and separates
     expect((await page()).versions[0]?.revoked).toBeTruthy();
     publisher.decide({ ...revoke, action: 'rollback' });
     expect((await page()).versions[0]?.proposal).toBeNull();
-    const current = (await page()).candidates[0]!;
+    expect((await page()).candidates).toMatchObject([{ reason: 'consumed' }]);
+    const fresh = syntheticHoldout('next');
+    const next: ValidationPlan = {
+      ...plan,
+      revision: digest('next'),
+      cases: [
+        { taskDigest: fresh.taskDigest, gate: { evalSpecDigest: fresh.gate.evalSpecDigest } },
+      ],
+      async prepare(context) {
+        const prepared = await plan.prepare(context);
+        const holdout = {
+          ...fresh,
+          gate: { ...context.rule!, evalSpecDigest: fresh.gate.evalSpecDigest },
+        };
+        return { ...prepared, trials: [{ ...prepared.trials[0]!, holdout }] };
+      },
+    };
+    const updated = new Workbench(workspace, { ...grants, validate: true }, undefined, [next]);
+    const current = (await page(updated)).candidates[0]!;
     if (!('id' in current)) throw new Error('Missing renewed plan');
-    await host.validate({ scope: initial.scope, id: current.id });
+    await updated.validate({ scope: initial.scope, id: current.id });
     const latest = (await page()).proposals[0]!;
     project.retract(source, 'No longer supported');
     expect((await page()).proposals[0]?.stale).toBe(true);

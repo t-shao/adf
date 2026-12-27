@@ -124,7 +124,13 @@ afterEach(() => {
 
 function reviewed(input = request) {
   const { rsi } = project;
-  const draft = rsi.propose(input);
+  // Each different candidate or release gets a fresh independent final panel.
+  const round = rsi.history(input.target).filter(entry => entry.kind === 'proposal').length;
+  const holdouts =
+    round === 0 || input.holdouts !== request.holdouts
+      ? input.holdouts
+      : request.holdouts.map((_, index) => syntheticHoldout(`panel-${round}-${index}`));
+  const draft = rsi.propose({ ...input, holdouts });
   const pairs = draft.tests.map(test => syntheticPair(test));
   const review = rsi.review(draft.id, pairs);
   return { draft, pairs, review };
@@ -711,8 +717,44 @@ it('cannot substitute a fresh successful trial for a pinned one or reinterpret n
   expect(() => project.rsi.publish(measured.review.id, decision)).toThrow(/changed/);
 });
 
-it('excludes source bytes seen through a composite task without exporting or re-keying the entry', async () => {
+it('imports consumed v1 final tasks before new feedback without changing approved identities', async () => {
+  const { draft, review, pairs } = reviewed();
+  project.close();
+  // Recreate the pre-index layout only in this test's disposable project.
+  const db = new DatabaseSync(join(directory, 'memory.sqlite'));
+  try {
+    db.exec('DROP TABLE rsi_samples');
+  } finally {
+    db.close();
+  }
+  project = open();
+  await expect(
+    project.observe({ ...observation(12), taskDigest: draft.tests[0]!.taskDigest }),
+  ).rejects.toThrow(/Reserved/);
+  expect(project.rsi.review(draft.id, pairs)).toEqual(review);
+  expect(() => project.rsi.propose({ ...request, change: skill })).toThrow(/reserved/);
+  expect(project.rsi.publish(review.id, decision).kind).toBe('publish');
+});
+
+it('blocks reverse contamination before storage, including late source links and report specs', async () => {
   const { review } = reviewed();
+  const { implementation: _unused, ...input } = observation(10);
+  const test = syntheticHoldout();
+  const id = await project.observe(input);
+  await expect(project.observe({ ...input, sourceDigest: test.taskDigest })).rejects.toThrow(
+    /Reserved/,
+  );
+  expect(await project.observe(input)).toBe(id);
+  await expect(
+    project.observe({ ...input, runId: 'copy', taskDigest: test.taskDigest }),
+  ).rejects.toThrow(/Reserved/);
+  await expect(
+    project.observe({ ...input, runId: 'copy', evalSpecDigest: test.gate.evalSpecDigest }),
+  ).rejects.toThrow(/Reserved/);
+  expect(project.rsi.publish(review.id, decision).kind).toBe('publish');
+});
+
+it('excludes source bytes seen through a composite task without exporting or re-keying the entry', async () => {
   const { implementation: _unused, ...input } = observation(10);
   const sourceDigest = syntheticHoldout().taskDigest;
   const id = await project.observe(input);
@@ -727,13 +769,12 @@ it('excludes source bytes seen through a composite task without exporting or re-
     /Conflicting/,
   );
   await expect(project.observe({ ...input, sourceDigest: 'invalid' })).rejects.toThrow(/Invalid/);
-  expect(() => project.rsi.publish(review.id, decision)).toThrow(/overlaps/);
+  expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
   project.retract(id, 'no longer used');
   expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
 });
 
 it('protects holdout specifications on untagged evaluations, even after withdrawal', async () => {
-  const { review } = reviewed();
   const test = syntheticHoldout();
   const { implementation: _unused, ...input } = observation(10);
   const evalSpecDigest = test.gate.evalSpecDigest;
@@ -745,7 +786,6 @@ it('protects holdout specifications on untagged evaluations, even after withdraw
     /Conflicting/,
   );
   expect(project.rsi.assess(scope, rule).eligible).toBe(true);
-  expect(() => project.rsi.publish(review.id, decision)).toThrow(/overlaps/);
   expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
   project.retract(id, 'no longer used');
   expect(() => project.rsi.propose(request)).toThrow(/overlaps/);
@@ -911,7 +951,12 @@ it('freezes approved reference texts with SKILL.md in a deterministic order', ()
     `${skill.text}\n\n## references/limits.md\n\nMax\n\n## references/width.md\n\nBytes`,
   ]);
   references['references/limits.md'] = 'Different';
-  const changed = rsi.propose({ ...request, change: { ...skill, references } });
+  expect(() => rsi.propose({ ...request, change: { ...skill, references } })).toThrow(/reserved/);
+  const changed = rsi.propose({
+    ...request,
+    holdouts: [syntheticHoldout('changed')],
+    change: { ...skill, references },
+  });
   expect(changed.tests[0]?.plan.variants.proposed).not.toBe(draft.tests[0]?.plan.variants.proposed);
   expect(digest(variant.node)).toBe(draft.tests[0]?.plan.variants.proposed);
 });

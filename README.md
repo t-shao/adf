@@ -41,7 +41,7 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 | 审核诊断后再修复，或迭代优化算子代码 | [本机 Workflow Host](docs/design/workflow-host.md) | `bug-triage` 或 `compiler-opt` 模板，支持 CLI、stdio 和本机工作台 |
 | 在 CLI、Python 和工作台运行自己的 LangGraph 图 | [外部工作流示例](examples/registered-workflow/README.md) · [接入契约](docs/design/workflow-host.md#登记本机适配器) | 受信宿主登记图，复用运行、审批、恢复和回放，也可[写回已核验的开发经验](docs/design/workflow-host.md#外部图的开发反馈) |
 | 编写新流程，或在自己的宿主内执行 | [StateGraph 示例](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) · [宿主基础库 API](packages/runtime/src/host/index.ts) | JS/TS 定义图，宿主负责授权、审批和持久化 |
-| 用历史结果改进后续运行与稳定资产 | [Memory 与 Recall](docs/design/workflow-memory.md) · [RSI 资产发布](docs/design/workflow-rsi.md) | 按角色冻结经验，或由受信宿主做独立测试集对照并发布 Prompt / Skill |
+| 用历史结果改进后续运行与稳定资产 | [Memory 与 Recall](docs/design/workflow-memory.md) · [RSI 资产发布](docs/design/workflow-rsi.md) | 按角色冻结经验，用[单假设和独立终测](docs/design/workflow-rsi.md#单假设和独立终测)比较 Prompt / Skill，人工发布或回滚 |
 
 ## 快速上手
 

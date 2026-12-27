@@ -17,6 +17,29 @@
 | 确认使用 | `rsi.publish(reviewId, decision)` | 新版本摘要。宿主另行授权节点，工作流显式选用 |
 | 发现回归 | `rsi.rollback(releaseId, decision)` | 生成指回上一份获批内容的新版本，保留审计历史 |
 
+## 单假设和独立终测
+
+注册工作流以宿主派生的 `target.contractDigest` 固定评测条件，在 `ValidationPlan` 和 `RsiRequest` 中同时给出 `hypothesis` 与 `split`。内置模板兼容已有调用，提供其中一项即启用两项校验。未启用时仍执行项目级输入去重和工作台派发预留，无法推断任务族。建议所有新计划启用完整契约。见[外部工作流端到端测试](../../packages/cli/tests/registered-memory.test.ts)与[跨会话恢复测试](../../packages/runtime/tests/rsi-study.test.ts)。
+
+```ts
+const hypothesis = {
+  mechanism: '数值化会丢失库存编码前导零',
+  evidence: [developmentDocumentId],
+  prediction: '带前缀编码能逐字节还原',
+  guard: '无前缀编码、日期和空字段保持原样',
+  asset: { kind: 'skill', id: 'stock-text', references: ['references/identifier.md'] },
+  coordination: '主文指明哪些字段调用引用规则。分别移除路由或规则后前导零用例均失败。'
+} as const
+const split = { development, selection, final }
+project.rsi.registerSplit(split)
+```
+
+- **一项可证伪的变化。** 所有者给出原目标、允许调整的资产及引用、评测门禁和执行授权。假设引用 1–20 条有效开发证据，必须有机制、可检查的预测和保护条件。每份提案限定同一角色的一份 Prompt 或 Skill。引用路径必须逐一匹配，合并为该 Skill 的静态文本，一同发布与回滚。有引用时需说明联动依据。审批人核查预测和保护条件是否确实由固定门禁覆盖。复合机制可在开发侧做原版、仅主文、仅引用、完整变更四组消融。文字检查无法证明只有一个原因。
+- **改动预算。** 严格模式对同一资产去掉两端共同字节后，删除和新增 UTF-8 字节合计最多 2048。分散编辑可能被保守多计。总文本上限仍为 64 KiB。修改初始资产时 SDK 传 `original` 作为内容摘要见证，工作台自动从登记资产读取。提案不保存这份副本。后续版本直接对比生效文本。候选不能替换节点权限、工具、流程图、门禁或计划。
+- **样本分区。** 每行含规范化输入 `taskDigest`、原始谱系 `sourceDigest` 和稳定族名 `family`。每种摘要和每个族只属于一种用途。开发集包含本次证据的所有任务，选优集由所有者在终测前使用，单一候选可以显式填空数组。终测逐项对应 `cases` 的顺序。先调用 `registerSplit` 可在采样前登记用途，未预登记时在提案事务内登记。宿主保存原始数据、分组依据和备选次数，把方案版本写入 `revision`。没有来源的历史数据不能补推谱系。
+- **一次派发。** CLI 冻结 Memory 时登记已见入口，即使没有反馈也不能再用作终测。提案事务统一预留所有终测任务。工作台使用 `rsi.runTrial(id, taskDigest, run, recover?)`，先持久化派发标记，后在锁外运行。崩溃后只读取已验证回执，或由受信 `recover` 从原检查点和归档读回同一次评测。无法核实则停用该计划，准备全新样本。禁止在 `prepare` 或 `recover` 运行终测。复核后删除暂存回执，保留摘要、占用和既有评审。换标题、计划、版本、回滚或撤销都不归还样本。升级时已有提案的终测任务保守视作已派发。旧的未决提案需恢复原回执，不能盲重试。
+- **适用边界。** 旧 SDK 可手动交付已有回执，严格计划须通过 `runTrial`。项目事务能约束框架的派发和验收，不能阻止受信宿主另起进程、错报谱系或把外部数据写进自由文本。一个独立样本只能证明流程可用。真实发布需据独立任务族、预先选定的最小收益和误差预算确定样本量，保持终测封存。终测不用于调参。
+
 ## 工作台中的对照与发布
 
 工作区使用 `--allow-memory --allow-rsi` 可查看「经验与改进」中的验证计划、开发依据、文本差异、结论、历史版本及撤销记录。两项权限都开启才会返回资产文本。正文按需读取。页面显示留出对照的通过组数和规则，不显示留出任务、报告、调用详情或原始样本。模型归纳只能提供思路。
@@ -27,14 +50,15 @@
 - `prepare({target, planId, rule, check})` 只在显式提交验证后调用，返回有序的 `trials` 及可选的 `close`。每项是 `{holdout, run(reader, proposalId)}`，可以直接用 `prepareCompilerHoldout`。准备函数须以 `planId` 复用原目录、只读快照、受信执行器、检查点和回执，在每次实际派发前执行 `check()` 并核验自己的执行授权。若准备本身抛错，由准备函数释放资源。传给试验的 `reader` 只解析这次提案的两个版本。不得向开发 Memory 写入留出内容。
 - `--allow-publish` 允许人工确认指定审核、回滚、永久撤销。使用代码门禁的发布须登记相同版本的规则。工作台取本机所有者身份并要求填写原因。发布通过不会扩大运行授权。新版本可在「版本」中复制完整标识。撤销当前稳定版本必须额外确认阻止后续跟随启动。
 
-`rsi.preview(requestWithoutHoldouts, cases?)` 在现有项目上读取候选与精确开发证据，不执行评测或创建提案。工作台传入 `cases` 中的 `taskDigest` 和 `gate.evalSpecDigest`，准备样本前先排除有开发记录的输入和评测规格。命中返回 `eligible: false` 与 `reason: 'overlap'`。提案、复核和发布时仍会独立检查。工作台将其令牌与当前登记、规则、样本和版本绑定。准备完成后，按顺序核对各例输入和门禁，再用 `rsi.propose(request, {preview, planId})` 固定提案。原有单参数接口不变。同一目标的验证互斥，重复提交已完成的计划直接读取原结论。未完成的验证可用原条件继续。候选、基线或开发证据发生变化时须重新核对，不允许用原计划替换评测样本。浏览器仅能选择服务端计划，不能传入脚本、成绩、通过结论或文件路径。
+`rsi.preview(requestWithoutHoldouts, cases?)` 在现有项目上读取候选与精确开发证据，不执行评测或创建提案。工作台传入 `cases` 中的 `taskDigest` 和 `gate.evalSpecDigest`，准备样本前先排除有开发记录的输入和评测规格。命中返回 `eligible: false` 与 `reason: 'overlap'`。提案、复核和发布时仍会独立检查。工作台将其令牌与当前登记、规则、样本和版本绑定。准备完成后，按顺序核对各例输入和门禁，再用 `rsi.propose(request, {preview, planId})` 固定提案。原有单参数接口不变。同一目标的验证互斥，重复提交已完成的计划直接读取原结论。未完成的验证只能在原条件下读取已有回执，尚未派发的样本可照原计划继续。候选、基线或开发证据发生变化时须重新核对，不允许用原计划替换评测样本。浏览器仅能选择服务端计划，不能传入脚本、成绩、通过结论或文件路径。
 
 ### 为工作流登记本机对照
 
 `@adf/cli` 的 `prepareLocalTrials(controls, prepare)` 可直接作为计划准备函数的返回值。它集中处理标准隔离、受信执行器、项目私有目录、持久化图和回执、共同的只读 Memory 快照及资源关闭。验证计划仍由所有者安装。浏览器没有设置这些参数的接口。
 
-- `controls` 使用工作台传入的 `planId`、计划修订 `revision`、受信的 `policy` 和 `runners`、工作流名 `workflow`、角色节点 `roles` 及允许自主执行的角色 `autonomous`。回调 `check()` 须检查原登记和已冻结工具，准备前和每次派发前调用。没有在策略中授权的实际节点不能执行。
+- `controls` 对注册图传入 `contractDigest: target.contractDigest`，其余使用工作台传入的 `planId`、计划修订 `revision`、受信的 `policy` 和 `runners`、工作流名 `workflow`、角色节点 `roles` 及允许自主执行的角色 `autonomous`。回调 `check()` 须检查原登记和已冻结工具，准备前和每次派发前调用。没有在策略中授权的实际节点不能执行。
 - `prepare(session)` 返回已登记顺序的试验。用 `session()` 准备共同起点，`session(key)` 在同一目录按稳定操作键取得独立的图线程和受信执行端口。工作流负责选择哪些状态可用于两侧，恢复时必须先读取已有状态。试验完成或出错后工作台调用返回对象的 `close()`。
+- 注册图的单候选命令检查可用 `RoundReader.commandEvaluation(producer, port, verification, run)`。传入两个原始 WorkerStep 和只读验证会话，核对角色、节点、输入指针、Memory、清单、命令退出码与回执。宿主另从冻结计划附加 `sourceCheckpoint` 和 `experimentDigest`。
 - [Bug 修复接入测试](../../packages/cli/tests/repair-rsi.test.ts)从同一个诊断检查点建立两条单轮试验，各自停在原生图的诊断确认步骤。测试代码核对固定诊断后作出决定。实际部署由所有者负责该审核，不会因启动验证而自动同意诊断。
 - 对标准单轮 `bug-triage.fix`，`new RoundReader(run.runId, run.worker, run.receipts, run.blobs).repairEvaluation(snapshot.values, nodes, run)` 核对只读快照、补丁产物、复现输入、诊断、运行清单和生成与验证节点的已完成回执。此接口用于没有额外输入端口的固定对照。门禁的 `evalSpecDigest` 使用 `computeCanonicalDigest(nodes.verify)`，`variantDigest` 取实际修复节点。验证退出码 0 为通过，1 为正确性失败，其余或缺失不生成可比较证据。报告从原始回执重建，`metrics` 为空。此接口不能代替诊断审核，不能从普通开发记录提取留出证据。
 

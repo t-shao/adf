@@ -11,6 +11,7 @@ import {
 } from '../feedback/scope.js';
 import { type AssetChange, materialize, type RsiTarget, revise, targetKey } from './assets.js';
 import {
+  compareHoldouts,
   evaluateHoldouts,
   freezeHoldouts,
   type Holdout,
@@ -18,6 +19,7 @@ import {
   holdoutImpact,
   ruleGate,
 } from './gate.js';
+import { checkHypothesis, type Hypothesis } from './hypothesis.js';
 import type {
   OwnerDecision,
   openRsiStore,
@@ -26,6 +28,7 @@ import type {
   RsiRevocation,
 } from './journal.js';
 import { type RuleGate, RuleRegistry, type WorkflowRule } from './rules.js';
+import { checkSplit, type StudySplit } from './samples.js';
 import { assessMeasurements, type StrategyRule } from './strategy.js';
 
 /** A bare digest retains the v1 current-head check. Historic use is always explicit. */
@@ -33,12 +36,21 @@ export type ReleaseSelector = string | { readonly version: string };
 
 export interface RsiRequest {
   readonly target: RsiTarget;
+  /** Required together for registered workflows. Legacy built-ins may opt in. */
+  readonly hypothesis?: Hypothesis;
+  readonly split?: StudySplit;
+  /** CAS witness for an original Prompt/Skill, never persisted in this request. */
+  readonly original?: string;
   readonly topics: readonly string[];
   /** Observations are an owner hypothesis, not a measured strategy claim. */
   readonly basis: StrategyRule | 'observations';
   readonly change: AssetChange;
   readonly summary: string;
   readonly holdouts: readonly (Holdout | Holdout<RuleGate>)[];
+}
+
+function plannedToken(token: string, cases: readonly { taskDigest: string; gate: unknown }[]) {
+  return digest([token, cases.map(({ taskDigest, gate }) => ({ taskDigest, gate }))]);
 }
 
 function approval(input: OwnerDecision) {
@@ -61,6 +73,18 @@ export class ProjectRsi {
   ) {}
 
   private readonly rules = new RuleRegistry();
+
+  /** May be called before any development or selection runs. The roster is owner data. */
+  registerSplit(input: StudySplit) {
+    const split = normalizeJsonValue(input);
+    checkSplit(split, []);
+    this.store.transaction(journal => journal.registerSplit(split));
+    return digest(split);
+  }
+
+  available(planId: string, tasks: readonly string[]) {
+    return this.store.transaction(journal => journal.available(planId, tasks), 'read');
+  }
 
   registerRule(target: RsiTarget, input: WorkflowRule) {
     return this.rules.register(targetKey(this.policy.project, target), input);
@@ -121,7 +145,24 @@ export class ProjectRsi {
 
   /** Read an exact development cohort and asset baseline before preparing any holdout. */
   private nomination(input: Omit<RsiRequest, 'holdouts'>) {
-    const { target, topics, basis, summary, change } = input;
+    const { target, topics, basis, summary, change, split, hypothesis } = input;
+    if (
+      !fields(input, [
+        'target',
+        'topics',
+        'basis',
+        'summary',
+        'change',
+        'holdouts',
+        'split',
+        'hypothesis',
+        'original',
+      ]) ||
+      !fields(target, ['workflow', 'role', 'node', 'contractDigest']) ||
+      ((target.contractDigest !== undefined || hypothesis !== undefined || split !== undefined) &&
+        (!hypothesis || !split))
+    )
+      throw new Error('Expected one hypothesis and an owner validation split');
     const { workflow, role, node } = target;
     const key = targetKey(this.policy.project, target);
     const scope = {
@@ -147,6 +188,11 @@ export class ProjectRsi {
       }
       if (!documents.length || documents.some(item => !item.document.taskDigest))
         return { eligible: false as const, reason: 'missing_evidence' };
+      if (split)
+        checkSplit(
+          split,
+          documents.map(item => item.document.taskDigest!),
+        );
       const batch = developmentExport(documents);
       const release = journal.head(key);
       const parent = release?.id ?? null;
@@ -160,10 +206,23 @@ export class ProjectRsi {
         proposed: digest(materialize(node, assets).node),
       };
       const documentIds = documents.map(item => item.id);
-      const token = digest([key, parent, scope, basis, batch.digest, variants, summary]);
+      const claim = hypothesis
+        ? checkHypothesis(hypothesis, documentIds, target, change, assets, previous, input.original)
+        : undefined;
+      const token = digest([
+        key,
+        parent,
+        scope,
+        basis,
+        batch.digest,
+        variants,
+        summary,
+        ...(claim ? [claim, split] : []),
+      ]);
       return {
         eligible: true as const,
         token,
+        claim,
         key,
         parent,
         scope,
@@ -188,15 +247,35 @@ export class ProjectRsi {
       )
     )
       return { eligible: false as const, reason: 'overlap' };
+    if (input.split && cases)
+      checkSplit(
+        input.split,
+        [],
+        cases.map(test => test.taskDigest),
+      );
     const planned = this.nomination(normalizeJsonValue(input));
     if (!planned.eligible) return planned;
     const { token, parent, documentIds, assets, variants } = planned;
-    return { eligible: true as const, token, parent, documentIds, assets, variants };
+    return {
+      eligible: true as const,
+      token: input.split && cases ? plannedToken(token, cases) : token,
+      parent,
+      documentIds,
+      assets,
+      variants,
+      ...planned.claim,
+    };
   }
 
   propose(input: RsiRequest, reservation?: { preview: string; planId: string }) {
     const request = normalizeJsonValue(input);
     const { target, basis, summary, change, holdouts } = request;
+    if (request.split)
+      checkSplit(
+        request.split,
+        [],
+        holdouts.map(test => test.taskDigest),
+      );
     const rule = ruleGate(holdouts);
     if (rule) this.rules.lookup(targetKey(this.policy.project, target), rule);
     if (
@@ -215,11 +294,13 @@ export class ProjectRsi {
           throw new Error('RSI requires task-bound development evidence');
         throw new Error(`Ineligible strategy: ${planned.reason}`);
       }
-      if (reservation && (reservation.preview !== planned.token || !isDigest(reservation.planId)))
+      const token = request.split ? plannedToken(planned.token, holdouts) : planned.token;
+      if (reservation && (reservation.preview !== token || !isDigest(reservation.planId)))
         throw new Error('Stale RSI preview');
       const { key, parent, scope, variants, documentIds, assets, evidenceDigest, evidenceRunIds } =
         planned;
       const binding = [key, parent, scope, basis, evidenceDigest, variants, summary, holdouts];
+      if (planned.claim && request.split) binding.push(digest([planned.claim, request.split]));
       if (reservation) binding.push(reservation.planId);
       const tests = freezeHoldouts(
         { kind: change.kind, variants, summary, evidenceRunIds, binding: digest(binding) },
@@ -227,6 +308,8 @@ export class ProjectRsi {
       );
       const draft: RsiProposal = {
         kind: 'proposal',
+        ...planned.claim,
+        ...(request.split && { split: request.split }),
         target: key,
         parent,
         scope,
@@ -257,6 +340,37 @@ export class ProjectRsi {
         tests: draft.tests,
       };
     }, 'read');
+  }
+
+  /** At most one dispatch per final case. Unknown outcomes require a read-only receipt
+   * recovery supplied by the owner, never another execution. No user code under the lock. */
+  async runTrial(
+    proposalId: string,
+    taskDigest: string,
+    dispatch: () => Promise<HoldoutPair>,
+    recover?: () => Promise<HoldoutPair | undefined>,
+  ) {
+    const claim = this.store.transaction(journal => {
+      const draft = journal.read(proposalId);
+      if (draft.kind !== 'proposal' || !draft.tests.some(test => test.taskDigest === taskDigest))
+        throw new Error('Expected a frozen final sample');
+      journal.baseline(draft);
+      this.checkEvidence(draft);
+      return {
+        ...journal.beginTrial(proposalId, taskDigest),
+        test: draft.tests.find(test => test.taskDigest === taskDigest)!,
+      };
+    });
+    if (claim.pair) return claim.pair;
+    const receipt = claim.recover ? await recover?.() : await dispatch();
+    if (!receipt)
+      throw new Error(
+        'Final sample already dispatched. Recover its original receipt or retire the plan',
+      );
+    const pair = normalizeJsonValue(receipt);
+    compareHoldouts([claim.test], [pair], 'kind' in claim.test.plan.gate);
+    this.store.transaction(journal => journal.saveReceipt(proposalId, taskDigest, pair));
+    return pair;
   }
 
   review(proposalId: string, pairs: readonly HoldoutPair[]) {

@@ -90,6 +90,7 @@ export { ExecutionDeclined } from './review.js';
 export { type CompilerSeed, type RoundEvidence, RoundReader, type RoundSource } from './rounds.js';
 export type { AssetChange, Revision, RevisionAsset, RsiTarget } from './rsi/assets.js';
 export type { FrozenHoldout, Holdout, HoldoutPair, HoldoutSource } from './rsi/gate.js';
+export type { Hypothesis } from './rsi/hypothesis.js';
 export type {
   OwnerDecision,
   RsiProposal,
@@ -99,6 +100,7 @@ export type {
 } from './rsi/journal.js';
 export type { ProjectRsi, ReleaseSelector, RsiRequest } from './rsi/project.js';
 export type { RuleGate, VerifiedComparison, WorkflowRule } from './rsi/rules.js';
+export type { StudyCase, StudySplit } from './rsi/samples.js';
 export {
   assessStrategy,
   type StrategyRule,

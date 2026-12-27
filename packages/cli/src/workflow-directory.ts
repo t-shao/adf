@@ -55,6 +55,7 @@ function memoryRequest(
     ...registeredScope(steps),
     roles,
     taskDigest: task?.inputDigest ?? source.digest,
+    sourceDigest: task?.inputs.find(input => input.entry)?.sha256 ?? source.digest,
   };
 }
 

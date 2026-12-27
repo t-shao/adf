@@ -3,12 +3,24 @@ import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import type { MemorySelection } from '../feedback/evidence.js';
 import type { FeedbackLedger } from '../feedback/ledger.js';
 import type { RevisionAsset } from './assets.js';
-import type { evaluateHoldouts, FrozenHoldout, holdoutImpact } from './gate.js';
+import type { evaluateHoldouts, FrozenHoldout, HoldoutPair, holdoutImpact } from './gate.js';
+import type { Hypothesis } from './hypothesis.js';
+import {
+  allocate,
+  beginTrial,
+  closeTrial,
+  initializeSamples,
+  type StudySplit,
+  saveReceipt,
+} from './samples.js';
 import type { StrategyRule } from './strategy.js';
 
 export interface RsiProposal {
   readonly kind: 'proposal';
   readonly planId?: string;
+  readonly hypothesis?: Hypothesis;
+  readonly editBytes?: number;
+  readonly split?: StudySplit;
   readonly target: string;
   readonly parent: string | null;
   readonly scope: MemorySelection;
@@ -58,6 +70,7 @@ type Entry = RsiProposal | RsiReview | RsiRelease | RsiRevocation;
 const identity = (entry: Entry) => digest(['adf.rsi/v1', entry]);
 
 function initializeJournal(db: DatabaseSync) {
+  initializeSamples(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS rsi_events (
       seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL,
@@ -90,6 +103,48 @@ export function openRsiStore(
 class Journal {
   constructor(private readonly db: DatabaseSync) {}
 
+  registerSplit(split: StudySplit) {
+    allocate(this.db, split, []);
+  }
+
+  /** Preview is advisory. Allocation under the write lock remains authoritative. */
+  available(plan: string, tasks: readonly string[]) {
+    if (
+      !this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_samples'")
+        .get()
+    )
+      return true;
+    return !this.db
+      .prepare(`SELECT 1 FROM rsi_samples AS sample
+      LEFT JOIN rsi_events AS draft ON draft.id=sample.proposal
+      WHERE sample.task IN (SELECT value FROM json_each(?)) AND
+        (sample.phase!='final' OR (sample.proposal IS NOT NULL AND json_extract(draft.body,'$.planId') IS NOT ?))
+      LIMIT 1`)
+      .get(canonicalJson(tasks), plan);
+  }
+
+  private openTrial(proposal: string) {
+    if (
+      this.db
+        .prepare(
+          "SELECT 1 FROM rsi_events WHERE kind='review' AND json_extract(body,'$.proposalId')=?",
+        )
+        .get(proposal)
+    )
+      throw new Error('RSI proposal already has a final review');
+  }
+
+  beginTrial(proposal: string, task: string) {
+    this.openTrial(proposal);
+    return beginTrial(this.db, proposal, task);
+  }
+
+  saveReceipt(proposal: string, task: string, pair: HoldoutPair) {
+    this.openTrial(proposal);
+    saveReceipt(this.db, proposal, task, pair);
+  }
+
   /** Reject a relabelled failure before any new final sample is dispatched. The exact
    * proposal remains idempotent. No verdict or rejection detail enters the proposer view. */
   appendProposal(draft: RsiProposal) {
@@ -111,14 +166,37 @@ class Journal {
       if (previous.id !== identity(draft) && change(previous) === key)
         throw new Error('Repeated rejected change on the same development evidence');
     }
-    return this.append(draft);
+    const proposal = this.append(draft);
+    allocate(
+      this.db,
+      draft.split,
+      draft.tests.map(test => test.taskDigest),
+      proposal.id,
+    );
+    const pin = this.db.prepare('UPDATE rsi_samples SET spec=? WHERE task=? AND proposal=?');
+    for (const test of draft.tests)
+      pin.run(test.plan.gate.evalSpecDigest, test.taskDigest, proposal.id);
+    return proposal;
   }
 
   appendReview(entry: RsiReview) {
     // A replay must keep the original approval ID, including pre-aggregate v1 reviews.
     const { impact: _impact, ...original } = entry;
     const exists = this.db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(identity(original));
-    return this.append<RsiReview>(exists ? original : entry);
+    const review = exists ? original : entry;
+    if (!this.db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(identity(review))) {
+      this.openTrial(entry.proposalId);
+      const draft = this.proposal(entry.proposalId, entry.target);
+      for (const [index, test] of draft.tests.entries())
+        closeTrial(
+          this.db,
+          draft.id,
+          test.taskDigest,
+          entry.results[index]!.proof,
+          Boolean(draft.split),
+        );
+    }
+    return this.append<RsiReview>(review);
   }
 
   append<T extends Entry>(entry: T) {

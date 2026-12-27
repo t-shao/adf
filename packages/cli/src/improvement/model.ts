@@ -170,6 +170,8 @@ interface Measure {
 }
 
 export interface AssetDetails {
+  hypothesis?: Omit<NonNullable<RsiProposal['hypothesis']>, 'evidence'>;
+  editBytes?: number;
   before: string;
   after: string;
   kind: 'prompt' | 'skill';
