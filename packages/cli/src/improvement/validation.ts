@@ -1,6 +1,6 @@
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
-import { type AssetRef, computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
+import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import {
   FileLock,
@@ -8,6 +8,7 @@ import {
   type HoldoutPair,
   type HoldoutSource,
   MemoryHost,
+  originalAsset,
   type ProjectRsi,
   type RsiRequest,
   type RsiTarget,
@@ -58,11 +59,7 @@ export function candidateRequest(
   assets: Source['assets'],
 ) {
   const { basis, change, summary, hypothesis, split } = plan;
-  const config = target.node.config;
-  const base =
-    change.kind === 'prompt'
-      ? (config.promptRef as AssetRef)
-      : (config.skills as AssetRef[] | undefined)?.find(skill => skill.id === change.id);
+  const base = originalAsset(target.node, change);
   const blob = base && assets.blobs.get(base.digest);
   return normalizeJsonValue({
     target,

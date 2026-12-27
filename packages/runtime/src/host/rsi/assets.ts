@@ -72,6 +72,15 @@ function references(node: ExecStepNode) {
   return { prompt, skills };
 }
 
+/** Select from the registered node, never the published overlay. New Skills have no base. */
+export function originalAsset(
+  node: ExecStepNode,
+  asset: { kind: 'prompt' } | Pick<RevisionAsset, 'kind' | 'id'>,
+): AssetRef | undefined {
+  const { prompt, skills } = references(node);
+  return asset.kind === 'prompt' ? prompt : skills.find(skill => skill.id === asset.id);
+}
+
 function assetText(change: AssetChange, promptId: string) {
   const { kind, text } = change;
   if (typeof text !== 'string' || !text.trim()) throw new Error('Empty RSI asset');

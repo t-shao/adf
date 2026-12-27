@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { type AssetRef, computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
+import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import type { RunArchive } from '../archive.js';
 import type { MemorySelection, SourcedFeedback } from '../feedback/evidence.js';
 import { fields, validText } from '../feedback/scope.js';
@@ -7,6 +7,7 @@ import { readDevelopmentTrajectory } from '../trajectory.js';
 import {
   type AssetChange,
   materialize,
+  originalAsset,
   type RevisionAsset,
   type RsiTarget,
   revise,
@@ -158,11 +159,7 @@ export async function reflect(
   const { hypothesis, target, original = '', candidate } = input;
   const { assets, history, scope, documentIds } = state;
   const { id, kind } = hypothesis.asset;
-  const config = target.node.config;
-  const base =
-    kind === 'prompt'
-      ? (config.promptRef as AssetRef)
-      : (config.skills as readonly AssetRef[] | undefined)?.find(skill => skill.id === id);
+  const base = originalAsset(target.node, hypothesis.asset);
   if (
     base
       ? base.id !== id || createHash('sha256').update(original).digest('hex') !== base.digest

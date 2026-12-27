@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { type AssetRef, computeCanonicalDigest as digest } from '@adf/kernel';
+import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { fields, isDigest, memoryName, validText } from '../feedback/scope.js';
-import type { AssetChange, RevisionAsset, RsiTarget } from './assets.js';
+import { type AssetChange, originalAsset, type RevisionAsset, type RsiTarget } from './assets.js';
 
 /** An owner-reviewed, falsifiable claim about one asset of this target role.
  * The prediction and guard describe the frozen tests. They never configure a gate. */
@@ -85,11 +85,7 @@ export function checkHypothesis(
   validateHypothesis(hypothesis, evidence);
   const { asset } = hypothesis;
   const paths = change.kind === 'skill' ? Object.keys(change.references ?? {}).sort() : [];
-  const config = target.node.config;
-  const base =
-    change.kind === 'prompt'
-      ? (config.promptRef as AssetRef)
-      : (config.skills as readonly AssetRef[] | undefined)?.find(skill => skill.id === change.id);
+  const base = originalAsset(target.node, change);
   const id = change.kind === 'prompt' ? base!.id : change.id;
   if (
     asset.id !== id ||

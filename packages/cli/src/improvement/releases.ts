@@ -1,6 +1,5 @@
-import type { AssetRef } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import { MemoryHost, type RsiProposal } from '@adf/runtime/host';
+import { MemoryHost, originalAsset, type RsiProposal } from '@adf/runtime/host';
 import type { RunCatalog } from '../analysis/catalog.js';
 import type { Workspace } from '../workspace.js';
 import type { AssetDetails, Releases } from './model.js';
@@ -127,11 +126,7 @@ function difference(source: Source, log: Log, proposal: Pick<RsiProposal, 'paren
   if (changes.length !== 1) throw new RpcFault('stale_conflict');
   const asset = changes[0]!;
   const prior = previous.find(item => item.id === asset.id);
-  const config = source.target.node.config;
-  const ref =
-    asset.kind === 'prompt'
-      ? (config.promptRef as AssetRef)
-      : (config.skills as AssetRef[] | undefined)?.find(skill => skill.id === asset.id);
+  const ref = originalAsset(source.target.node, asset);
   const blob = ref ? source.assets.blobs.get(ref.digest) : undefined;
   if (ref && !prior && !blob) throw new RpcFault('stale_conflict');
   const before = prior?.text ?? (blob ? Buffer.from(blob.bytes).toString('utf8') : '');
