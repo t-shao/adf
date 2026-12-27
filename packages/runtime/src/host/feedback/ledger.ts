@@ -653,6 +653,14 @@ export class FeedbackLedger {
     });
   }
 
+  snapshot(run: string, role: string) {
+    const row = this.db.prepare('SELECT snapshots FROM runs WHERE id=?').get(run);
+    if (!row) throw new Error('Missing development Memory run');
+    const snapshots: Record<string, unknown> = JSON.parse(String(row.snapshots));
+    if (!Object.hasOwn(snapshots, role)) throw new Error('Missing development Memory role');
+    return digest(snapshots[role]);
+  }
+
   frozen(id: string, binding: string): string | undefined {
     const row = this.db.prepare('SELECT binding,snapshots FROM runs WHERE id=?').get(id);
     if (!row) return undefined;

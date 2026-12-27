@@ -10,17 +10,21 @@ import {
 } from '@adf/kernel';
 import {
   type BlobStore,
+  evaluationNode,
   loadHostPolicy,
   MemoryHost,
   type MemoryRun,
   type ReceiptStore,
+  type ReflectionContext,
   type Revision,
   RoundReader,
+  type RunArchive,
   type TaskRequest,
   type workflowWorker,
 } from '@adf/runtime/host';
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { runOptimizer } from '../../../benchmarks/gepa-compiler-prompt/bridge.mjs';
 import {
   commandNode,
   executeCli,
@@ -29,6 +33,7 @@ import {
   prepareLocalTrials,
   type RegisteredWorkflow,
   type ValidationPlan,
+  withCliArchive,
 } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
 import { Workbench } from '../src/web/workbench.js';
@@ -79,6 +84,13 @@ async function syntheticExport(
   const binding = { key, inputDigest: digest(request), manifestDigest };
   const context = {
     role,
+    ...(node.config.trajectory === 'development' && {
+      trajectory: {
+        partition: 'development',
+        agentVersion: 'fixture',
+        requestedModel: 'synthetic',
+      },
+    }),
     nodeDigest: digest(node),
     manifestDigest,
     envelopeDigest,
@@ -136,7 +148,7 @@ const check = commandNode(
 const candidate = { role: 'export', key: 'export/1', port: 'candidate' };
 const verification = { role: 'check', key: 'check/1' };
 
-function setup() {
+function setup(capture = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'adf-stock-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const owner = { project: 'warehouse', directory: join(root, 'project'), topics };
@@ -147,6 +159,7 @@ function setup() {
         runner: 'codex',
         executable,
         prompt: 'Export the SKU.',
+        ...(capture && { trajectory: 'development' }),
         memory: { topics },
         ...(stable && { release: 'stable' }),
       },
@@ -160,6 +173,7 @@ function setup() {
   writeFileSync(
     policy,
     JSON.stringify({
+      ...(capture && { allowDevelopmentTrajectories: true }),
       trustedExecution: [node, check].map(entry => ({
         runner: entry.runner,
         nodeDigest: digest(entry),
@@ -309,6 +323,307 @@ it('binds an external Agent, writes only verified feedback and recalls on the ne
   expect(history('first')).toHaveLength(2);
 }, 20_000);
 
+// A fixture for the supervisor's captured bytes, not an Agent process. Conversion and
+// receipt joins use the same public archive and ATIF SDK as an owner application.
+function developmentBytes(archive: RunArchive, attemptId: string, prompt: string) {
+  const context = archive.context(attemptId)!;
+  const raw = Buffer.from(
+    [
+      { type: 'thread.started', thread_id: 'synthetic' },
+      { type: 'item.completed', item: { id: 'one', type: 'agent_message', text: 'START-EXPORT' } },
+      {
+        type: 'item.completed',
+        item: { id: 'two', type: 'agent_message', text: 'x'.repeat(16000) },
+      },
+      { type: 'item.completed', item: { id: 'three', type: 'agent_message', text: 'END-EXPORT' } },
+      { type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } },
+    ]
+      .map(event => JSON.stringify(event))
+      .join('\n') + '\n',
+  );
+  const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
+  vi.spyOn(archive, 'trajectorySource').mockImplementation(id => {
+    expect(id).toBe(attemptId);
+    return {
+      status: 'captured',
+      raw,
+      prompt,
+      evidence: {
+        runId: archive.runId,
+        attemptId,
+        runner: { id: 'codex', version: 1 },
+        role: context.role,
+        manifestDigest: context.manifestDigest,
+        nodeDigest: context.nodeDigest,
+        envelopeDigest: context.envelopeDigest,
+        state: 'completed',
+        ...context.trajectory!,
+        status: 'captured',
+        digest: sha(raw),
+        bytes: raw.length,
+        promptDigest: sha(prompt),
+        startedAt: '2026-01-01T00:00:00Z',
+        durationMs: 100,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+      },
+    };
+  });
+}
+
+async function captureFixture() {
+  const fixture = setup(true);
+  const { start, history, root, owner, node, definition, policy, executable } = fixture;
+  expect((await start('failed')).status).toBe('rejected');
+  expect((await start('recalled')).status).toBe('verified');
+  const rows = history('failed');
+  const failed = rows.find(row => row.document.trial?.outcome === 'reject')!;
+  const test = stockPlan(fixture, rows);
+  const { plan, original } = test;
+  const dataDir = join(root, 'failed');
+  const manifest = JSON.parse(readFileSync(join(dataDir, 'workflow-manifest.json'), 'utf8'));
+  const target = {
+    workflow: definition.id,
+    role: 'export',
+    node,
+    contractDigest: failed.document.contractDigest!,
+  };
+  const input = {
+    topics,
+    target,
+    original,
+    hypothesis: plan.hypothesis!,
+    candidate: { kind: 'prompt' as const, text: 'Export digits as identifiers.' },
+  };
+  const project = MemoryHost.open(owner);
+  onTestFinished(() => project.close());
+  const { rsi } = project;
+  const open = {
+    dataDir,
+    policyPath: policy,
+    runners: { codex: { executable } },
+    runId: manifest.runId,
+  };
+
+  return {
+    root,
+    rsi,
+    definition,
+    open,
+    failed,
+    input,
+    test,
+    snapshot: manifest.memory.snapshots.export as string,
+  };
+}
+
+function checkedProposal({
+  test,
+  root,
+  failed,
+  input,
+  snapshot,
+}: Awaited<ReturnType<typeof captureFixture>>) {
+  const { original, text, task } = test;
+  return vi.fn(async (context: ReflectionContext) => {
+    expect(Object.keys(context).sort()).toEqual([
+      'asset',
+      'history',
+      'hypothesis',
+      'scope',
+      'trial',
+    ]);
+    expect(context.trial).toMatchObject({
+      documentId: failed.id,
+      matchesBaseline: true,
+      memoryDigest: snapshot,
+      candidateDigest: failed.document.trial!.candidateDigest,
+      evaluation: {
+        hardPassed: false,
+        exitCode: 1,
+        reportDigest: failed.document.reportDigest,
+      },
+    });
+    expect(context.trial.atif).toContain('START-EXPORT');
+    expect(context.trial.atif).toContain('END-EXPORT');
+    expect(context.trial.atif).toContain('x'.repeat(16000));
+    expect(context.asset).toEqual({
+      original,
+      baseline: original,
+      candidate: input.candidate.text,
+    });
+    expect(context.history.map(row => row.document.trial!.outcome)).toEqual(['reject', 'pass']);
+    for (const excluded of [task, 'BARCODE=0073', 'LOT=0029', 'synthetic-noncredential', root])
+      expect(JSON.stringify(context)).not.toContain(excluded);
+    return { kind: 'prompt' as const, text };
+  });
+}
+
+async function searchPrompt(
+  context: ReflectionContext,
+  python: string,
+  root: string,
+  text: string,
+  task: string,
+) {
+  const transcript = join(root, 'only-synthetic-development.jsonl');
+  let reflected = 0;
+  const search = await runOptimizer({
+    python,
+    transcript,
+    config: {
+      mode: 'offline',
+      baselinePrompt: context.asset.baseline,
+      reflectionRemaining: 1,
+    },
+    async callback(request) {
+      if (request.kind === 'reflect') {
+        reflected++;
+        expect(JSON.stringify(request.modelInput)).toContain('END-EXPORT');
+        expect(JSON.stringify(request.modelInput)).not.toContain(task);
+        return { status: 'ok', value: text };
+      }
+      if (request.kind === 'proposal') return { status: 'ok', value: null };
+      const correct = transfer('SKU=001', request.prompt, false) === 'SKU=001';
+      return {
+        status: 'ok',
+        value: { score: Number(correct), ...(correct ? {} : { context }) },
+      };
+    },
+  });
+  expect(search).toMatchObject({ gepaBest: { prompt: text } });
+  expect(reflected).toBe(1);
+  return { kind: 'prompt' as const, text };
+}
+
+async function validateCaptured(
+  test: ReturnType<typeof stockPlan>,
+  change: ValidationPlan['change'],
+) {
+  const { workspace, plan } = test;
+  const gate = new Workbench(
+    workspace,
+    {
+      run: false,
+      resume: false,
+      cancel: false,
+      decide: false,
+      memory: true,
+      rsi: true,
+      validate: true,
+    },
+    undefined,
+    [{ ...plan, change }],
+  );
+  const page = await gate.learning({});
+  if (!('scope' in page) || !page.releases) throw new Error('Missing registered releases');
+  const row = page.releases.candidates[0]!;
+  if (!('id' in row)) throw new Error(row.reason);
+  await gate.validate({ scope: page.scope.id, id: row.id });
+  expect(test.dispatches).toBe(1);
+}
+
+const atif = process.env.ADF_ATIF_PYTHON;
+it.skipIf(!atif)(
+  'reflects on a complete registered development trace and validates capture-free variants once',
+  async () => {
+    const fixture = await captureFixture();
+    const { root, rsi, definition, open, failed, input, test } = fixture;
+    const { plan, task, original, text } = test;
+    const { target } = input;
+    const { node } = target;
+    await withCliArchive(
+      open,
+      async archive => {
+        const propose = checkedProposal(fixture);
+        const host = { archive, python: atif!, propose };
+        await expect(rsi.suggest(input, host)).rejects.toThrow(/ATIF unavailable/);
+        developmentBytes(archive, failed.document.trial!.producerId, original);
+        await expect(rsi.suggest({ ...input, original: 'wrong' }, host)).rejects.toThrow(
+          /original/,
+        );
+        await expect(
+          rsi.suggest({ ...input, hypothesis: { ...input.hypothesis, evidence: [task] } }, host),
+        ).rejects.toThrow(/development evidence/);
+        await expect(
+          rsi.suggest({ ...input, target: { ...target, contractDigest: digest('changed') } }, host),
+        ).rejects.toThrow(/development evidence/);
+        expect(propose).not.toHaveBeenCalled();
+        await expect(
+          rsi.suggest(input, {
+            ...host,
+            propose: async () => ({ kind: 'prompt', text, permissions: ['other'] }),
+          }),
+        ).rejects.toThrow(/asset change/);
+        const suggestion = await rsi.suggest(input, {
+          ...host,
+          review: async request => {
+            expect(Object.keys(request).sort()).toEqual(['baseline', 'hypothesis', 'proposed']);
+            return { concern: 'Check numeric fields', probe: 'Try an amount and a SKU together' };
+          },
+        });
+        expect(suggestion).toMatchObject({ change: plan.change, advisory: { status: 'probe' } });
+        expect(propose).toHaveBeenCalledTimes(1);
+        expect(rsi.timeline(target)).toEqual([]);
+        if (process.env.ADF_GEPA_PYTHON) {
+          const python = process.env.ADF_GEPA_PYTHON;
+          const result = await rsi.suggest(input, {
+            ...host,
+            propose: async context => {
+              return searchPrompt(context, python, root, text, task);
+            },
+          });
+          expect(result.change).toEqual(suggestion.change);
+        }
+        await validateCaptured(test, suggestion.change);
+        expect(node.config.trajectory).toBe('development');
+        const review = rsi.timeline(target).find(event => event.kind === 'review')!;
+        expect(review).toMatchObject({ verdict: 'requires_owner_review' });
+        // Even after a final receipt is in the same project the reflection port sees only dev.
+        await rsi.suggest(input, host);
+        const approval = { owner: 'fixture', reason: 'Verified the paired record.' };
+        expect(() => rsi.publish(review.id, approval)).toThrow(/trusted workflow rule/);
+        rsi.registerRule(target, plan.rule!);
+        const release = rsi.publish(review.id, approval);
+        await rsi.suggest(
+          { ...input, candidate: { kind: 'prompt', text: 'A new text rule.' } },
+          {
+            ...host,
+            propose: async context => {
+              expect(context.asset).toEqual({
+                original,
+                baseline: text,
+                candidate: 'A new text rule.',
+              });
+              expect(context.trial.matchesBaseline).toBe(false);
+              expect(JSON.stringify(context)).not.toContain(task);
+              expect(JSON.stringify(context)).not.toContain(review.id);
+              return { kind: 'prompt', text: 'New review text.' };
+            },
+          },
+        );
+        expect(rsi.select(target, 'stable').node.config.trajectory).toBe('development');
+        await expect(
+          rsi.suggest(input, {
+            ...host,
+            propose: async () => {
+              rsi.rollback(release.id, {
+                owner: 'fixture',
+                reason: 'Restore while a suggestion is pending.',
+              });
+              return { kind: 'prompt', text: 'Stale change.' };
+            },
+          }),
+        ).rejects.toThrow(/reflection inputs changed/);
+        expect(rsi.select(target, 'stable').node).toEqual(node);
+      },
+      [definition],
+    );
+  },
+  30000,
+);
+
 async function stockArm(
   run: LocalTrial,
   variant: Revision,
@@ -424,7 +739,7 @@ function stockPlan(
       expect(target.contractDigest).toBe(development.document.contractDigest);
       const controls = {
         workflow: definition.id,
-        roles: { export: target.node, check },
+        roles: { export: evaluationNode(target.node), check },
         contractDigest: target.contractDigest!,
         policy: loadHostPolicy(policy),
         planId,
@@ -459,6 +774,8 @@ function stockPlan(
             async run(reader, id) {
               dispatches++;
               const variants = reader.variants(target, id);
+              expect(variants.baseline.node.config.trajectory).toBeUndefined();
+              expect(variants.proposed.node.config.trajectory).toBeUndefined();
               testedNode = digest(variants.proposed.node);
               const { experimentDigest } = variants.tests[0]!;
               async function arm(side: 'baseline' | 'proposed') {

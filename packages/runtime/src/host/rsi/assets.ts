@@ -42,6 +42,14 @@ export function targetKey(project: string, { workflow, role, node, contractDiges
   return digest([project, workflow, role, node, ...(contractDigest ? [contractDigest] : [])]);
 }
 
+/** Holdout grants pin this capture-free node. Never alter the development target. */
+export function evaluationNode(node: ExecStepNode): ExecStepNode {
+  const { trajectory, ...config } = node.config;
+  if (trajectory === undefined) return node;
+  if (trajectory !== 'development') throw new Error('Unknown trajectory declaration');
+  return { ...node, config };
+}
+
 function references(node: ExecStepNode) {
   const prompt = node.config.promptRef as AssetRef;
   const skills = (node.config.skills ?? []) as (AssetRef & { mode: 'required' | 'optional' })[];

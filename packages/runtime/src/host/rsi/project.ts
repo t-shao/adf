@@ -1,7 +1,11 @@
 import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import { traceOperation } from '../../observability/tracing.js';
 import { approvedMemory } from '../agent-inputs.js';
-import { developmentExport, type MemorySelection } from '../feedback/evidence.js';
+import {
+  developmentExport,
+  type MemorySelection,
+  type SourcedFeedback,
+} from '../feedback/evidence.js';
 import {
   type FeedbackPolicy,
   fields,
@@ -9,7 +13,14 @@ import {
   memoryTopics,
   strategyIds,
 } from '../feedback/scope.js';
-import { type AssetChange, materialize, type RsiTarget, revise, targetKey } from './assets.js';
+import {
+  type AssetChange,
+  evaluationNode,
+  materialize,
+  type RsiTarget,
+  revise,
+  targetKey,
+} from './assets.js';
 import {
   compareHoldouts,
   evaluateHoldouts,
@@ -19,7 +30,7 @@ import {
   holdoutImpact,
   ruleGate,
 } from './gate.js';
-import { checkHypothesis, type Hypothesis } from './hypothesis.js';
+import { checkHypothesis, type Hypothesis, validateHypothesis } from './hypothesis.js';
 import type {
   OwnerDecision,
   openRsiStore,
@@ -27,6 +38,7 @@ import type {
   RsiRelease,
   RsiRevocation,
 } from './journal.js';
+import { type ReflectionHost, type ReflectionRequest, reflect } from './reflection.js';
 import { type RuleGate, RuleRegistry, type WorkflowRule } from './rules.js';
 import { checkSplit, type StudySplit } from './samples.js';
 import { assessMeasurements, type StrategyRule } from './strategy.js';
@@ -65,7 +77,31 @@ function approval(input: OwnerDecision) {
   return decision;
 }
 
-/** Trusted owner API only. No runner, network request, model or automatic publication. */
+function recent(documents: Iterable<SourcedFeedback>, limit: number) {
+  const seen = new Set<string>();
+  const rows = [];
+  for (const row of documents) {
+    const { document } = row;
+    const { taskDigest, trial, implementation, reportDigest } = document;
+    const result = trial
+      ? [trial.nodeDigest, trial.candidateDigest, trial.outcome]
+      : implementation
+        ? [
+            implementation.evalSpecDigest,
+            implementation.candidateDigest,
+            implementation.measurement ?? null,
+          ]
+        : reportDigest;
+    const key = digest([taskDigest ?? null, result]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push(row);
+    if (rows.length === limit) break;
+  }
+  return rows;
+}
+
+/** Trusted owner API only. No default model, network request or automatic publication. */
 export class ProjectRsi {
   constructor(
     private readonly policy: FeedbackPolicy,
@@ -143,6 +179,64 @@ export class ProjectRsi {
     if (gate) return this.rules.lookup(draft.target, gate);
   }
 
+  private targetScope(target: RsiTarget, topics: readonly string[]) {
+    const { workflow, role, node } = target;
+    const key = targetKey(this.policy.project, target);
+    const scope = {
+      workflow,
+      role,
+      topics: memoryTopics(topics, this.policy.topics),
+      ...(target.contractDigest && { contractDigest: target.contractDigest }),
+    };
+    if (
+      node.config.memory !== undefined &&
+      digest(approvedMemory(node, this.policy, workflow, role).topics) !== digest(scope.topics)
+    )
+      throw new Error('RSI scope must match node topics');
+    return { key, scope };
+  }
+
+  /** One explicit owner call. Read the same development inputs again after asynchronous
+   * proposal/review. Never hold a project lock while a model or SDK is running. */
+  async suggest(request: ReflectionRequest, host: ReflectionHost) {
+    const input = normalizeJsonValue(request);
+    if (
+      !fields(input, ['target', 'topics', 'hypothesis', 'candidate', 'original']) ||
+      !fields(input.target, ['workflow', 'role', 'node', 'contractDigest']) ||
+      input.target.node.config.memory === undefined
+    )
+      throw new Error('Expected a development reflection request with Memory');
+    const { key, scope } = this.targetScope(input.target, input.topics);
+    const read = () =>
+      this.store.transaction(journal => {
+        const release = journal.head(key);
+        if (release && journal.revocation(release)) throw new Error('Revoked RSI baseline');
+        const documents = [...this.evidence(scope, 'observations')];
+        const documentIds = documents.map(item => item.id);
+        validateHypothesis(input.hypothesis, documentIds);
+        const cited = input.hypothesis.evidence.map(id => documents.find(item => item.id === id)!);
+        const selected = cited[0]!;
+        const history = [
+          ...cited,
+          ...recent(documents, 20).filter(row => !cited.includes(row)),
+        ].slice(0, 20);
+        const snapshot = this.store.snapshot(selected.document.runId, scope.role);
+        return {
+          history,
+          selected,
+          scope,
+          snapshot,
+          documentIds,
+          assets: journal.activeAssets(release),
+          revision: (release?.revision ?? 0) + 1,
+        };
+      }, 'read');
+    const state = read();
+    const suggestion = await reflect(input, state, host);
+    if (digest(read()) !== digest(state)) throw new Error('Development reflection inputs changed');
+    return suggestion;
+  }
+
   /** Read an exact development cohort and asset baseline before preparing any holdout. */
   private nomination(input: Omit<RsiRequest, 'holdouts'>) {
     const { target, topics, basis, summary, change, split, hypothesis } = input;
@@ -163,19 +257,8 @@ export class ProjectRsi {
         (!hypothesis || !split))
     )
       throw new Error('Expected one hypothesis and an owner validation split');
-    const { workflow, role, node } = target;
-    const key = targetKey(this.policy.project, target);
-    const scope = {
-      workflow,
-      role,
-      topics: memoryTopics(topics, this.policy.topics),
-      ...(target.contractDigest && { contractDigest: target.contractDigest }),
-    };
-    if (
-      node.config.memory !== undefined &&
-      digest(approvedMemory(node, this.policy, workflow, role).topics) !== digest(scope.topics)
-    )
-      throw new Error('RSI scope must match node topics');
+    const { node } = target;
+    const { key, scope } = this.targetScope(target, topics);
     if (!summary.trim() || summary.length > 512) throw new Error('Invalid RSI summary');
     return this.store.transaction(journal => {
       const documents = [...this.evidence(scope, basis)];
@@ -202,8 +285,8 @@ export class ProjectRsi {
       const assets = revise(node, previous, change, (release?.revision ?? 0) + 1);
       if (!assets) return { eligible: false as const, reason: 'unchanged' };
       const variants = {
-        baseline: digest(materialize(node, previous).node),
-        proposed: digest(materialize(node, assets).node),
+        baseline: digest(materialize(evaluationNode(node), previous).node),
+        proposed: digest(materialize(evaluationNode(node), assets).node),
       };
       const documentIds = documents.map(item => item.id);
       const claim = hypothesis
@@ -335,8 +418,8 @@ export class ProjectRsi {
       const release = journal.baseline(draft);
       this.checkEvidence(draft);
       return {
-        baseline: materialize(target.node, journal.activeAssets(release)),
-        proposed: materialize(target.node, draft.assets),
+        baseline: materialize(evaluationNode(target.node), journal.activeAssets(release)),
+        proposed: materialize(evaluationNode(target.node), draft.assets),
         tests: draft.tests,
       };
     }, 'read');
@@ -551,26 +634,7 @@ export class ProjectRsi {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
       throw new Error('Invalid development history limit');
     return this.store.transaction(() => {
-      const seen = new Set<string>();
-      const rows = [];
-      for (const { id, document } of this.evidence(scope, 'observations')) {
-        const { taskDigest, trial, implementation, reportDigest } = document;
-        const result = trial
-          ? [trial.nodeDigest, trial.candidateDigest, trial.outcome]
-          : implementation
-            ? [
-                implementation.evalSpecDigest,
-                implementation.candidateDigest,
-                implementation.measurement ?? null,
-              ]
-            : reportDigest;
-        const key = digest([taskDigest ?? null, result]);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        rows.push({ id, document });
-        if (rows.length === limit) break;
-      }
-      return rows;
+      return recent(this.evidence(scope, 'observations'), limit);
     }, 'read');
   }
 

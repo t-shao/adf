@@ -91,7 +91,7 @@ node "$cli" web --data-dir "$state" --policy "$policy"
 
 ![基于开发记录或外部优化器提出单份 Prompt/Skill 改动，在独立测试集上做旧版与新版对照，经 EvalGate 或工作流验收规则校验后由负责人审批发布。](adf-rsi.svg)
 
-RSI 验收统一承接两条提案入口，都必须过同一道独立测试集对照与发布审批：
+RSI 的两条提案路径共用独立对照和发布审批。所有者可以直接起草，也能显式调用 [`ProjectRsi.suggest`](../design/workflow-rsi.md#仅用开发证据提出建议)，让单次 Agent 或可选优化器读取已核实的开发 ATIF、评测、版本文本和开发历史。可选反例只供人工复核。用于验收的两侧节点均关闭开发轨迹采集，评测回执不会成为下一轮反思输入。
 
 - **路径 A · 项目内筛选沉淀**：基于 `memory.sqlite` 里的开发实测，用 [`ProjectRsi.assess`](../../packages/runtime/src/host/rsi/project.ts) 按量化规则筛出跨多任务稳定有效的做法（或按人工观察提出假设），再起草 Prompt/Skill 改动；
 - **路径 B · 外部优化器搜索**：由外部优化器（如 [GEPA 编译器 Prompt 基准](../../benchmarks/gepa-compiler-prompt/README.md)）在开发集上反复反思并提出候选 Prompt，但优化器不参与验收，最终仍交由 ADF 受信宿主跑独立测试集对照。

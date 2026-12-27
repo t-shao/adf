@@ -40,6 +40,28 @@ project.rsi.registerSplit(split)
 - **一次派发。** CLI 冻结 Memory 时登记已见入口，即使没有反馈也不能再用作终测。提案事务统一预留所有终测任务。工作台使用 `rsi.runTrial(id, taskDigest, run, recover?)`，先持久化派发标记，后在锁外运行。崩溃后只读取已验证回执，或由受信 `recover` 从原检查点和归档读回同一次评测。无法核实则停用该计划，准备全新样本。禁止在 `prepare` 或 `recover` 运行终测。复核后删除暂存回执，保留摘要、占用和既有评审。换标题、计划、版本、回滚或撤销都不归还样本。升级时已有提案的终测任务保守视作已派发。旧的未决提案需恢复原回执，不能盲重试。
 - **适用边界。** 旧 SDK 可手动交付已有回执，严格计划须通过 `runTrial`。项目事务能约束框架的派发和验收，不能阻止受信宿主另起进程、错报谱系或把外部数据写进自由文本。一个独立样本只能证明流程可用。真实发布需据独立任务族、预先选定的最小收益和误差预算确定样本量，保持终测封存。终测不用于调参。
 
+## 仅用开发证据提出建议
+
+先给原节点显式配置 `trajectory: 'development'`，由所有者在开发策略中批准采集与节点摘要。手动选择一条可回溯到归档的失败或成功事实，把其文档 ID 放在假设的第一位。注册工作流需要有 `trial`，内置 `compiler-opt.generate` 可用已提交的标准评测报告。只具备纠正记录、旧版会话摘要或缺少归档时，仍能人工提名，不能用它们拼接完整轨迹。
+
+```ts
+import { withCliArchive } from '@adf/cli';
+import { evaluationNode } from '@adf/runtime/host';
+
+const suggestion = await withCliArchive(ownerRun, archive =>
+  project.rsi.suggest(
+    { target, topics, original, hypothesis, candidate: draftChange },
+    { archive, python: atifPython, propose: proposeOnce, review: suggestProbe },
+  ), registeredWorkflows);
+const change = suggestion.change;
+const validationRoles = { ...roles, [target.role]: evaluationNode(target.node) };
+```
+
+- **调用边界。** 这是本地所有者接口。独立目录用 `withCliArchive`，登记工作区按原授权用 `withRunArchive`。传入已装官方 ATIF SDK 的 Python 绝对路径。调用方负责模型访问、数据出域授权、预算和超时。默认不联网。推荐先传一个普通 Agent 回调，一次产生一个 `AssetChange`。可省略草稿 `candidate`，此时给提案器的当前文本等于基线。也可以用限次的 GEPA 搜索实现同一回调。[集成测试](../../packages/cli/tests/registered-memory.test.ts)把同一份公开合成输入分别交给确定性提案器和离线 GEPA。基准适配器写私有调试记录，只在合成数据中复用，真实数据应禁用全文日志。
+- **只读反思输入。** [关联逻辑](../../packages/runtime/src/host/rsi/reflection.ts)核对开发快照、角色、生成尝试、候选、实际消费关系、评测回执和结果。提案器只收到 `scope`、`hypothesis`、`asset`（摘要核对的原文、生效基线、当前草稿）、`trial`（完整 ATIF、候选和节点摘要、是否匹配当前基线、结构化评测）及最多 20 条有效开发记录。标准评测提供指标、失败类别和规格摘要，命令校验给出通过状态、退出码与回执摘要。转换失败即停止。没有选优或终测名单、发布判定、OTel、运行目录或归档句柄。ATIF 本身可能包含工具输出与敏感数据，只应交给获批的接收方，框架不把它拷入账本。
+- **建议与验收分开。** 运行时只接收指定资产内的增量，沿用假设和字节预算。可选审查器只看假设与前后文本，返回 `null` 或 `{ concern, probe }`。格式错误和异常记为 `unavailable`。审查结果不参与计分。审查过后重读证据与基线，发生变化必须重做。建议本身不预留样本、不发布。所有者独立选优后把锁定的 `change` 交给原验证计划，照常人工审核、发布和回滚。
+- **验证不采集轨迹。** `evaluationNode` 只去掉开发采集声明，`preview.variants` 和 `variants()` 绑定相同的无采集节点。注册工作流把上例 `validationRoles` 传给 `prepareLocalTrials`，内置编译验证模板也必须省略采集字段。评测授权和发布后的实际开发节点授权分别核对，二者摘要可能不同。验证侧依旧拒绝开启采集的节点。
+
 ## 工作台中的对照与发布
 
 工作区使用 `--allow-memory --allow-rsi` 可查看「经验与改进」中的验证计划、开发依据、文本差异、结论、历史版本及撤销记录。两项权限都开启才会返回资产文本。正文按需读取。页面显示留出对照的通过组数和规则，不显示留出任务、报告、调用详情或原始样本。模型归纳只能提供思路。

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { type AssetRef, computeCanonicalDigest as digest } from '@adf/kernel';
-import { fields, isDigest, validText } from '../feedback/scope.js';
+import { fields, isDigest, memoryName, validText } from '../feedback/scope.js';
 import type { AssetChange, RevisionAsset, RsiTarget } from './assets.js';
 
 /** An owner-reviewed, falsifiable claim about one asset of this target role.
@@ -33,16 +33,7 @@ export function editBytes(before: string, after: string) {
   return left.length + right.length - 2 * (start + end);
 }
 
-/** The original text is a transient CAS witness. Only the hypothesis and count are stored. */
-export function checkHypothesis(
-  hypothesis: Hypothesis,
-  evidence: readonly string[],
-  target: RsiTarget,
-  change: AssetChange,
-  assets: readonly RevisionAsset[],
-  previous: readonly RevisionAsset[],
-  original?: string,
-) {
+export function validateHypothesis(hypothesis: Hypothesis, evidence: readonly string[]) {
   if (
     !fields(hypothesis, [
       'mechanism',
@@ -63,6 +54,36 @@ export function checkHypothesis(
   )
     throw new Error('Expected one hypothesis backed by active development evidence');
   const { asset, coordination } = hypothesis;
+  if (
+    !fields(asset, ['id', 'kind', 'references']) ||
+    !memoryName(asset.id) ||
+    (asset.kind !== 'skill' && asset.kind !== 'prompt') ||
+    (asset.references !== undefined &&
+      (asset.kind !== 'skill' ||
+        !Array.isArray(asset.references) ||
+        new Set(asset.references).size !== asset.references.length ||
+        !asset.references.every(path => {
+          if (typeof path !== 'string') return false;
+          const [directory, ...parts] = path.split('/');
+          return directory === 'references' && parts.length > 0 && parts.every(memoryName);
+        }))) ||
+    ((asset.references?.length || coordination !== undefined) && !validText(coordination, 512))
+  )
+    throw new Error('Change outside hypothesis asset or missing coordination review');
+}
+
+/** The original text is a transient CAS witness. Only the hypothesis and count are stored. */
+export function checkHypothesis(
+  hypothesis: Hypothesis,
+  evidence: readonly string[],
+  target: RsiTarget,
+  change: AssetChange,
+  assets: readonly RevisionAsset[],
+  previous: readonly RevisionAsset[],
+  original?: string,
+) {
+  validateHypothesis(hypothesis, evidence);
+  const { asset } = hypothesis;
   const paths = change.kind === 'skill' ? Object.keys(change.references ?? {}).sort() : [];
   const config = target.node.config;
   const base =
@@ -71,12 +92,9 @@ export function checkHypothesis(
       : (config.skills as readonly AssetRef[] | undefined)?.find(skill => skill.id === change.id);
   const id = change.kind === 'prompt' ? base!.id : change.id;
   if (
-    !fields(asset, ['id', 'kind', 'references']) ||
     asset.id !== id ||
     asset.kind !== change.kind ||
-    (asset.references !== undefined && !Array.isArray(asset.references)) ||
-    digest([...(asset.references ?? [])].sort()) !== digest(paths) ||
-    ((paths.length || coordination !== undefined) && !validText(coordination, 512))
+    digest([...(asset.references ?? [])].sort()) !== digest(paths)
   )
     throw new Error('Change outside hypothesis asset or missing coordination review');
   const active = previous.find(item => item.id === id);

@@ -2,6 +2,7 @@ import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kerne
 import {
   approvedMemory,
   deploymentOf,
+  evaluationNode,
   type Holdout,
   loadHostPolicy,
   MemoryHost,
@@ -79,7 +80,7 @@ function bind(input: CompilerValidation, cache: Fingerprints) {
     return { source, nodes, gate, assets: definition.assets, revision: definition.revision };
   });
   if (
-    tasks.some(task => digest(task.nodes.generate) !== digest(node)) ||
+    tasks.some(task => digest(task.nodes.generate) !== digest(evaluationNode(node))) ||
     new Set(tasks.map(task => task.source.digest)).size !== tasks.length
   )
     throw new Error('Holdouts require one generator and distinct inputs');
@@ -153,7 +154,7 @@ export function compilerValidation(options: CompilerValidation) {
         policy,
         runners,
         workflow: target.workflow,
-        roles: { generate: target.node },
+        roles: { generate: evaluationNode(target.node) },
         autonomous: ['generate'],
         check: verify,
       };
