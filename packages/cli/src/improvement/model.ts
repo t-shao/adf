@@ -149,6 +149,7 @@ export interface Releases {
     at: number;
     documents: number;
     tests: number;
+    progress?: { received: number; claimed: number };
     published: boolean;
     stale: boolean;
     review?:

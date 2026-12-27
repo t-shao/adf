@@ -103,6 +103,7 @@ function registeredBindings(steps: RegisteredSteps) {
     id,
     revision,
     evaluation?.conditions ?? parameters,
+    ...(evaluation?.candidateInputs ? [evaluation.candidateInputs] : []),
     evaluators,
     objective ?? null,
   ];

@@ -361,7 +361,9 @@ export function releasePage(
       ? review.joint
         ? ` · ${row.tests} 组联合验收`
         : ` · ${review.passed}/${row.tests} 组通过`
-      : '';
+      : row.progress
+        ? ` · 已收回执 ${row.progress.received}/${row.tests} 组 · 待核对 ${row.progress.claimed} 组`
+        : '';
     const impact = review?.impact && impactSummary(review.impact, row.tests);
     const description = `${time(new Date(row.at).toISOString(), 'full')} · ${row.documents} 条依据${results}`;
     panel.append(

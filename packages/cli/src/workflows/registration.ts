@@ -95,6 +95,8 @@ export interface RegisteredWorkflow {
   evaluation?(parameters: Readonly<Config>): {
     roles: readonly string[];
     conditions: Readonly<Config>;
+    /** Override the command verifier's default 'candidate' input, per bound role. */
+    candidateInputs?: Readonly<Record<string, string>>;
   };
   graph(operations: WorkflowOperations): {
     compile(options: { checkpointer?: BaseCheckpointSaver }): Runnable;

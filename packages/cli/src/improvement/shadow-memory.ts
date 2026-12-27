@@ -49,7 +49,7 @@ export async function withLearningMemory<T>(
           role,
           topics: mode.topics,
           ...(contractDigest && { contractDigest }),
-          runId: 'seed-' + index,
+          runId: `seed-${index}`,
           fact,
           summary,
           reportDigest: digest([index, fact, summary]),

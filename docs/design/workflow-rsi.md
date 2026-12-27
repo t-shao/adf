@@ -36,9 +36,11 @@ project.rsi.registerSplit(split)
 
 - **一项可证伪的变化。** 所有者给出原目标、允许调整的资产及引用、评测门禁和执行授权。假设引用 1–20 条有效开发证据，必须有机制、可检查的预测和保护条件。每份提案限定同一角色的一份 Prompt 或 Skill。引用路径必须逐一匹配，合并为该 Skill 的静态文本，一同发布与回滚。有引用时需说明联动依据。审批人核查预测和保护条件是否确实由固定门禁覆盖。复合机制可在开发侧做原版、仅主文、仅引用、完整变更四组消融。文字检查无法证明只有一个原因。
 - **改动预算。** 严格模式对同一资产去掉两端共同字节后，删除和新增 UTF-8 字节合计最多 2048。分散编辑可能被保守多计。总文本上限仍为 64 KiB。修改初始资产时 SDK 传 `original` 作为内容摘要见证，工作台自动从登记资产读取。提案不保存这份副本。后续版本直接对比生效文本。候选不能替换节点权限、工具、流程图、门禁或计划。
-- **样本分区。** 每行含规范化输入 `taskDigest`、原始谱系 `sourceDigest` 和稳定族名 `family`。每种摘要和每个族只属于一种用途。开发集包含本次证据的所有任务，选优集由所有者在终测前使用，单一候选可以显式填空数组。终测逐项对应 `cases` 的顺序。先调用 `registerSplit` 可在采样前登记用途，未预登记时在提案事务内登记。宿主保存原始数据、分组依据和备选次数，把方案版本写入 `revision`。没有来源的历史数据不能补推谱系。
+- **样本分区。** 每行含规范化输入 `taskDigest`、原始谱系 `sourceDigest` 和稳定族名 `family`。每种摘要和每个族只属于一种用途。开发集包含本次证据的所有任务，选优集由所有者在终测前使用，单一候选可以显式填空数组。终测逐项对应 `cases` 的顺序。先调用 `registerSplit` 可在采样前登记用途，未预登记时在提案事务内登记。宿主保存原始数据、分组依据和备选次数，把方案版本写入 `revision`。冻结开发输入即登记 `taskDigest`，没有评测结果也不能转为选优或终测。升级时从原有快照回填已知任务。暂缺的 `sourceDigest` 可以补全，已知来源不能改写。没有来源的历史数据不能补推谱系。
 - **一次派发。** CLI 冻结 Memory 时登记已见入口，即使没有反馈也不能再用作终测。提案事务统一预留所有终测任务。工作台使用 `rsi.runTrial(id, taskDigest, run, recover?)`，先持久化派发标记，后在锁外运行。崩溃后只读取已验证回执，或由受信 `recover` 从原检查点和归档读回同一次评测。无法核实则停用该计划，准备全新样本。禁止在 `prepare` 或 `recover` 运行终测。复核后删除暂存回执，保留摘要、占用和既有评审。换标题、计划、版本、回滚或撤销都不归还样本。升级时已有提案的终测任务保守视作已派发。旧的未决提案需恢复原回执，不能盲重试。
 - **适用边界。** 旧 SDK 可手动交付已有回执，严格计划须通过 `runTrial`。项目事务能约束框架的派发和验收，不能阻止受信宿主另起进程、错报谱系或把外部数据写进自由文本。一个独立样本只能证明流程可用。真实发布需据独立任务族、预先选定的最小收益和误差预算确定样本量，保持终测封存。终测不用于调参。
+
+在 `rsi.timeline(target)` 的提案记录中，`progress` 按任务显示已预留、已领取但回执未知、已收回执或已审阅。旧版缺失记录标作未知。工作台只展示数量，不传递回执正文。已领取表示必须找回原始回执或停用该计划。计划的 `prepare` 只能准备隔离环境和输入检查点，任何评测派发必须在 `runTrial` 内执行。
 
 ## 仅用开发证据提出建议
 
@@ -110,6 +112,8 @@ const result = await replay.run();
 
 `@adf/cli` 的 `compilerValidation(options)` 返回 `{plan, describe}`，见[可运行示例](../../examples/autonomous-runs/validation.mjs)。所有者传入 `registry`、`profile`、独立的 `policyPath`，以及代码版本摘要、开发证据规则、变更说明、变更内容和 `holdouts`。每条留出项用 `config` 指向一份固定输入的编译模板，声明 `gateId`、`minImprovement` 和可选的指标限制 `limits`。方向与指标由该模板评测器给出。各模板必须使用同一生成节点、不同输入、单轮预算，不得指定发布版本或提前结束阈值。注册项目及 Memory 配置必须一致。
 
+新计划在 `compilerValidation` 选项中同时传入 `hypothesis` 和 `split`。`describe()` 与工作台使用登记资产中的同一份原文，核对引用、预算和终测清单。原开发模板可请求轨迹，留出模板使用同一生成节点但必须去掉 `trajectory`。
+
 1. `describe()` 在证据符合条件时，根据 `rsi.preview` 返回的两侧节点摘要 `variants` 列出所需的 `trustedExecution` 和 `trustedEvaluators`。它不会写入授权。所有者核对模板、程序和两侧节点后写入验证策略，再用最终策略重新创建 `plan` 登记到工作台。
 2. 每项计划绑定模板、输入、工具、评测条件、授权和代码版本。执行时在项目私有目录的 `validation/<planId>` 冻结一次 Memory，用只读副本准备所有组。复用原图、标准隔离、回执和检查点。留出运行不出现在开发工作区。准备前和每次派发前重查模板及工具，变动则停止。
 3. 新审核的 `impact` 只汇总两侧的硬验证通过数。数值门禁另列双方硬验证通过且有目标读数的改善、持平和退化组数。相对改善按优化方向取差值除以基线绝对值，等权平均，排除零基线和无法有限表示的比值，注明可计算组数。验收仍逐组按原单位和阈值判定。代码规则对整组给出结论，不推算单组通过率。无汇总的旧记录按原标识重放。
@@ -127,7 +131,7 @@ const result = await replay.run();
 下例展示嵌入式宿主的调用顺序。阈值为示例。宿主先准备独立的留出输入、固定的评测器与工具环境、受信 `WorkflowWorker`、运行 CAS 和持久化检查点。完整可执行示例见[隔离集成测试](../../packages/cli/tests/workflow-rsi.test.ts)。
 
 ```ts
-import { MemoryHost, prepareCompilerHoldout } from '@adf/runtime/host';
+import { evaluationNode, MemoryHost, prepareCompilerHoldout } from '@adf/runtime/host';
 
 const project = MemoryHost.open(owner.memory);
 try {
@@ -139,8 +143,10 @@ try {
   };
   const result = rsi.assess(scope, rule);
   if (result.eligible) {
+    rsi.registerSplit(split); // 宿主事前准备，终测只包含下方 source
     const test = await prepareCompilerHoldout({
-      worker, blobs, checkpointer, nodes, source, controlsDigest, memory: readOnlyMemory,
+      worker, blobs, checkpointer, nodes: { ...nodes, generate: evaluationNode(nodes.generate) },
+      source, controlsDigest, memory: readOnlyMemory,
       gate: {
         gateId: 'hot-histogram', evalSpecDigest, objectiveMetric: 'speedup',
         direction: 'maximize', minImprovement: 0.05,
@@ -149,10 +155,18 @@ try {
     const draft = rsi.propose({
       target: { workflow: scope.workflow, role: scope.role, node: nodes.generate },
       topics: scope.topics, basis: rule, summary: '仅在长序列和热点桶场景提示分组计数',
+      hypothesis: {
+        mechanism: '多个计数器分担热点冲突',
+        prediction: '长序列热点输入的加速比改善至少 0.05',
+        guard: '所有正确性用例均通过',
+        evidence: [result.support[0]!.documentIds[0]!],
+        asset: { kind: 'skill', id: 'hot-histogram' },
+      },
+      split,
       change: { kind: 'skill', id: 'hot-histogram', text: reviewedSkillMarkdown },
       holdouts: [test.holdout],
     });
-    const pair = await test.run(rsi, draft.id);
+    const pair = await rsi.runTrial(draft.id, test.holdout.taskDigest, () => test.run(rsi, draft.id));
     const review = rsi.review(draft.id, [pair]);
     console.log(review.id, review.verdict);
   }
@@ -161,7 +175,7 @@ try {
 }
 ```
 
-- `nodes.generate` 始终传入原始节点。一次只变更一份静态 Skill 或 `{kind: 'prompt', text}` 对应的完整节点 Prompt。Skill 的 `text` 为 `SKILL.md`，可附加 `references: { 'references/limits.md': checkedText }`。宿主显式传入文本，框架按相对名排序后以 Markdown 小节附在正文末尾，一起计算摘要、评测和审批，总计上限 64 KiB。已存在的 Skill 保留位置和模式，新增 Skill 按 `required` 注入。不会读取任意路径、安装脚本、开放工具或改写全局系统提示词。
+- `target.node` 始终传入原始开发节点。例中的 Skill 是新增资产，替换已有文本时另传 `original`。一次只变更一份静态 Skill 或 `{kind: 'prompt', text}` 对应的完整节点 Prompt。Skill 的 `text` 为 `SKILL.md`，可附加 `references: { 'references/limits.md': checkedText }`。宿主显式传入文本，框架按相对名排序后以 Markdown 小节附在正文末尾，一起计算摘要、评测和审批，总计上限 64 KiB。已存在的 Skill 保留位置和模式，新增 Skill 按 `required` 注入。不会读取任意路径、安装脚本、开放工具或改写全局系统提示词。
 - `controlsDigest` 由宿主绑定策略、工具链、可执行文件、资源条件和试次。辅助函数再固定节点、输入、评测与共享快照，调用原有编译图完成准备。配置动态 Memory 时两侧必须使用同一份只读 `MemoryRun`，未配置时省略 `memory`。保存并恢复同一检查点、运行 CAS、回执与审批记录。重复读取完成的对照不会重新派发。
 - 留出任务摘要和 EvalSpec 必须与开发记录分离，包括未命中策略标签、已撤回和已纠正的记录。对于早期 v1 自动反馈，固定事实后缀中的 EvalSpec 仅用于排除重叠，不参与策略提名。宿主负责防止同源样本伪装成不同输入，以及将留出任务误标为开发数据。所有计划在生成前冻结。默认数值门禁可增加多组对照与防退化任务，至少一组要求正向提升。默认要求两侧硬门禁通过、逐组指标和限制都达标。一次有效拒绝不能改交另一组报告。
 - 自定义工作流使用 `rsi.variants(target, draft.id)` 取得受控的 `baseline`、`proposed` 及 `tests`。宿主负责把 `texts` 写入 CAS，对实际节点独立授权，核对真实回执与实验身份，按计划顺序提交 `HoldoutPair[]`。框架复核报告、血缘、检查点绑定和门禁。仅凭两份自报分数无法完成验收。嵌入方是信任边界，不接收来自 Agent 的任意实验臂或发布请求。

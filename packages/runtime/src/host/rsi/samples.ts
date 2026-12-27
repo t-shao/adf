@@ -68,7 +68,11 @@ export function initializeSamples(db: DatabaseSync) {
     started INTEGER NOT NULL DEFAULT 0, receipt TEXT, proof TEXT);
     CREATE INDEX sample_spec ON rsi_samples(spec);
     CREATE INDEX sample_family ON rsi_samples(family);
-    CREATE INDEX sample_source ON rsi_samples(source);`);
+    CREATE INDEX sample_source ON rsi_samples(source);
+    INSERT OR IGNORE INTO feedback_inputs(task,source)
+      SELECT DISTINCT json_extract(role.value,'$.scope.taskDigest'),''
+      FROM runs,json_each(runs.snapshots) role
+      WHERE json_extract(role.value,'$.scope.taskDigest') IS NOT NULL;`);
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'").get())
     db.exec(`INSERT OR IGNORE INTO rsi_samples(task,phase,proposal,started,spec)
       SELECT json_extract(test.value,'$.taskDigest'),'final',event.id,1,json_extract(test.value,'$.plan.gate.evalSpecDigest')
@@ -86,6 +90,14 @@ export function assertDevelopment(db: DatabaseSync, task?: string, source?: stri
       .get(task ?? null, source ?? null, task ?? null, source ?? null, spec ?? null)
   )
     throw new Error('Reserved selection or final sample cannot become development feedback');
+  if (
+    task &&
+    source &&
+    db
+      .prepare("SELECT 1 FROM rsi_samples WHERE phase='development' AND task=? AND source!=?")
+      .get(task, source)
+  )
+    throw new Error('Development source differs from the declared lineage');
 }
 
 /** Called only under the existing project write transaction. */
@@ -121,7 +133,7 @@ export function allocate(
         $proposal: phase === 'final' ? (proposal ?? null) : null,
       };
       const linked = entry.get(task);
-      if (linked && source && linked.source !== source)
+      if (linked?.source && source && linked.source !== source)
         throw new Error('Declared study source differs from recorded input');
       if (prior.get(values)) throw new Error('Sample already reserved or partition changed');
       if (phase !== 'development' && seen.get(task, source, task, source, task, source))

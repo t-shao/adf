@@ -623,10 +623,26 @@ export class ProjectRsi {
   /** Owner-only. One consistent read across proposals, receipts, decisions and rollbacks. */
   timeline(target: RsiTarget) {
     const key = targetKey(this.policy.project, target);
-    return this.store.transaction(
-      journal => journal.history(key).map(({ id, at }) => ({ ...journal.read(id), at })),
-      'read',
-    );
+    return this.store.transaction(journal => {
+      const entries = journal.history(key).map(({ id, at }) => ({ ...journal.read(id), at }));
+      const decisions = new Map(
+        entries.filter(row => row.kind === 'review').map(row => [row.proposalId, row.results]),
+      );
+      return entries.map(row => {
+        if (row.kind !== 'proposal') return row;
+        const review = decisions.get(row.id);
+        const progress = row.tests.map(({ taskDigest }, index) => {
+          const result = review?.[index];
+          return {
+            taskDigest,
+            ...(result
+              ? { state: 'reviewed' as const, proof: result.proof }
+              : journal.progress(row.id, taskDigest)),
+          };
+        });
+        return { ...row, progress };
+      });
+    }, 'read');
   }
 
   /** Newest distinct development trials only. Never derive suggestions from release verdicts. */

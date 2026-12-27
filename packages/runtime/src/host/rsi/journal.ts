@@ -122,10 +122,27 @@ class Journal {
     return !this.db
       .prepare(`SELECT 1 FROM rsi_samples AS sample
       LEFT JOIN rsi_events AS draft ON draft.id=sample.proposal
-      WHERE sample.task IN (SELECT value FROM json_each(?)) AND
-        (sample.phase!='final' OR (sample.proposal IS NOT NULL AND json_extract(draft.body,'$.planId') IS NOT ?))
+      WHERE (sample.task IN (SELECT value FROM json_each($keys))
+          OR sample.source IN (SELECT value FROM json_each($keys))) AND
+        (sample.phase!='final' OR (sample.proposal IS NOT NULL AND json_extract(draft.body,'$.planId') IS NOT $plan))
       LIMIT 1`)
-      .get(canonicalJson(tasks), plan);
+      .get({ $keys: canonicalJson(tasks), $plan: plan });
+  }
+
+  /** Owner-only status. A claim without a receipt is ambiguous, not a retry grant. */
+  progress(proposal: string, task: string) {
+    if (
+      !this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_samples'")
+        .get()
+    )
+      return { state: 'unknown' as const };
+    const row = this.db
+      .prepare('SELECT started,proof FROM rsi_samples WHERE task=? AND proposal=?')
+      .get(task, proposal);
+    if (!row) return { state: 'unknown' as const };
+    if (row.proof) return { state: 'received' as const, proof: String(row.proof) };
+    return row.started ? { state: 'claimed' as const } : { state: 'reserved' as const };
   }
 
   private openTrial(proposal: string) {

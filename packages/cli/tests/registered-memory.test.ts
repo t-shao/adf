@@ -188,6 +188,9 @@ function setup(capture = false) {
     stable: false,
     executionPolicy: policy,
     wrongInput: false,
+    reversed: false,
+    alternateInput: false,
+    aborted: false,
     wrongVerdict: false,
     failBeforeWrite: false,
     explanation: 'Treat SKU as a string and preserve leading zeros.',
@@ -197,7 +200,11 @@ function setup(capture = false) {
     id: 'sku-export',
     revision: 'v1',
     bind: (_parameters, assets) => ({ export: makeNode(assets, options.stable), check }),
-    evaluation: () => ({ roles: ['check'], conditions: { units: options.units } }),
+    evaluation: () => ({
+      roles: ['check'],
+      conditions: { units: options.units },
+      ...(options.alternateInput && { candidateInputs: { check: 'expected' } }),
+    }),
     graph(operations) {
       return new StateGraph(state)
         .addNode('transfer', async ({ source }) => {
@@ -209,8 +216,9 @@ function setup(capture = false) {
           const measured = await operations.execute({
             ...verification,
             inputs: {
-              expected: source,
-              candidate: options.wrongInput ? source : written.outputs.candidate!,
+              expected: options.reversed ? written.outputs.candidate! : source,
+              candidate:
+                options.wrongInput || options.reversed ? source : written.outputs.candidate!,
             },
           });
           return { passed: measured.outcome === 'pass' };
@@ -226,6 +234,7 @@ function setup(capture = false) {
         summary: 'Stock code formatting',
         fact: options.explanation,
       };
+      if (options.aborted) return { status: 'aborted', feedback };
       return Boolean(values.passed) !== options.wrongVerdict
         ? { status: 'verified', outputs: [candidate], feedback }
         : { status: 'rejected', feedback };
@@ -328,20 +337,17 @@ it('binds an external Agent, writes only verified feedback and recalls on the ne
 // receipt joins use the same public archive and ATIF SDK as an owner application.
 function developmentBytes(archive: RunArchive, attemptId: string, prompt: string) {
   const context = archive.context(attemptId)!;
-  const raw = Buffer.from(
-    [
-      { type: 'thread.started', thread_id: 'synthetic' },
-      { type: 'item.completed', item: { id: 'one', type: 'agent_message', text: 'START-EXPORT' } },
-      {
-        type: 'item.completed',
-        item: { id: 'two', type: 'agent_message', text: 'x'.repeat(16000) },
-      },
-      { type: 'item.completed', item: { id: 'three', type: 'agent_message', text: 'END-EXPORT' } },
-      { type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } },
-    ]
-      .map(event => JSON.stringify(event))
-      .join('\n') + '\n',
-  );
+  const events = [
+    { type: 'thread.started', thread_id: 'synthetic' },
+    { type: 'item.completed', item: { id: 'one', type: 'agent_message', text: 'START-EXPORT' } },
+    {
+      type: 'item.completed',
+      item: { id: 'two', type: 'agent_message', text: 'x'.repeat(16000) },
+    },
+    { type: 'item.completed', item: { id: 'three', type: 'agent_message', text: 'END-EXPORT' } },
+    { type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } },
+  ];
+  const raw = Buffer.from(events.map(event => `${JSON.stringify(event)}\n`).join(''));
   const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
   vi.spyOn(archive, 'trajectorySource').mockImplementation(id => {
     expect(id).toBe(attemptId);
@@ -662,6 +668,9 @@ async function stockArm(
   expect(() =>
     rounds.commandEvaluation({ ...produce, key: 'wrong' }, 'candidate', verify, run),
   ).toThrow();
+  expect(() =>
+    rounds.commandEvaluation(produce, 'candidate', verify, { ...run, candidateInput: 'expected' }),
+  ).toThrow();
   const result = rounds.commandEvaluation(produce, 'candidate', verify, run);
 
   return result;
@@ -944,7 +953,29 @@ it('recovers a finished graph before feedback without writing on inspection', as
   expect(history('interrupted')).toHaveLength(1);
 });
 
-it.each(['wrongInput', 'wrongVerdict'] as const)(
+it('pins a non-default verifier input to a distinct registered contract', async () => {
+  const { start, history, options } = setup();
+  options.reversed = true;
+  options.alternateInput = true;
+  expect((await start('alternate')).status).toBe('rejected');
+  expect(history('alternate')).toHaveLength(1);
+  options.reversed = false;
+  options.alternateInput = false;
+  expect((await start('default')).status).toBe('rejected');
+  expect(history('default')).toHaveLength(1);
+  expect(history('default')[0]!.document.contractDigest).not.toBe(
+    history('alternate')[0]!.document.contractDigest,
+  );
+});
+
+it('does not turn a failed verification into feedback after an aborted graph', async () => {
+  const { start, history, options } = setup();
+  options.aborted = true;
+  expect((await start('aborted')).status).toBe('aborted');
+  expect(history('aborted')).toStrictEqual([]);
+});
+
+it.each(['wrongInput', 'wrongVerdict', 'reversed'] as const)(
   'rejects unmatched verification %s',
   async field => {
     const { start, history, options } = setup();

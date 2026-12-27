@@ -190,6 +190,98 @@ it('describes only the stable authorization scope before the first release, with
   }
 }, 15000);
 
+it('describes a strict compiler study with a capture-free node and the registered original Prompt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-validation-preview-'));
+  const { config, options, workflow, text, policy, owner, topics, nodes, source } = setup(root);
+  const registry = join(root, 'registry.json');
+  const validation = join(root, 'holdout.json');
+  const held = {
+    ...workflow,
+    input: { text: 'unseen' },
+    evalSpec: { ...workflow.evalSpec, referenceOutput: { text: 'unseen' } },
+  };
+  const project = MemoryHost.open(owner);
+  try {
+    writeFileSync(
+      registry,
+      JSON.stringify({ compile: { config, policy: options.policyPath, runners: options.runners } }),
+    );
+    writeFileSync(
+      config,
+      JSON.stringify({
+        ...workflow,
+        generator: { ...workflow.generator, trajectory: 'development' },
+      }),
+    );
+    writeFileSync(validation, JSON.stringify(held));
+    const development = digest('development');
+    const id = await project.observe({
+      workflow: workflow.template,
+      role: 'generate',
+      topics,
+      partition: 'development',
+      runId: 'dev',
+      summary: 'Unexpected newline',
+      fact: 'Emit only the token.',
+      taskDigest: development,
+      reportDigest: digest('dev report'),
+    });
+    const item = (family: string, taskDigest: string) => ({
+      family,
+      taskDigest,
+      sourceDigest: taskDigest,
+    });
+    const split = {
+      development: [item('training', development)],
+      selection: [],
+      final: [item('sealed', source.digest)],
+    };
+    const hypothesis = {
+      mechanism: 'Avoid the postamble',
+      prediction: 'One fewer byte',
+      guard: 'Token content unchanged',
+      evidence: [id],
+      asset: { kind: 'prompt' as const, id: 'generate-prompt' },
+    };
+    const input = {
+      registry,
+      profile: 'compile',
+      policyPath: options.policyPath,
+      revision: digest('validator'),
+      holdouts: [{ config: validation, gateId: 'size', minImprovement: 1 }],
+      basis: 'observations' as const,
+      summary: 'Omit the extra newline',
+      change: { kind: 'prompt' as const, text },
+      hypothesis,
+      split,
+    };
+    const registered = compilerValidation(input);
+    expect(registered.plan).toMatchObject({ split, hypothesis });
+    const grants = registered.describe();
+    expect(grants.trustedExecution).toContainEqual({
+      runner: nodes.generate.runner,
+      nodeDigest: digest(nodes.generate),
+    });
+    expect(policy.trustedExecution).toEqual(expect.arrayContaining(grants.trustedExecution));
+    expect(() =>
+      compilerValidation({
+        ...input,
+        split: { ...split, final: [item('sealed', digest('other'))] },
+      }).describe(),
+    ).toThrow(/roster/);
+    expect(() =>
+      compilerValidation({
+        ...input,
+        hypothesis: { ...hypothesis, evidence: [digest('other')] },
+      }).describe(),
+    ).toThrow(/evidence/);
+    expect(existsSync(join(owner.directory, 'validation'))).toBe(false);
+  } finally {
+    project.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 async function controlledWorker(
   fixture: ReturnType<typeof setup>,
   memory: MemoryRun,

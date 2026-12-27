@@ -128,12 +128,6 @@ export class FeedbackLedger {
         }
         if (this.db.prepare('SELECT project FROM owner WHERE version=1').get()?.project !== project)
           throw new Error('Wrong memory project or version');
-        if (
-          this.db
-            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'")
-            .get()
-        )
-          initializeSamples(this.db);
         // Index only the current format. Local reads stop as soon as the catalog is full.
         this.db.exec(`
           CREATE INDEX IF NOT EXISTS feedback_kind
@@ -155,6 +149,12 @@ export class FeedbackLedger {
             id TEXT PRIMARY KEY, providerId TEXT NOT NULL, previous TEXT NOT NULL,
             state TEXT NOT NULL, evidenceDigest TEXT NOT NULL);
         `);
+        if (
+          this.db
+            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'")
+            .get()
+        )
+          initializeSamples(this.db);
       });
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
     } catch (error) {
@@ -214,17 +214,23 @@ export class FeedbackLedger {
     return row && String(row.spec);
   }
 
-  private linkInput(task: string, source: string) {
+  // Empty is not a valid digest. It records exposure when a source has not arrived yet.
+  private linkInput(task: string, source?: string) {
     const prior = this.db.prepare('SELECT source FROM feedback_inputs WHERE task=?').get(task);
-    if (prior && prior.source !== source) throw new Error('Conflicting development entry');
-    if (!prior) this.db.prepare('INSERT INTO feedback_inputs VALUES (?,?)').run(task, source);
+    if (!prior) {
+      this.db.prepare('INSERT INTO feedback_inputs VALUES (?,?)').run(task, source ?? '');
+      return;
+    }
+    if (!source || prior.source === source) return;
+    if (prior.source !== '') throw new Error('Conflicting development entry');
+    this.db.prepare('UPDATE feedback_inputs SET source=? WHERE task=?').run(source, task);
   }
 
   /** A development dispatch exposes its input even when the worker never reports a fact. */
   developmentInput(task: string, source?: string) {
     this.transaction(() => {
       assertDevelopment(this.db, task, source);
-      if (source) this.linkInput(task, source);
+      this.linkInput(task, source);
     });
   }
 

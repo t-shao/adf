@@ -286,12 +286,68 @@ it('excludes inputs exposed before any feedback and blocks a known final input b
   ).rejects.toThrow(/Reserved/);
 });
 
+it('remembers a frozen SDK task without feedback before its lineage arrives', async () => {
+  const blobs = new BlobStore(join(directory, 'unfinished'));
+  const delayed = sample('delayed');
+  const identity = {
+    runId: 'delayed',
+    workflow: target.workflow,
+    contractDigest: target.contractDigest,
+    roles: { export: target.node },
+    taskDigest: delayed.taskDigest,
+  };
+  await project.freeze(identity, blobs);
+  project.close();
+  project = open();
+  expect(() => project.rsi.registerSplit({ ...split, selection: [delayed] })).toThrow(/overlaps/);
+  project.rsi.registerSplit({ ...split, development: [...split.development, delayed] });
+  await expect(
+    project.freeze({ ...identity, sourceDigest: digest('wrong') }, blobs),
+  ).rejects.toThrow(/source|lineage/);
+  await project.freeze({ ...identity, sourceDigest: delayed.sourceDigest }, blobs);
+  await project.freeze(identity, blobs);
+  await expect(
+    project.freeze({ ...identity, sourceDigest: digest('another') }, blobs),
+  ).rejects.toThrow();
+  expect(() =>
+    project.rsi.registerSplit({ ...split, selection: [sample('alias', delayed.sourceDigest)] }),
+  ).toThrow();
+});
+
+it('backfills the task in a pre-index frozen snapshot without an evaluation', async () => {
+  const blobs = new BlobStore(join(directory, 'legacy'));
+  const task = sample('unfinished-legacy');
+  await project.freeze(
+    {
+      runId: 'legacy',
+      workflow: target.workflow,
+      roles: { export: target.node },
+      taskDigest: task.taskDigest,
+    },
+    blobs,
+  );
+  project.close();
+  const db = new DatabaseSync(join(directory, 'memory.sqlite'));
+  try {
+    // Recreate an old layout in this disposable fixture. Only the snapshot records this task.
+    db.prepare('DELETE FROM feedback_inputs WHERE task=?').run(task.taskDigest);
+    db.exec('DROP TABLE IF EXISTS rsi_samples');
+  } finally {
+    db.close();
+  }
+  project = open();
+  expect(() => project.rsi.registerSplit({ ...split, selection: [task] })).toThrow(/overlaps/);
+});
+
 it('reserves atomically, recovers receipts without another dispatch, and never recycles on rollback', async () => {
   const input = request();
   const initial = project.rsi.preview(input, holdouts);
   if (!initial.eligible) throw new Error(initial.reason);
   const reservation = { preview: initial.token, planId: digest('fixed') };
   const draft = project.rsi.propose(input, reservation);
+  const progress = () =>
+    project.rsi.timeline(target).find(item => item.kind === 'proposal')!.progress;
+  expect(progress().map(item => item.state)).toEqual(['reserved', 'reserved']);
   const [left, right] = draft.tests;
   const first = syntheticPair(left!);
   const second = syntheticPair(right!);
@@ -321,6 +377,8 @@ it('reserves atomically, recovers receipts without another dispatch, and never r
   project.close();
   project = open();
   const { rsi } = project;
+  expect(progress().map(item => item.state)).toEqual(['received', 'claimed']);
+  expect(JSON.stringify(progress())).not.toContain('candidatePointer');
   expect(await rsi.runTrial(draft.id, left!.taskDigest, interrupted)).toEqual(first);
   await expect(rsi.runTrial(draft.id, right!.taskDigest, interrupted)).rejects.toThrow(
     /dispatched/,
@@ -334,6 +392,13 @@ it('reserves atomically, recovers receipts without another dispatch, and never r
   expect(interrupted).toHaveBeenCalledTimes(1);
   expect(() => rsi.review(draft.id, [first, syntheticPair(right!, 9)])).toThrow(/receipt/);
   const review = rsi.review(draft.id, [first, second]);
+  expect(progress()).toEqual(
+    review.results.map((item, index) => ({
+      taskDigest: draft.tests[index]!.taskDigest,
+      state: 'reviewed',
+      proof: item.proof,
+    })),
+  );
   expect(rsi.review(draft.id, [first, second])).toEqual(review);
   await expect(rsi.runTrial(draft.id, right!.taskDigest, interrupted)).rejects.toThrow(
     /final review/,
@@ -353,6 +418,7 @@ it('reserves atomically, recovers receipts without another dispatch, and never r
       ],
     },
   };
+  expect(rsi.available(digest('another'), [split.final[1]!.sourceDigest])).toBe(false);
   expect(() => rsi.propose(reuser)).toThrow(/reserved/);
   expect(rsi.history(target).filter(item => item.kind === 'proposal')).toHaveLength(1);
   expect(rsi.available(digest('another'), [fresh.taskDigest])).toBe(true);

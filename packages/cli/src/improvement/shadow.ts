@@ -212,8 +212,7 @@ export async function prepareShadowReplay(
   const requests = normalizeJsonValue(window.requests);
   const { deadlineMs } = window;
   if (
-    !split ||
-    !split.selection.length ||
+    !split?.selection.length ||
     requests.length !== split.selection.length ||
     !identifier(revision) ||
     !positive(deadlineMs)

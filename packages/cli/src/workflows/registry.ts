@@ -114,7 +114,7 @@ export class WorkflowRegistry {
         }
         const evaluation = workflow.evaluation?.(parameters);
         if (evaluation) {
-          object(evaluation, 'evaluation', ['roles', 'conditions']);
+          object(evaluation, 'evaluation', ['roles', 'conditions', 'candidateInputs']);
           object(evaluation.conditions, 'evaluation conditions');
           if (
             !Array.isArray(evaluation.roles) ||
@@ -122,6 +122,13 @@ export class WorkflowRegistry {
             evaluation.roles.some(role => typeof role !== 'string' || !Object.hasOwn(nodes, role))
           )
             throw new Error('Expected a bound evaluation role');
+          if (evaluation.candidateInputs !== undefined) {
+            const inputs = object(evaluation.candidateInputs, 'candidate inputs', evaluation.roles);
+            for (const [role, input] of Object.entries(inputs)) {
+              if (typeof input !== 'string' || !Object.hasOwn(nodes[role]!.inputs, input))
+                throw new Error('Expected a bound candidate input');
+            }
+          }
         }
         const steps: RegisteredSteps = {
           kind: 'registered',

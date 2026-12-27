@@ -94,7 +94,7 @@ const feedback = {
 }
 ```
 
-宿主读取本次运行中两个不同角色的提交回执，校验候选、输入谱系和结论。普通检查命令用退出码 0、1 对应 pass、reject。标准评测器还须有与候选一致的唯一报告。事实文本由受信适配器负责筛选，宿主只能核对事实的证据来源。重复恢复按评测尝试幂等，冲突报错，查看和只读留出运行均不写入。切换契约后旧快照可检查，旧的无契约目录不能继续写回。见 [CLI 合成集成测试](../../packages/cli/tests/registered-memory.test.ts)。
+宿主读取本次运行中两个不同角色的提交回执，校验候选、输入谱系和结论。普通检查命令用退出码 0、1 对应 pass、reject，默认从 `candidate` 端口消费候选。若输入名不同，在 `evaluation()` 中用 `candidateInputs: { check: 'artifact' }` 指定，随契约固定。调用 `RoundReader.commandEvaluation` 时给出相同的 `candidateInput`。标准评测器还须有与候选一致的唯一报告。事实文本由受信适配器负责筛选，宿主只能核对事实的证据来源。重复恢复按评测尝试幂等，冲突报错，查看和只读留出运行均不写入。切换契约后旧快照可检查，旧的无契约目录不能继续写回。见 [CLI 合成集成测试](../../packages/cli/tests/registered-memory.test.ts)。
 
 ### 本机 stdio
 

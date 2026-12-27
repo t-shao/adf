@@ -62,8 +62,8 @@ async function fixture(sizes = [100, ...Array<number>(11).fill(10)]) {
     for (let index = 0; index < count; index++) {
       const label =
         external === 'web' ? (index % 10 < 2 ? 'sku' : 'SKU') : index % 10 < 6 ? 'Sku' : 'SKU';
-      const input = label + '-' + family + '-' + index;
-      const row = sample('family-' + family, input);
+      const input = `${label}-${family}-${index}`;
+      const row = sample(`family-${family}`, input);
       selection.push(row);
       requests.push({ input, external, soloMs: 10 });
       expected.set(row.taskDigest, external === 'web' ? input.toUpperCase() : input);
@@ -280,7 +280,7 @@ it('learns from equal ordered events in private Memory namespaces starting from 
   const views: string[] = [];
   const decisions: string[] = [];
   const host: ShadowHost = {
-    decide({ input, asset, memory }) {
+    decide({ asset, memory }) {
       decisions.push(asset.text);
       const entries = memory.ids.map(id => memory.recall(id)).join(' ');
       views.push(entries);

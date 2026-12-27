@@ -51,18 +51,22 @@ export function registered(plans: readonly ValidationPlan[], source: Source) {
   );
 }
 
-function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
-  if (!/^[0-9a-f]{64}$/.test(plan.revision)) throw new Error('An owner plan revision is required');
+export function candidateRequest(
+  plan: Pick<ValidationPlan, 'basis' | 'change' | 'summary' | 'hypothesis' | 'split'>,
+  target: RsiTarget,
+  topics: readonly string[],
+  assets: Source['assets'],
+) {
   const { basis, change, summary, hypothesis, split } = plan;
-  const config = source.target.node.config;
+  const config = target.node.config;
   const base =
     change.kind === 'prompt'
       ? (config.promptRef as AssetRef)
       : (config.skills as AssetRef[] | undefined)?.find(skill => skill.id === change.id);
-  const blob = base && source.assets.blobs.get(base.digest);
-  const request = normalizeJsonValue({
-    target: source.target,
-    topics: source.scope.topics,
+  const blob = base && assets.blobs.get(base.digest);
+  return normalizeJsonValue({
+    target,
+    topics,
     basis,
     change,
     summary,
@@ -70,6 +74,11 @@ function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
     ...(split && { split }),
     ...(hypothesis && blob && { original: Buffer.from(blob.bytes).toString('utf8') }),
   });
+}
+
+function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
+  if (!/^[0-9a-f]{64}$/.test(plan.revision)) throw new Error('An owner plan revision is required');
+  const request = candidateRequest(plan, source.target, source.scope.topics, source.assets);
   const rule = plan.rule ? rsi.registerRule(source.target, plan.rule) : undefined;
   if (!plan.cases.length) throw new Error('Empty validation plan');
   const roster = normalizeJsonValue(
@@ -86,7 +95,8 @@ function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
   if (
     !rsi.available(
       id,
-      roster.map(test => test.taskDigest),
+      request.split?.final.flatMap(test => [test.taskDigest, test.sourceDigest]) ??
+        roster.map(test => test.taskDigest),
     )
   )
     return { eligible: false, reason: 'consumed' } as const;

@@ -82,12 +82,15 @@ export class RunArchive {
   }
 
   /** Undefined means an older run has no input index. Never grant new access on that basis. */
-  consumed(attemptId: string, artifact: ArtifactRef): boolean | undefined {
+  consumed(attemptId: string, artifact: ArtifactRef, port?: string): boolean | undefined {
     const context = this.context(attemptId);
     return (
       context &&
-      Object.values(context.inputs).some(
-        ref => ref.producerAttemptId === artifact.producerAttemptId && samePointer(ref, artifact),
+      Object.entries(context.inputs).some(
+        ([name, ref]) =>
+          (port === undefined || port === name) &&
+          ref.producerAttemptId === artifact.producerAttemptId &&
+          samePointer(ref, artifact),
       )
     );
   }

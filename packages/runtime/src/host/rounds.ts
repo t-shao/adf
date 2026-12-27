@@ -350,7 +350,7 @@ export class RoundReader {
     producer: WorkerStep,
     output: string,
     verification: WorkerStep,
-    controls: { manifestDigest: string; memory: MemoryRun },
+    controls: { manifestDigest: string; memory: MemoryRun; candidateInput?: string },
   ) {
     const { memory, manifestDigest } = controls;
     const memoryDigest = memory.manifest.snapshots[producer.role];
@@ -384,7 +384,11 @@ export class RoundReader {
     const verifier = resolve(verification);
     const passed = verifier.result.outcome === 'pass';
     check(
-      this.archive.consumed(verifier.attemptId, generated) &&
+      this.archive.consumed(
+        verifier.attemptId,
+        generated,
+        controls.candidateInput ?? 'candidate',
+      ) &&
         (passed || verifier.result.outcome === 'reject') &&
         verifier.result.exitCode === (passed ? 0 : 1),
     );

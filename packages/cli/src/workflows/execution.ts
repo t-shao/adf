@@ -142,13 +142,19 @@ async function observe(
   const verifier = committed(steps, run, verification);
   const artifact = producer.output(port);
   const outcome = passed ? 'pass' : 'reject';
-  const evaluator = roleNode(steps, verification.role).runner;
+  const check = roleNode(steps, verification.role);
+  const evaluator = check.runner;
+  const input =
+    steps.evaluation?.candidateInputs?.[verification.role] ??
+    check.config.candidatePort ??
+    'candidate';
   const validRunner =
     digest(evaluator) === digest(evaluationRunner) ||
     (digest(evaluator) === digest(commandRunner) && verifier.result.exitCode === (passed ? 0 : 1));
   if (
     !validRunner ||
-    !archive.consumed(verifier.attemptId, artifact) ||
+    typeof input !== 'string' ||
+    !archive.consumed(verifier.attemptId, artifact, input) ||
     verifier.result.outcome !== outcome
   )
     throw new Error('Feedback requires a matching verdict on the committed candidate');
@@ -273,7 +279,11 @@ export async function executeRegistered(
   const completion = finished ? definition.complete(values, evidence) : undefined;
   if (finished && !completion) throw new Error('Missing workflow outcome');
   const verified = delivery(steps, run, rounds, completion);
-  if (request.action !== 'status' && completion && 'feedback' in completion && completion.feedback)
+  if (
+    request.action !== 'status' &&
+    (completion?.status === 'verified' || completion?.status === 'rejected') &&
+    completion.feedback
+  )
     await observe(steps, run, completion.feedback, completion.status === 'verified');
   const approval = !cancelled &&
     gate && {

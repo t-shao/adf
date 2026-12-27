@@ -50,7 +50,11 @@ function summary(log: Log, proposal: Draft, rsi: RsiReader, source: Source, head
     published,
     stale,
   };
-  if (review?.kind !== 'review') return { ...common, review: undefined };
+  if (review?.kind !== 'review') {
+    const received = proposal.progress.filter(record => record.state === 'received').length;
+    const claimed = proposal.progress.filter(record => record.state === 'claimed').length;
+    return { ...common, progress: { received, claimed }, review: undefined };
+  }
   const passed = review.results.filter(result => result.decision === 'accept').length;
   return {
     ...common,
