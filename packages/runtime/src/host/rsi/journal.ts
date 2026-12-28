@@ -9,6 +9,7 @@ import {
   allocate,
   beginTrial,
   closeTrial,
+  hasRsiTable,
   initializeSamples,
   type StudySplit,
   saveReceipt,
@@ -113,12 +114,7 @@ class Journal {
 
   /** Preview is advisory. Allocation under the write lock remains authoritative. */
   available(plan: string, tasks: readonly string[]) {
-    if (
-      !this.db
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_samples'")
-        .get()
-    )
-      return true;
+    if (!hasRsiTable(this.db, 'rsi_samples')) return true;
     return !this.db
       .prepare(`SELECT 1 FROM rsi_samples AS sample
       LEFT JOIN rsi_events AS draft ON draft.id=sample.proposal
@@ -129,20 +125,33 @@ class Journal {
       .get({ $keys: canonicalJson(tasks), $plan: plan });
   }
 
-  /** Owner-only status. A claim without a receipt is ambiguous, not a retry grant. */
-  progress(proposal: string, task: string) {
-    if (
-      !this.db
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_samples'")
-        .get()
-    )
-      return { state: 'unknown' as const };
-    const row = this.db
-      .prepare('SELECT started,proof FROM rsi_samples WHERE task=? AND proposal=?')
-      .get(task, proposal);
-    if (!row) return { state: 'unknown' as const };
-    if (row.proof) return { state: 'received' as const, proof: String(row.proof) };
-    return row.started ? { state: 'claimed' as const } : { state: 'reserved' as const };
+  /** Reviews follow proposals in the append-only log. Read newest first so each
+   * proposal can use the verified review or report its still-pending receipts. */
+  timeline(target: string) {
+    if (!hasRsiTable(this.db, 'rsi_events')) return [];
+    const pending = hasRsiTable(this.db, 'rsi_samples')
+      ? this.db.prepare('SELECT started,proof FROM rsi_samples WHERE task=? AND proposal=?')
+      : undefined;
+    const reviews = new Map<string, RsiReview['results']>();
+    const events = this.db
+      .prepare('SELECT id,target,kind,at,body FROM rsi_events WHERE target=? ORDER BY seq DESC')
+      .iterate(target);
+    return Array.from(events, row => {
+      const entry = { ...this.decode(String(row.id), row), at: Number(row.at) };
+      if (entry.kind === 'review') reviews.set(entry.proposalId, entry.results);
+      if (entry.kind !== 'proposal') return entry;
+      const results = reviews.get(entry.id);
+      const progress = entry.tests.map(({ taskDigest }, index) => {
+        const result = results?.[index];
+        if (result) return { taskDigest, state: 'reviewed' as const, proof: result.proof };
+        const sample = pending?.get(taskDigest, entry.id);
+        if (!sample) return { taskDigest, state: 'unknown' as const };
+        if (sample.proof)
+          return { taskDigest, state: 'received' as const, proof: String(sample.proof) };
+        return { taskDigest, state: sample.started ? ('claimed' as const) : ('reserved' as const) };
+      });
+      return { ...entry, progress };
+    });
   }
 
   private openTrial(proposal: string) {
@@ -243,20 +252,18 @@ class Journal {
   read(id: string) {
     const row = this.db.prepare('SELECT target,kind,body FROM rsi_events WHERE id=?').get(id);
     if (!row) throw new Error('Unknown RSI record');
+    return this.decode(id, row);
+  }
+
+  private decode(id: string, row: Record<string, unknown>) {
     const entry: Entry = JSON.parse(String(row.body));
     if (identity(entry) !== id || entry.kind !== row.kind || entry.target !== row.target)
       throw new Error('RSI journal integrity mismatch');
     return { ...entry, id };
   }
 
-  private initialized() {
-    return Boolean(
-      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'").get(),
-    );
-  }
-
   head(target: string) {
-    if (!this.initialized()) return;
+    if (!hasRsiTable(this.db, 'rsi_events')) return;
     const row = this.db
       .prepare(`SELECT id FROM rsi_events WHERE target=?
     AND kind IN ('publish','rollback') ORDER BY seq DESC LIMIT 1`)
@@ -327,7 +334,7 @@ class Journal {
   }
 
   history(target: string) {
-    if (!this.initialized()) return [];
+    if (!hasRsiTable(this.db, 'rsi_events')) return [];
     return this.db
       .prepare('SELECT id,kind,at FROM rsi_events WHERE target=? ORDER BY seq DESC')
       .all(target)

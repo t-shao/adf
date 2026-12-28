@@ -75,17 +75,16 @@ function developmentTrial(archive: RunArchive, python: string, state: Reflection
   )
     throw new Error('Development trial has no matching source');
   const report = archive.verifiedReport(ref, attemptId);
-  const link = { attemptId, envelopeDigest: verifier.envelopeDigest };
   if (
-    (report?.digest ?? digest([link, ref, outcome])) !== reportDigest ||
-    (!report && (!trial || verifier.result.exitCode !== (outcome === 'pass' ? 0 : 1))) ||
-    (implementation && implementation.evalSpecDigest !== report?.evalReport?.evalSpecDigest)
+    report.digest !== reportDigest ||
+    (!report.evalReport && !trial) ||
+    (implementation && implementation.evalSpecDigest !== report.evalReport?.evalSpecDigest)
   )
     throw new Error('Development report mismatch');
   const trajectory = readDevelopmentTrajectory(archive, producerId, { python });
   if (trajectory.status !== 'available')
     throw new Error(`Development ATIF unavailable (${trajectory.status})`);
-  const payload = report?.evalReport;
+  const payload = report.evalReport;
   return {
     documentId: state.selected.id,
     atif: trajectory.atif.toString('utf8'),
@@ -112,15 +111,10 @@ export interface ReflectionContext {
   readonly history: readonly SourcedFeedback[];
 }
 
-export interface AdvisoryInput {
+interface AdvisoryInput {
   readonly hypothesis: Hypothesis;
   readonly baseline: string;
   readonly proposed: string;
-}
-
-export interface Counterexample {
-  readonly concern: string;
-  readonly probe: string;
 }
 
 export interface ReflectionHost {
@@ -128,11 +122,11 @@ export interface ReflectionHost {
   readonly python: string;
   /** One ordinary owner Agent call. A bounded optimizer can implement the same port. */
   readonly propose: (input: ReflectionContext) => Promise<AssetChange>;
-  readonly review?: (input: AdvisoryInput) => Promise<Counterexample | null>;
+  readonly review?: (input: AdvisoryInput) => Promise<{ concern: string; probe: string } | null>;
 }
 
 /** Optional semantic review can request a counterexample, never score or publish. */
-export async function reviewSpecialization(
+async function reviewSpecialization(
   input: AdvisoryInput,
   review: NonNullable<ReflectionHost['review']>,
 ) {

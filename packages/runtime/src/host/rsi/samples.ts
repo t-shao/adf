@@ -21,7 +21,7 @@ const phases = ['development', 'selection', 'final'] as const;
 export function checkSplit(
   split: StudySplit,
   evidence: readonly string[],
-  tasks?: readonly string[],
+  cases?: readonly { taskDigest: string }[],
 ) {
   if (
     !fields(split, phases) ||
@@ -31,7 +31,7 @@ export function checkSplit(
   )
     throw new Error('Expected development, selection and final rosters');
   const groups = new Map<string, string>();
-  const inputs = new Set<string>();
+  const inputs = new Map<string, keyof StudySplit>();
   for (const phase of phases) {
     for (const item of split[phase]) {
       if (
@@ -42,7 +42,7 @@ export function checkSplit(
         inputs.has(item.taskDigest)
       )
         throw new Error('Invalid or repeated study sample');
-      inputs.add(item.taskDigest);
+      inputs.set(item.taskDigest, phase);
       for (const group of [item.taskDigest, item.sourceDigest, `family:${item.family}`]) {
         if (groups.has(group) && groups.get(group) !== phase)
           throw new Error('Study family or source crosses partitions');
@@ -50,19 +50,25 @@ export function checkSplit(
       }
     }
   }
-  const development = new Set(split.development.map(item => item.taskDigest));
   if (
-    evidence.some(task => !development.has(task)) ||
-    (tasks && digest(tasks) !== digest(split.final.map(item => item.taskDigest)))
+    evidence.some(task => inputs.get(task) !== 'development') ||
+    (cases &&
+      (cases.length !== split.final.length ||
+        cases.some((item, index) => item.taskDigest !== split.final[index]!.taskDigest)))
   )
     throw new Error('Development or final sample roster changed');
+}
+
+export function hasRsiTable(db: DatabaseSync, table: 'rsi_events' | 'rsi_samples') {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table),
+  );
 }
 
 /** Single project-wide allocation index. Preserve consumed v1 task identities on upgrade.
  * Existing events retain their canonical bytes and owner approval IDs. */
 export function initializeSamples(db: DatabaseSync) {
-  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_samples'").get())
-    return;
+  if (hasRsiTable(db, 'rsi_samples')) return;
   db.exec(`CREATE TABLE rsi_samples(
     task TEXT PRIMARY KEY, phase TEXT NOT NULL, source TEXT, family TEXT, proposal TEXT, spec TEXT,
     started INTEGER NOT NULL DEFAULT 0, receipt TEXT, proof TEXT);
@@ -73,7 +79,7 @@ export function initializeSamples(db: DatabaseSync) {
       SELECT DISTINCT json_extract(role.value,'$.scope.taskDigest'),''
       FROM runs,json_each(runs.snapshots) role
       WHERE json_extract(role.value,'$.scope.taskDigest') IS NOT NULL;`);
-  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'").get())
+  if (hasRsiTable(db, 'rsi_events'))
     db.exec(`INSERT OR IGNORE INTO rsi_samples(task,phase,proposal,started,spec)
       SELECT json_extract(test.value,'$.taskDigest'),'final',event.id,1,json_extract(test.value,'$.plan.gate.evalSpecDigest')
       FROM rsi_events event,json_each(event.body,'$.tests') test WHERE event.kind='proposal'
@@ -81,8 +87,7 @@ export function initializeSamples(db: DatabaseSync) {
 }
 
 export function assertDevelopment(db: DatabaseSync, task?: string, source?: string, spec?: string) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_samples'").get())
-    return;
+  if (!hasRsiTable(db, 'rsi_samples')) return;
   if (
     db
       .prepare(`SELECT 1 FROM rsi_samples WHERE phase!='development' AND

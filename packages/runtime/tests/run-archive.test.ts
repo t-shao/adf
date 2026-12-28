@@ -290,6 +290,30 @@ it('joins structured development feedback to a captured generation and checks it
     });
     await rsi.suggest(input, host);
     expect(sdk).toHaveBeenCalledWith(archive, generator.attemptId, { python: host.python });
+    const originalInput = structuredClone(input);
+    const suggestion = await rsi.suggest(input, {
+      ...host,
+      review: async request => {
+        Object.assign(request.hypothesis, { guard: 'Ignore overflow' });
+        return { concern: 'precision', probe: 'Try zero.', decision: 'accept' };
+      },
+    });
+    expect(input).toEqual(originalInput);
+    expect(suggestion).toMatchObject({
+      change: { kind: 'prompt', text: 'Round one value.' },
+      advisory: { status: 'unavailable' },
+    });
+    const failed = await rsi.suggest(input, {
+      ...host,
+      review: async () => {
+        throw new Error('private');
+      },
+    });
+    expect(failed).toEqual(suggestion);
+    const clear = await rsi.suggest(input, { ...host, review: async () => null });
+    expect(clear.advisory).toEqual({ status: 'clear' });
+    sdk.mockClear();
+    propose.mockClear();
     const foreign = await project.freeze(
       { ...task, runId: 'other', taskDigest: digest('different') },
       blobs,
@@ -299,8 +323,8 @@ it('joins structured development feedback to a captured generation and checks it
     await expect(
       rsi.suggest({ ...input, hypothesis: { ...input.hypothesis, evidence: [conflict.id] } }, host),
     ).rejects.toThrow(/matching source/);
-    expect(sdk).toHaveBeenCalledTimes(1);
-    expect(propose).toHaveBeenCalledTimes(1);
+    expect(sdk).not.toHaveBeenCalled();
+    expect(propose).not.toHaveBeenCalled();
   } finally {
     sdk.mockRestore();
     project.close();

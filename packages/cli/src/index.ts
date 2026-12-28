@@ -7,7 +7,6 @@ export { executeCli } from './entry.js';
 export type { ForkRequest } from './exploration.js';
 export { type CompilerValidation, compilerValidation } from './improvement/compiler.js';
 export { type LocalTrial, prepareLocalTrials } from './improvement/local.js';
-export { prepareShadowReplay, type ShadowHost, type ShadowWindow } from './improvement/shadow.js';
 export type { PreparedTrial, ValidationPlan } from './improvement/validation.js';
 export type { WorkflowHistory } from './web/history.js';
 export type { WorkbenchOptions } from './web/inspector.js';

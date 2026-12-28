@@ -4,16 +4,9 @@ import type { RunCatalog } from '../analysis/catalog.js';
 import type { Workspace } from '../workspace.js';
 import type { AssetDetails, Releases } from './model.js';
 import { feedbackSource, ReportLinks, resolveScope, type Source } from './sources.js';
-import {
-  journal,
-  preview,
-  type RsiReader,
-  registered,
-  selection,
-  type Validations,
-} from './validation.js';
+import { preview, type RsiReader, registered, selection, type Validations } from './validation.js';
 
-type Log = ReturnType<typeof journal>;
+type Log = ReturnType<RsiReader['timeline']>;
 type Draft = Extract<Log[number], { kind: 'proposal' }>;
 
 function revision(log: Log, id: string | null) {
@@ -70,7 +63,7 @@ function summary(log: Log, proposal: Draft, rsi: RsiReader, source: Source, head
 
 /** Small read model. Detailed text and provenance are loaded only on request. */
 export function releases(rsi: RsiReader, source: Source, validations: Validations): Releases {
-  const log = journal(rsi, source);
+  const log = rsi.timeline(source.target);
   const versions = log.flatMap(row => {
     if (row.kind !== 'publish' && row.kind !== 'rollback') return [];
     const proposal = draft(log, row.active);
@@ -146,7 +139,7 @@ export async function readChange(
   const { origins } = await catalog.memoryIndex(source);
   const project = MemoryHost.view(source.owner);
   try {
-    const log = journal(project.rsi, source);
+    const log = project.rsi.timeline(source.target);
     const selected = draft(log, id) ?? selection(project.rsi, source, validations.plans, id);
     const links = new ReportLinks(origins);
     const evidence = selected.documentIds.slice(0, 100).map(documentId => {

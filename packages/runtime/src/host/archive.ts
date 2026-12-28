@@ -3,6 +3,7 @@ import {
   type ArtifactPointer,
   type ArtifactRef,
   canonicalJson,
+  computeCanonicalDigest as digest,
   type ExecStepNode,
 } from '@adf/kernel';
 import { type AgentSession, isAgentSession } from '../execution/session.js';
@@ -12,7 +13,7 @@ import { processState, type ReceiptStore } from '../storage/receipt-store.js';
 import { type ArchivedContext, pointerKey, samePointer, taskIdentity } from '../worker/identity.js';
 import { observation } from '../worker/trajectory.js';
 import type { SuccessfulResult } from '../worker/worker-port.js';
-import { admittedAgent, evaluationRunner } from './runner-identities.js';
+import { admittedAgent, commandRunner, evaluationRunner } from './runner-identities.js';
 
 /** Scoped to a single host-opened run. Content alone never identifies its producer. */
 export interface ArchiveRef {
@@ -199,17 +200,27 @@ export class RunArchive {
   }
 
   /** Resolve the standard report attached to this exact producer and evaluation.
-   * Plain command verifiers have no structured report. */
-  verifiedReport(candidate: ArchiveRef, verifierId: string) {
+   * Command checks have no structured report. Use the same receipt identity for
+   * initial feedback and subsequent development reflection. */
+  verifiedReport(candidate: ArchiveRef, verifierId: string, input?: string) {
     const producer = this.attempt(candidate.attemptId);
     const artifact = producer.output(candidate.port);
     const verifier = this.attempt(verifierId);
     const row = this.receipts.processEvidence(this.runId, verifierId);
-    check(row && artifact.digest === candidate.digest && this.consumed(verifierId, artifact));
+    check(row && artifact.digest === candidate.digest);
+    if (!this.consumed(verifierId, artifact, input))
+      throw new Error('Feedback requires a matching verdict on the committed candidate');
     const ports = Object.keys(verifier.result.outputs).filter(
       port => verifier.result.outputs[port]?.kind === 'eval-report',
     );
-    if (!ports.length && row.runner_id !== evaluationRunner.id) return;
+    if (row.runner_id === commandRunner.id) {
+      const { outcome, exitCode } = verifier.result;
+      check(!ports.length && row.runner_version === commandRunner.version);
+      if ((outcome !== 'pass' && outcome !== 'reject') || exitCode !== (outcome === 'pass' ? 0 : 1))
+        throw new Error('Command exit code requires a matching verdict');
+      const link = { attemptId: verifierId, envelopeDigest: verifier.envelopeDigest };
+      return { digest: digest([link, candidate, outcome]), evalReport: undefined };
+    }
     check(
       ports.length === 1 &&
         row.runner_id === evaluationRunner.id &&

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { BlobStore, MemoryHost, MemoryRun, withMemory } from '@adf/runtime/host';
 import { expect, it, onTestFinished } from 'vitest';
-import { prepareShadowReplay, type ShadowHost, type ShadowWindow } from '../src/index.js';
+import { prepareShadowReplay, type ShadowHost, type ShadowWindow } from './fixtures/shadow.js';
 
 const topics = ['stock'];
 const role = 'export';
@@ -128,7 +128,9 @@ it('seals all requests before dispatch, mirrors A and balances order, with equal
   expect(actions.slice(0, 6)).toEqual(['base', 'base', 'web', 'web', 'base', 'base']);
   expect(reads).toHaveLength(630);
   expect(reads.every(value => value.includes('Development rule'))).toBe(true);
-  expect(good.rows.every(row => row.snapshots!.baseline === row.snapshots!.proposed)).toBe(true);
+  expect(
+    good.rows.every(row => row.memoryDigest === window.mode.memory[0]!.manifest.snapshots[role]),
+  ).toBe(true);
   expect(good.rows.filter(row => row.first === 'baseline')).toHaveLength(105);
   await expect(replay.run()).rejects.toThrow(/already dispatched/);
   first.external = 'web';
@@ -271,50 +273,79 @@ it('withholds the ranking when both A runs drift from the unmirrored reference',
   });
 });
 
-it('learns from equal ordered events in private Memory namespaces starting from the same seed', async () => {
-  const { window, prepare, project, scope } = await fixture([4]);
-  const policies = { baseline: digest('retain-original'), proposed: digest('retain-lesson') };
-  const seed = [{ summary: 'initial', fact: 'Shared starting point' }];
-  const mode = { kind: 'learning' as const, target, topics, seed, ...policies };
-  const writes = new Map<string, string[]>(Object.values(policies).map(policy => [policy, []]));
-  const views: string[] = [];
-  const decisions: string[] = [];
-  const host: ShadowHost = {
-    decide({ asset, memory }) {
-      decisions.push(asset.text);
-      const entries = memory.ids.map(id => memory.recall(id)).join(' ');
-      views.push(entries);
-      return { output: entries.includes('learned-format') ? 'correct' : 'wrong', ms: 10 };
+it('compares the spread of all three controls, even when both are within 5% of solo', async () => {
+  const { prepare, host, window } = await fixture([1]);
+  window.requests[0]!.soloMs = 100;
+  window.deadlineMs = 120;
+  const times = [96, 104, 100];
+  const replay = await prepare({
+    ...host,
+    decide(request) {
+      return { ...host.decide(request)!, ms: times.shift()! };
     },
-    grade(_task, output) {
-      return { passed: output === 'correct' };
-    },
-    learn(policy, event) {
-      writes.get(policy)!.push(event.input);
-      return {
+  });
+  expect(await replay.run()).toMatchObject({ status: 'interference', gain: null });
+});
+
+it('learns in independent Memory projects from the same ordered inputs and seed', async () => {
+  const { window, project, scope } = await fixture([4]);
+  const directory = mkdtempSync(join(tmpdir(), 'adf-lessons-'));
+  const lessons = ['unchanged-format', 'learned-format'];
+  const arms = lessons.map(fact => {
+    const path = join(directory, fact);
+    return {
+      fact,
+      owner: MemoryHost.open({ project: 'shadow', directory: path, topics }),
+      blobs: new BlobStore(path),
+    };
+  });
+  onTestFinished(() => {
+    for (const arm of arms) arm.owner.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  for (const { owner } of arms)
+    await owner.observe({
+      ...scope,
+      partition: 'development',
+      runId: 'seed',
+      fact: 'Shared starting point',
+      summary: 'initial',
+      reportDigest: digest('seed'),
+    });
+  let wins = 0;
+  for (const [index, { input }] of window.requests.entries()) {
+    const taskDigest = textDigest(input);
+    const snapshots = await Promise.all(
+      arms.map(({ owner, blobs }) =>
+        owner.freeze(
+          {
+            workflow: target.workflow,
+            roles: { [role]: target.node },
+            runId: taskDigest,
+            taskDigest,
+          },
+          blobs,
+        ),
+      ),
+    );
+    const [left, right] = snapshots.map(item => item.manifest.snapshots[role]);
+    expect(left === right).toBe(index === 0);
+    // Finish both decisions before either side learns. The mirror is read-only.
+    const views = snapshots.map(item => {
+      const session = item.session(role, () => {});
+      return session.ids.map(id => session.recall(id)).join(' ');
+    });
+    if (index === 0) expect(views.every(text => text.includes('Shared starting point'))).toBe(true);
+    expect(views[0]).not.toContain('learned-format');
+    expect(views[1]).not.toContain('unchanged-format');
+    if (views[1]!.includes('learned-format')) wins++;
+    for (const [side, item] of snapshots.entries())
+      await item.observe(role, {
+        fact: arms[side]!.fact,
         summary: 'synthetic',
-        fact: policy === policies.proposed ? 'learned-format' : 'unchanged-format',
-      };
-    },
-  };
-  const trial = await prepare(host, { ...window, mode });
-  const result = await trial.run();
-  expect(result.status).toBe('inspect');
-  expect(result.gain).toBe(0.75);
-  expect(new Set(decisions)).toEqual(new Set(['web']));
-  for (const events of writes.values())
-    expect(events).toEqual(window.requests.map(row => row.input));
-  expect(views.slice(0, 3).every(view => view.includes('Shared starting point'))).toBe(true);
-  expect(views.slice(0, 3).every(view => !view.includes('learned-format'))).toBe(true);
-  expect(
-    views.every(view => !(view.includes('learned-format') && view.includes('unchanged-format'))),
-  ).toBe(true);
-  const first = result.rows[0]!.snapshots!;
-  const second = result.rows[1]!.snapshots!;
-  expect(first.baseline).toEqual(first.proposed);
-  expect(second.baseline).not.toEqual(second.proposed);
+        reportDigest: digest([taskDigest, views[side]]),
+      });
+  }
+  expect(wins / window.requests.length).toBe(0.75);
   expect(project.rsi.developmentHistory(scope)).toHaveLength(1);
-  const repeat = await prepare(host, { ...window, mode });
-  expect(repeat.id).toBe(trial.id);
-  expect(await repeat.run()).toEqual(result);
 });

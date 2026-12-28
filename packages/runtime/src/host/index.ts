@@ -100,14 +100,7 @@ export type {
   RsiRevocation,
 } from './rsi/journal.js';
 export type { ProjectRsi, ReleaseSelector, RsiRequest } from './rsi/project.js';
-export {
-  type AdvisoryInput,
-  type Counterexample,
-  type ReflectionContext,
-  type ReflectionHost,
-  type ReflectionRequest,
-  reviewSpecialization,
-} from './rsi/reflection.js';
+export type { ReflectionContext, ReflectionHost, ReflectionRequest } from './rsi/reflection.js';
 export type { RuleGate, VerifiedComparison, WorkflowRule } from './rsi/rules.js';
 export type { StudyCase, StudySplit } from './rsi/samples.js';
 export {

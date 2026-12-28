@@ -150,6 +150,7 @@ export function readWorkflow(
   const original = { source, maxIterations, steps: bind(extend) };
   const releases: Record<string, string> = {};
   if (owner && requested.size && selection !== 'scope') {
+    const contract = registeredScope(original.steps);
     const requests = [...requested].map(([role, selector]) => {
       const version = selection?.[role];
       if (selection && !version) throw new Error('Missing inherited RSI version');
@@ -158,7 +159,7 @@ export function readWorkflow(
           workflow: kind,
           role,
           node: nodes.get(role)!,
-          ...registeredScope(original.steps),
+          ...contract,
         },
         selector: selector === 'stable' && version ? { version } : selector,
       };

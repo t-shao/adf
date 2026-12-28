@@ -749,7 +749,13 @@ it('blocks reverse contamination before storage, including late source links and
     project.observe({ ...input, runId: 'copy', taskDigest: test.taskDigest }),
   ).rejects.toThrow(/Reserved/);
   await expect(
-    project.observe({ ...input, runId: 'copy', evalSpecDigest: test.gate.evalSpecDigest }),
+    project.observe({
+      ...input,
+      runId: 'copy',
+      sourceDigest: digest('new source'),
+      taskDigest: digest('new task'),
+      evalSpecDigest: test.gate.evalSpecDigest,
+    }),
   ).rejects.toThrow(/Reserved/);
   expect(project.rsi.publish(review.id, decision).kind).toBe('publish');
 });
@@ -986,6 +992,7 @@ it('detects tampering without reading review results back into development', () 
       review.id,
     );
     expect(() => project.rsi.inspect(review.id)).toThrow(/integrity/);
+    expect(() => project.rsi.timeline(target)).toThrow(/integrity/);
     expect(() => project.rsi.publish(review.id, decision)).toThrow(/integrity/);
     expect(project.exportDevelopment(scope)).toEqual(before);
   } finally {

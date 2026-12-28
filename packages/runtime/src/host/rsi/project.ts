@@ -210,7 +210,7 @@ export class ProjectRsi {
     const read = () =>
       this.store.transaction(journal => {
         const release = journal.head(key);
-        if (release && journal.revocation(release)) throw new Error('Revoked RSI baseline');
+        const assets = journal.activeAssets(release);
         const documents = [...this.evidence(scope, 'observations')];
         const documentIds = documents.map(item => item.id);
         validateHypothesis(input.hypothesis, documentIds);
@@ -227,7 +227,7 @@ export class ProjectRsi {
           scope,
           snapshot,
           documentIds,
-          assets: journal.activeAssets(release),
+          assets,
           revision: (release?.revision ?? 0) + 1,
         };
       }, 'read');
@@ -238,7 +238,10 @@ export class ProjectRsi {
   }
 
   /** Read an exact development cohort and asset baseline before preparing any holdout. */
-  private nomination(input: Omit<RsiRequest, 'holdouts'>) {
+  private nomination(
+    input: Omit<RsiRequest, 'holdouts'>,
+    cases?: readonly { taskDigest: string }[],
+  ) {
     const { target, topics, basis, summary, change, split, hypothesis } = input;
     if (
       !fields(input, [
@@ -275,6 +278,7 @@ export class ProjectRsi {
         checkSplit(
           split,
           documents.map(item => item.document.taskDigest!),
+          cases,
         );
       const batch = developmentExport(documents);
       const release = journal.head(key);
@@ -284,9 +288,10 @@ export class ProjectRsi {
       const previous = journal.activeAssets(release);
       const assets = revise(node, previous, change, (release?.revision ?? 0) + 1);
       if (!assets) return { eligible: false as const, reason: 'unchanged' };
+      const evaluation = evaluationNode(node);
       const variants = {
-        baseline: digest(materialize(evaluationNode(node), previous).node),
-        proposed: digest(materialize(evaluationNode(node), assets).node),
+        baseline: digest(materialize(evaluation, previous).node),
+        proposed: digest(materialize(evaluation, assets).node),
       };
       const documentIds = documents.map(item => item.id);
       const claim = hypothesis
@@ -330,13 +335,7 @@ export class ProjectRsi {
       )
     )
       return { eligible: false as const, reason: 'overlap' };
-    if (input.split && cases)
-      checkSplit(
-        input.split,
-        [],
-        cases.map(test => test.taskDigest),
-      );
-    const planned = this.nomination(normalizeJsonValue(input));
+    const planned = this.nomination(normalizeJsonValue(input), cases);
     if (!planned.eligible) return planned;
     const { token, parent, documentIds, assets, variants } = planned;
     return {
@@ -353,12 +352,6 @@ export class ProjectRsi {
   propose(input: RsiRequest, reservation?: { preview: string; planId: string }) {
     const request = normalizeJsonValue(input);
     const { target, basis, summary, change, holdouts } = request;
-    if (request.split)
-      checkSplit(
-        request.split,
-        [],
-        holdouts.map(test => test.taskDigest),
-      );
     const rule = ruleGate(holdouts);
     if (rule) this.rules.lookup(targetKey(this.policy.project, target), rule);
     if (
@@ -368,7 +361,7 @@ export class ProjectRsi {
     )
       throw new Error('RSI holdouts must pin the declared memory input');
     return traceOperation('rsi', 'propose', () => {
-      const planned = this.nomination(request);
+      const planned = this.nomination(request, holdouts);
       if (!planned.eligible) {
         if (planned.reason === 'unchanged')
           throw new Error('Invalid version or unchanged RSI asset');
@@ -417,9 +410,10 @@ export class ProjectRsi {
       const draft = journal.proposal(proposalId, targetKey(this.policy.project, target));
       const release = journal.baseline(draft);
       this.checkEvidence(draft);
+      const evaluation = evaluationNode(target.node);
       return {
-        baseline: materialize(evaluationNode(target.node), journal.activeAssets(release)),
-        proposed: materialize(evaluationNode(target.node), draft.assets),
+        baseline: materialize(evaluation, journal.activeAssets(release)),
+        proposed: materialize(evaluation, draft.assets),
         tests: draft.tests,
       };
     }, 'read');
@@ -435,13 +429,14 @@ export class ProjectRsi {
   ) {
     const claim = this.store.transaction(journal => {
       const draft = journal.read(proposalId);
-      if (draft.kind !== 'proposal' || !draft.tests.some(test => test.taskDigest === taskDigest))
-        throw new Error('Expected a frozen final sample');
+      const test =
+        draft.kind === 'proposal' && draft.tests.find(item => item.taskDigest === taskDigest);
+      if (!test) throw new Error('Expected a frozen final sample');
       journal.baseline(draft);
       this.checkEvidence(draft);
       return {
         ...journal.beginTrial(proposalId, taskDigest),
-        test: draft.tests.find(test => test.taskDigest === taskDigest)!,
+        test,
       };
     });
     if (claim.pair) return claim.pair;
@@ -623,26 +618,7 @@ export class ProjectRsi {
   /** Owner-only. One consistent read across proposals, receipts, decisions and rollbacks. */
   timeline(target: RsiTarget) {
     const key = targetKey(this.policy.project, target);
-    return this.store.transaction(journal => {
-      const entries = journal.history(key).map(({ id, at }) => ({ ...journal.read(id), at }));
-      const decisions = new Map(
-        entries.filter(row => row.kind === 'review').map(row => [row.proposalId, row.results]),
-      );
-      return entries.map(row => {
-        if (row.kind !== 'proposal') return row;
-        const review = decisions.get(row.id);
-        const progress = row.tests.map(({ taskDigest }, index) => {
-          const result = review?.[index];
-          return {
-            taskDigest,
-            ...(result
-              ? { state: 'reviewed' as const, proof: result.proof }
-              : journal.progress(row.id, taskDigest)),
-          };
-        });
-        return { ...row, progress };
-      });
-    }, 'read');
+    return this.store.transaction(journal => journal.timeline(key), 'read');
   }
 
   /** Newest distinct development trials only. Never derive suggestions from release verdicts. */

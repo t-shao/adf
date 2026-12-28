@@ -48,7 +48,9 @@ function operations(
       if (readOnly) throw new Error('Inspection cannot execute a worker');
       const request = { key, role, inputs, node: roleNode(steps, role) };
       const result = await worker.executeStep(run.memory?.bind(request) ?? request);
-      for (const output of Object.values(result.outputs)) run.memory?.assertOutput(role, output);
+      if (run.memory) {
+        for (const output of Object.values(result.outputs)) run.memory.assertOutput(role, output);
+      }
       return result;
     },
     resources() {
@@ -143,34 +145,30 @@ async function observe(
   const artifact = producer.output(port);
   const outcome = passed ? 'pass' : 'reject';
   const check = roleNode(steps, verification.role);
-  const evaluator = check.runner;
+  const evaluator = digest(check.runner);
   const input =
     steps.evaluation?.candidateInputs?.[verification.role] ??
     check.config.candidatePort ??
     'candidate';
-  const validRunner =
-    digest(evaluator) === digest(evaluationRunner) ||
-    (digest(evaluator) === digest(commandRunner) && verifier.result.exitCode === (passed ? 0 : 1));
   if (
-    !validRunner ||
+    (evaluator !== digest(evaluationRunner) && evaluator !== digest(commandRunner)) ||
     typeof input !== 'string' ||
-    !archive.consumed(verifier.attemptId, artifact, input) ||
     verifier.result.outcome !== outcome
   )
     throw new Error('Feedback requires a matching verdict on the committed candidate');
   memory.assertOutput(role, artifact);
   run.blobs.verify(artifact.digest);
-  const report = archive.verifiedReport(producer.ref(port), verifier.attemptId);
-  const link = { attemptId: verifier.attemptId, envelopeDigest: verifier.envelopeDigest };
   const ref = producer.ref(port);
+  const report = archive.verifiedReport(ref, verifier.attemptId, input);
+  const link = { attemptId: verifier.attemptId, envelopeDigest: verifier.envelopeDigest };
   await memory.observe(
     role,
     {
       summary,
       fact,
       attemptId: verifier.attemptId,
-      reportDigest: report?.digest ?? digest([link, ref, outcome]),
-      ...(report?.evalReport && { evalSpecDigest: report.evalReport.evalSpecDigest }),
+      reportDigest: report.digest,
+      ...(report.evalReport && { evalSpecDigest: report.evalReport.evalSpecDigest }),
       trial: {
         producerId: producer.attemptId,
         port,

@@ -122,10 +122,6 @@ export function selection(
   throw new RpcFault('stale_conflict');
 }
 
-export function journal(rsi: RsiReader, { target }: Source) {
-  return rsi.timeline(target);
-}
-
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
@@ -152,7 +148,7 @@ export class Validations {
       this.active.add(id);
       try {
         const { rsi } = project;
-        const log = journal(rsi, source);
+        const log = rsi.timeline(source.target);
         const draft = log.find(row => row.kind === 'proposal' && row.planId === id);
         if (draft && log.some(row => row.kind === 'review' && row.proposalId === draft.id))
           return { ok: true };

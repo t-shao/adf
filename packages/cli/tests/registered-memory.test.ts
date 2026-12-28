@@ -31,7 +31,6 @@ import {
   generatorNode,
   type LocalTrial,
   prepareLocalTrials,
-  prepareShadowReplay,
   type RegisteredWorkflow,
   type ValidationPlan,
   withCliArchive,
@@ -41,6 +40,7 @@ import { Workbench } from '../src/web/workbench.js';
 import { executeRegistered } from '../src/workflows/execution.js';
 import { WorkflowRegistry } from '../src/workflows/registry.js';
 import { Workspace } from '../src/workspace.js';
+import { prepareShadowReplay } from './fixtures/shadow.js';
 
 // Deterministic in-memory generator port only. No Agent process, credential or OS evidence.
 // The CLI, approval, StateGraph, command checker, frozen catalog and both stores are real.
@@ -939,6 +939,17 @@ it('validates a registered Prompt in the workbench and pins stable and rollback 
   expect(rolled.releases?.export).not.toBe(release.id);
   expect((await invoke('applied', 'status')).releases?.export).toBe(release.id);
   expect((await page()).candidates[0]).toMatchObject({ reason: 'consumed' });
+  // A command verifier pins its node, not a sealed dataset. New inputs may reuse it.
+  const config = JSON.parse(readFileSync(fixture.config, 'utf8'));
+  config.input.text = 'SKU=00387';
+  writeFileSync(fixture.config, JSON.stringify(config));
+  expect((await start('fresh')).status).toBe('verified');
+  const fresh = history('fresh')[0]!.document;
+  const manifest = JSON.parse(readFileSync(join(root, 'fresh', 'workflow-manifest.json'), 'utf8'));
+  expect(fresh.runId).toBe(manifest.memory.runId);
+  expect(fresh.taskDigest).toBe(createHash('sha256').update(config.input.text).digest('hex'));
+  expect(fresh.taskDigest).not.toBe(documents[0]!.document.taskDigest);
+  expect(fresh.contractDigest).toBe(test.contractDigest);
 }, 30_000);
 
 it('recovers a finished graph before feedback without writing on inspection', async () => {

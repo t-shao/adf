@@ -40,10 +40,10 @@ export function sources(workspace: Workspace) {
       });
       const workflow = workflowId(original.steps);
       const registered: Source[] = [];
+      const contract = registeredScope(original.steps);
       for (const [role, node] of Object.entries(roles)) {
         if (!('memory' in node.config) || !node.config.memory) continue;
         const declaration = approvedMemory(node, owner, workflow, role);
-        const contract = registeredScope(original.steps);
         const target = { workflow, role, node, ...contract };
         const id = digest([name, revision, target, owner]);
         const scope = {
