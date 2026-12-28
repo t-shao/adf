@@ -216,16 +216,12 @@ export class ProjectRsi {
         validateHypothesis(input.hypothesis, documentIds);
         const cited = input.hypothesis.evidence.map(id => documents.find(item => item.id === id)!);
         const selected = cited[0]!;
-        const history = [
-          ...cited,
-          ...recent(documents, 20).filter(row => !cited.includes(row)),
-        ].slice(0, 20);
-        const snapshot = this.store.snapshot(selected.document.runId, scope.role);
+        const history = recent([...cited, ...documents], 20);
         return {
           history,
           selected,
           scope,
-          snapshot,
+          ...this.store.snapshot(selected.document.runId, scope.role, selected.id),
           documentIds,
           assets,
           revision: (release?.revision ?? 0) + 1,

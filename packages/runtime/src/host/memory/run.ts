@@ -270,6 +270,7 @@ export class MemoryRun {
         role,
         topics,
         runId: this.pinned.runId,
+        ...(feedback.attemptId && { manifestDigest: digest(this.pinned) }),
         ...(contractDigest && { contractDigest }),
         ...(taskDigest === undefined ? {} : { taskDigest }),
       },

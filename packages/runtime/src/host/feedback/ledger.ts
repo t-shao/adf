@@ -143,6 +143,7 @@ export class FeedbackLedger {
           CREATE TABLE IF NOT EXISTS feedback_inputs (task TEXT PRIMARY KEY, source TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS feedback_source ON feedback_inputs(source);
           CREATE TABLE IF NOT EXISTS feedback_materials (id TEXT PRIMARY KEY, body TEXT NOT NULL, digest TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS feedback_manifests (id TEXT PRIMARY KEY, proof TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS feedback_eval_specs (id TEXT PRIMARY KEY, spec TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS feedback_eval_spec ON feedback_eval_specs(spec);
           CREATE TABLE IF NOT EXISTS feedback_reconciliations (
@@ -279,6 +280,7 @@ export class FeedbackLedger {
     const body = canonicalJson(document);
     const id = documentId(body);
     const { workflow, role, runId, reportDigest, attemptId } = document;
+    const proof = attemptId && input.manifestDigest && digest([id, input.manifestDigest]);
     const event = digest([workflow, role, runId, attemptId ?? reportDigest, supersedes ?? null]);
     return this.transaction(() => {
       assertDevelopment(
@@ -292,6 +294,11 @@ export class FeedbackLedger {
       const prior = this.db.prepare('SELECT id, state FROM feedback WHERE event=?').get(event);
       if (prior) {
         if (prior.id !== id) throw new Error('Conflicting feedback for the same event');
+        // Never backfill an old event from an archive presented on replay.
+        if (proof) {
+          const pinned = this.db.prepare('SELECT proof FROM feedback_manifests WHERE id=?').get(id);
+          if (pinned && pinned.proof !== proof) throw new Error('Conflicting feedback manifest');
+        }
         if (materials && canonicalJson(this.materials(id)) !== canonicalJson(materials))
           throw new Error('Conflicting archive materials for the same event');
         const stored = this.evaluationSpec(id);
@@ -310,6 +317,7 @@ export class FeedbackLedger {
           .prepare('INSERT INTO feedback_materials VALUES (?,?,?)')
           .run(id, data, digest([id, data]));
       }
+      if (proof) this.db.prepare('INSERT INTO feedback_manifests VALUES (?,?)').run(id, proof);
       if (spec) this.db.prepare('INSERT INTO feedback_eval_specs VALUES (?,?)').run(id, spec);
       return { id, state: provider ? 'queued' : 'local' };
     });
@@ -659,12 +667,16 @@ export class FeedbackLedger {
     });
   }
 
-  snapshot(run: string, role: string) {
-    const row = this.db.prepare('SELECT snapshots FROM runs WHERE id=?').get(run);
-    if (!row) throw new Error('Missing development Memory run');
+  snapshot(run: string, role: string, documentId: string) {
+    const row = this.db
+      .prepare(
+        'SELECT snapshots,proof FROM runs JOIN feedback_manifests ON feedback_manifests.id=? WHERE runs.id=?',
+      )
+      .get(documentId, run);
+    if (!row) throw new Error('Missing matching source manifest for development feedback');
     const snapshots: Record<string, unknown> = JSON.parse(String(row.snapshots));
     if (!Object.hasOwn(snapshots, role)) throw new Error('Missing development Memory role');
-    return digest(snapshots[role]);
+    return { snapshot: digest(snapshots[role]), proof: String(row.proof) };
   }
 
   frozen(id: string, binding: string): string | undefined {

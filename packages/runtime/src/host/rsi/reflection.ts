@@ -28,6 +28,7 @@ interface ReflectionState {
   readonly selected: SourcedFeedback;
   readonly scope: MemorySelection;
   readonly snapshot: string;
+  readonly proof: string;
   readonly assets: readonly RevisionAsset[];
   readonly revision: number;
   readonly documentIds: readonly string[];
@@ -63,6 +64,7 @@ function developmentTrial(archive: RunArchive, python: string, state: Reflection
     source.role !== role ||
     source.inputs.adfMemory?.digest !== state.snapshot ||
     source.manifestDigest !== evaluation.manifestDigest ||
+    digest([state.selected.id, source.manifestDigest]) !== state.proof ||
     evaluation.role === role ||
     (outcome !== 'pass' && outcome !== 'reject') ||
     (trial &&

@@ -379,6 +379,71 @@ function developmentBytes(archive: RunArchive, attemptId: string, prompt: string
   });
 }
 
+it('rejects another CLI directory with identical attempts and Memory before reading ATIF', async () => {
+  const { invoke, root, owner, node, definition, policy, executable } = setup(true);
+  const a = await invoke('a', 'run');
+  const b = await invoke('b', 'run');
+  for (const [name, run] of [
+    ['a', a],
+    ['b', b],
+  ] as const)
+    expect((await invoke(name, 'decide', run.approval!.id)).status).toBe('rejected');
+  const read = (name: string) =>
+    JSON.parse(readFileSync(join(root, name, 'workflow-manifest.json'), 'utf8'));
+  const left = read('a');
+  const right = read('b');
+  expect(left.memory.runId).not.toBe(right.memory.runId);
+  expect(left.memory.snapshots).toEqual(right.memory.snapshots);
+  const target = {
+    workflow: definition.id,
+    role: 'export',
+    node,
+    contractDigest: left.memory.contractDigest,
+  };
+  const project = MemoryHost.open(owner);
+  onTestFinished(() => project.close());
+  const records = project.records({
+    workflow: target.workflow,
+    role: target.role,
+    contractDigest: target.contractDigest,
+    topics,
+  }).records;
+  expect(records).toHaveLength(2);
+  expect(records[0]!.document.reportDigest).toBe(records[1]!.document.reportDigest);
+  const id = records.find(row => row.document.runId === left.memory.runId)!.id;
+  const input = {
+    target,
+    topics,
+    original: 'Export the SKU.',
+    hypothesis: {
+      mechanism: 'Retain leading zeros',
+      prediction: 'Preserve SKU',
+      guard: 'No added prefix',
+      asset: { kind: 'prompt' as const, id: (node.config.promptRef as AssetRef).id },
+      evidence: [id],
+    },
+  };
+  for (const name of ['a', 'b']) {
+    await withCliArchive(
+      {
+        dataDir: join(root, name),
+        policyPath: policy,
+        runners: { codex: { executable } },
+        runId: left.runId,
+      },
+      async archive => {
+        const read = vi.spyOn(archive, 'trajectorySource');
+        const propose = vi.fn(async () => ({ kind: 'prompt' as const, text: 'Copy SKU' }));
+        const result = project.rsi.suggest(input, { archive, python: '/fixture/python', propose });
+        await expect(result).rejects.toThrow(name === 'a' ? /ATIF unavailable/ : /matching source/);
+        expect(read).toHaveBeenCalledTimes(name === 'a' ? 1 : 0);
+        expect(propose).not.toHaveBeenCalled();
+      },
+      [definition],
+    );
+  }
+}, 20000);
+
 async function captureFixture() {
   const fixture = setup(true);
   const { start, history, root, owner, node, definition, policy, executable } = fixture;

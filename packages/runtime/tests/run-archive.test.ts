@@ -51,9 +51,11 @@ let directory: string;
 let blobs: BlobStore;
 let receipts: ReceiptStore;
 let archive: RunArchive;
+let manifestDigest: string;
 let owner: MemoryPolicy;
 
 beforeEach(() => {
+  manifestDigest = digest(runId);
   directory = mkdtempSync(join(tmpdir(), 'adf-archive-'));
   blobs = new BlobStore(directory);
   receipts = new ReceiptStore(join(directory, 'receipts.sqlite'));
@@ -73,7 +75,7 @@ afterEach(() => {
 
 function claim(operation: string, contextDigest?: string, plugin: ExecStepNode['runner'] = runner) {
   const { key, attemptId } = taskIdentity(runId, operation);
-  const binding = { key, inputDigest: digest(operation), manifestDigest: digest(runId) };
+  const binding = { key, inputDigest: digest(operation), manifestDigest };
   const envelopeDigest = digest([operation, runId]);
   receipts.claimProcess(binding, {
     runId,
@@ -109,7 +111,7 @@ async function commit(
 ) {
   const context = {
     role: operation,
-    manifestDigest: digest(runId),
+    manifestDigest,
     nodeDigest: digest(measured?.development ?? operation),
     ...(measured?.development && {
       trajectory: { partition: 'development', agentVersion: 'fixture' },
@@ -156,6 +158,7 @@ async function commit(
 
 // Verifier feedback for a compiler run without any strategy annotations.
 async function measuredFailure(generate: ExecStepNode, memory: MemoryRun) {
+  manifestDigest = digest(memory.manifest);
   const request = memory.bind({ key: 'generate', role: 'generate', node: generate, inputs: {} });
   const generator = await commit(
     'generate',
@@ -237,6 +240,8 @@ it('joins structured development feedback to a captured generation and checks it
   const sdk = vi.spyOn(projection, 'readDevelopmentTrajectory');
   try {
     const memory = await project.freeze(task, blobs);
+    const twin = await project.freeze({ ...task, runId: 'twin' }, blobs);
+    expect(twin.manifest.snapshots).toEqual(memory.manifest.snapshots);
     const { generator, report, artifact, feedback } = await measuredFailure(generate, memory);
     const { rsi } = project;
     const [row] = rsi.developmentHistory(selection);
@@ -314,6 +319,34 @@ it('joins structured development feedback to a captured generation and checks it
     expect(clear.advisory).toEqual({ status: 'clear' });
     sdk.mockClear();
     propose.mockClear();
+    await twin.observe('generate', feedback);
+    const duplicate = project
+      .records(selection)
+      .records.find(item => item.document.runId === 'twin')!;
+    await expect(
+      rsi.suggest(
+        { ...input, hypothesis: { ...input.hypothesis, evidence: [duplicate.id] } },
+        host,
+      ),
+    ).rejects.toThrow(/matching source/);
+    expect(sdk).not.toHaveBeenCalled();
+    expect(propose).not.toHaveBeenCalled();
+    await rsi.suggest(input, host);
+    expect(propose.mock.calls[0]![0].history.map(item => item.id)).toEqual([row!.id]);
+    sdk.mockClear();
+    propose.mockClear();
+    // Simulate an upgraded record with no manifest binding. Re-observation cannot sign it.
+    const db = new DatabaseSync(join(owner.directory, 'memory.sqlite'));
+    try {
+      db.prepare('DELETE FROM feedback_manifests WHERE id=?').run(row!.id);
+    } finally {
+      db.close();
+    }
+    await memory.observe('generate', feedback);
+    expect(project.records(selection).records.find(item => item.id === row!.id)?.document).toEqual(
+      row!.document,
+    );
+    await expect(rsi.suggest(input, host)).rejects.toThrow(/manifest/);
     const foreign = await project.freeze(
       { ...task, runId: 'other', taskDigest: digest('different') },
       blobs,

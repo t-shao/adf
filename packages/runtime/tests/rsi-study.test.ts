@@ -366,6 +366,38 @@ it('locks one strict candidate before a second plan can preselect a different fi
   }
 });
 
+it('keeps pre-upgrade duplicate cohorts visible but stops dispatch and publication', async () => {
+  const { rsi } = project;
+  const first = rsi.propose(request());
+  // Reconstruct the two valid event bodies produced by an earlier version without a lock.
+  const db = new DatabaseSync(join(directory, 'memory.sqlite'));
+  try {
+    db.prepare('CREATE TEMP TABLE prior AS SELECT * FROM rsi_events WHERE id=?').run(first.id);
+    db.prepare('DELETE FROM rsi_events WHERE id=?').run(first.id);
+    const alt = syntheticHoldout('other');
+    const second = rsi.propose({
+      ...request(),
+      holdouts: [alt],
+      split: { ...split, final: [sample('third', alt.taskDigest)] },
+    });
+    const pair = await rsi.runTrial(second.id, alt.taskDigest, async () =>
+      syntheticPair(second.tests[0]!),
+    );
+    const review = rsi.review(second.id, [pair]);
+    expect(review.verdict).toBe('requires_owner_review');
+    db.exec('INSERT INTO rsi_events SELECT 0,id,target,kind,at,body FROM prior');
+    const dispatch = vi.fn(async () => syntheticPair(first.tests[0]!));
+    await expect(rsi.runTrial(first.id, first.tests[0]!.taskDigest, dispatch)).rejects.toThrow(
+      /reserved/,
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(() => rsi.publish(review.id, owner)).toThrow(/reserved/);
+    expect(rsi.timeline(target).map(item => item.kind)).toEqual(['review', 'proposal', 'proposal']);
+  } finally {
+    db.close();
+  }
+});
+
 it('reserves atomically, recovers receipts without another dispatch, and never recycles on rollback', async () => {
   const input = request();
   const initial = project.rsi.preview(input, holdouts);
@@ -404,6 +436,10 @@ it('reserves atomically, recovers receipts without another dispatch, and never r
   project.close();
   project = open();
   const { rsi } = project;
+  expect(rsi.registerSplit(split)).toBe(digest(split));
+  expect(() => rsi.registerSplit({ ...split, final: [...split.final].reverse() })).toThrow(
+    /reserved/,
+  );
   expect(progress().map(item => item.state)).toEqual(['received', 'claimed']);
   expect(JSON.stringify(progress())).not.toContain('candidatePointer');
   expect(await rsi.runTrial(draft.id, left!.taskDigest, interrupted)).toEqual(first);
@@ -431,6 +467,7 @@ it('reserves atomically, recovers receipts without another dispatch, and never r
     /final review/,
   );
   rsi.rollback(rsi.publish(review.id, owner).id, owner);
+  expect(rsi.registerSplit(split)).toBe(digest(split));
   expect(() => rsi.propose(input)).toThrow(/reserved/);
   const fresh = syntheticHoldout('unspent');
   const alternate = syntheticHoldout('renamed');

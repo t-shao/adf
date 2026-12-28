@@ -86,6 +86,7 @@ function restoreMemory(
   pinned: MemoryManifest | undefined,
   blobs: BlobStore,
   readOnly: boolean,
+  manifestDigest: string,
   task?: TaskManifest,
 ) {
   const request = memoryRequest(descriptor, pinned?.runId ?? '', task);
@@ -111,7 +112,7 @@ function restoreMemory(
             const sourceDigest =
               task?.inputs.find(input => input.entry)?.sha256 ?? descriptor.source.digest;
             return await project.observe(
-              task ? { ...feedback, sourceDigest } : feedback,
+              { ...feedback, manifestDigest, ...(task && { sourceDigest }) },
               selection,
             );
           } finally {
@@ -318,7 +319,15 @@ export async function openWorkflowDirectory(
         request.checkTask(task);
       };
       if (!readOnly) checkTask();
-      const memory = restoreMemory(workflow, policy.memory, manifest.memory, blobs, readOnly, task);
+      const memory = restoreMemory(
+        workflow,
+        policy.memory,
+        manifest.memory,
+        blobs,
+        readOnly,
+        manifestDigest,
+        task,
+      );
       const guidance = task?.guidance
         ? receipts.guidance(runId, task.guidance, Boolean(initial))
         : undefined;

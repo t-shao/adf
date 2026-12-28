@@ -109,6 +109,14 @@ class Journal {
   constructor(private readonly db: DatabaseSync) {}
 
   registerSplit(split: StudySplit) {
+    // Restoring the exact roster is read-only. Never release or rewrite an existing claim.
+    const row = this.db
+      .prepare('SELECT proposal FROM rsi_samples WHERE task=?')
+      .get(split.final[0]!.taskDigest);
+    if (row?.proposal) {
+      const draft = this.read(String(row.proposal));
+      if (draft.kind === 'proposal' && draft.split && digest(draft.split) === digest(split)) return;
+    }
     allocate(this.db, split, []);
   }
 
@@ -175,20 +183,24 @@ class Journal {
     saveReceipt(this.db, proposal, task, pair);
   }
 
-  /** Lock a strict candidate at reservation, before two plans can race to different
-   * final cohorts. Legacy proposals retain their rejection-only duplicate check. */
-  appendProposal(draft: RsiProposal) {
-    const id = identity(draft);
-    if (this.db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(id))
-      return this.proposal(id, draft.target);
+  /** If either plan is strict, the candidate is locked regardless of submission order
+   * or verdict. Recheck stored proposals too, including duplicates predating this rule. */
+  private checkCandidate(draft: RsiProposal, self?: string) {
     const prior = this.db
       .prepare(`SELECT proposal.id, json_extract(verdict.body,'$.verdict') AS decision
       FROM rsi_events AS proposal LEFT JOIN rsi_events AS verdict
         ON verdict.kind='review' AND json_extract(verdict.body,'$.proposalId')=proposal.id
-      WHERE proposal.kind='proposal' AND proposal.target=?
-        AND (json_type(proposal.body,'$.split')='object' OR json_extract(verdict.body,'$.verdict')='reject')
-        AND json_extract(proposal.body,'$.evidenceDigest')=?`)
-      .iterate(draft.target, draft.evidenceDigest);
+      WHERE proposal.kind='proposal' AND proposal.target=$target
+        AND proposal.id IS NOT $self
+        AND ($strict OR json_type(proposal.body,'$.split')='object'
+          OR ($self IS NULL AND json_extract(verdict.body,'$.verdict')='reject'))
+        AND json_extract(proposal.body,'$.evidenceDigest')=$evidence`)
+      .iterate({
+        $target: draft.target,
+        $strict: Number(Boolean(draft.split)),
+        $self: self ?? null,
+        $evidence: draft.evidenceDigest,
+      });
     const change = (entry: RsiProposal) =>
       digest([
         entry.tests[0]!.plan.variants.baseline,
@@ -202,6 +214,13 @@ class Journal {
         throw new Error('Repeated rejected change on the same development evidence');
       throw new Error('Candidate already reserved for final validation');
     }
+  }
+
+  appendProposal(draft: RsiProposal) {
+    const id = identity(draft);
+    if (this.db.prepare('SELECT 1 FROM rsi_events WHERE id=?').get(id))
+      return this.proposal(id, draft.target);
+    this.checkCandidate(draft);
     const proposal = this.append(draft);
     allocate(
       this.db,
@@ -314,9 +333,10 @@ class Journal {
     return this.proposal(release.active, release.target).assets;
   }
 
-  baseline(draft: RsiProposal) {
+  baseline(draft: RsiProposal & { id?: string }) {
     const release = this.head(draft.target);
     if ((release?.id ?? null) !== draft.parent) throw new Error('Stale RSI proposal');
+    if (draft.id) this.checkCandidate(draft, draft.id);
     if (release && this.revocation(release)) throw new Error('Revoked RSI version');
     return release;
   }
