@@ -304,19 +304,35 @@ it('accepts only an explicit login and optional anonymous proxy for local Codex'
 
 // Exercise the real terminal prompt with a disposable policy and synthetic login.
 function ownerTerminal(policy: string, answer: string) {
-  const session = String.raw`import os, pty, subprocess, sys
+  const session = String.raw`import errno, os, pty, subprocess, sys
 master, slave = pty.openpty()
 child = subprocess.Popen(sys.argv[2:], stdin=slave, stdout=slave, stderr=slave)
 os.close(slave)
 screen = b''
-while b'Type AGREE' not in screen:
-    screen += os.read(master, 4096)
-if sys.argv[1] == 'drift':
-    with open(sys.argv[sys.argv.index('--policy') + 1], 'ab') as stream:
-        stream.write(b' ')
-os.write(master, b'AGREE\n' if sys.argv[1] == 'drift' else (sys.argv[1] + '\n').encode())
-sys.stdout.buffer.write(screen)
-sys.exit(child.wait(timeout=10))`;
+answered = False
+# Keep draining the PTY after Enter. Waiting first can block a terminal writer on macOS.
+while True:
+    try:
+        data = os.read(master, 4096)
+    except OSError as error:
+        if error.errno != errno.EIO:
+            raise
+        break
+    if not data:
+        break
+    screen += data
+    if not answered and b'Type AGREE to authorize local reuse:' in screen:
+        answer = sys.argv[1]
+        if answer == 'drift':
+            with open(sys.argv[sys.argv.index('--policy') + 1], 'ab') as stream:
+                stream.write(b' ')
+            answer = 'AGREE'
+        os.write(master, (answer + '\r').encode())
+        answered = True
+os.close(master)
+status = child.wait()
+(sys.stderr if status else sys.stdout).buffer.write(screen)
+sys.exit(status)`;
   return execFileSync(
     hostPython(),
     [
@@ -382,11 +398,15 @@ printf diagnosis > codex-last-message.txt
       nodeDigest: digest(node),
     })),
   });
-  for (const answer of ['NO', 'drift']) {
-    expect(() => ownerTerminal(policyPath, answer)).toThrow();
+  for (const [answer, reason] of [
+    ['NO', /Authorization declined/],
+    ['drift', /authorization changed during confirmation/],
+  ] as const) {
+    expect(() => ownerTerminal(policyPath, answer)).toThrow(reason);
     expect(() => readFileSync(consentPath)).toThrow();
   }
   const prompt = ownerTerminal(policyPath, 'AGREE');
+  expect(prompt).toContain('Authorized until');
   expect(prompt).toContain(codex.HTTPS_PROXY);
   expect(prompt).not.toContain('test-login');
   const consent = JSON.parse(readFileSync(consentPath, 'utf8'));
