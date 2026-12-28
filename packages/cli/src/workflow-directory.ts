@@ -28,7 +28,7 @@ import {
   validateRunnerCredentials,
 } from '@adf/runtime/host';
 import type { TaskManifest } from './task-request.js';
-import { isTemplateKind, templateBindings } from './templates/registry.js';
+import { isTemplateKind, registeredScope, templateBindings } from './templates/registry.js';
 import {
   bindRunners,
   type Descriptor,
@@ -52,8 +52,10 @@ function memoryRequest(
   return {
     runId,
     workflow: workflowId(steps),
+    ...registeredScope(steps),
     roles,
     taskDigest: task?.inputDigest ?? source.digest,
+    sourceDigest: task?.inputs.find(input => input.entry)?.sha256 ?? source.digest,
   };
 }
 
@@ -84,11 +86,17 @@ function restoreMemory(
   pinned: MemoryManifest | undefined,
   blobs: BlobStore,
   readOnly: boolean,
+  manifestDigest: string,
   task?: TaskManifest,
 ) {
   const request = memoryRequest(descriptor, pinned?.runId ?? '', task);
   if (!request && !pinned) return;
   if (!request || !pinned || !owner) throw new Error('Missing or unexpected memory manifest');
+  // Legacy registered snapshots are inspectable, never silently resumed under a new contract.
+  if (readOnly && !pinned.contractDigest && request.contractDigest) {
+    const { contractDigest: _legacy, ...legacy } = request;
+    return new MemoryRun(owner, legacy, pinned, blobs);
+  }
   // Approvals, status and retries only consult the immutable run. Open the project on feedback.
   return new MemoryRun(
     owner,
@@ -104,7 +112,7 @@ function restoreMemory(
             const sourceDigest =
               task?.inputs.find(input => input.entry)?.sha256 ?? descriptor.source.digest;
             return await project.observe(
-              task ? { ...feedback, sourceDigest } : feedback,
+              { ...feedback, manifestDigest, ...(task && { sourceDigest }) },
               selection,
             );
           } finally {
@@ -311,7 +319,15 @@ export async function openWorkflowDirectory(
         request.checkTask(task);
       };
       if (!readOnly) checkTask();
-      const memory = restoreMemory(workflow, policy.memory, manifest.memory, blobs, readOnly, task);
+      const memory = restoreMemory(
+        workflow,
+        policy.memory,
+        manifest.memory,
+        blobs,
+        readOnly,
+        manifestDigest,
+        task,
+      );
       const guidance = task?.guidance
         ? receipts.guidance(runId, task.guidance, Boolean(initial))
         : undefined;

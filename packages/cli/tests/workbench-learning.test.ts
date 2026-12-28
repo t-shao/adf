@@ -229,8 +229,7 @@ it('[os-agent] surfaces recent inferences only while their exact sources are act
   }
 });
 
-it('holds an exact workbench plan across an interrupted validation and separates explicit release authority', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'adf-validation-'));
+async function validationFixture(root: string) {
   const { config, policy, options } = fixture(root);
   const project = MemoryHost.open(policy.memory);
   try {
@@ -260,8 +259,119 @@ it('holds an exact workbench plan across an interrupted validation and separates
       memory: true,
       rsi: true,
     };
+    return { workspace, grants, project, record, source };
+  } catch (error) {
+    project.close();
+    throw error;
+  }
+}
+
+it.each([true, false])(
+  'locks mixed plans across workbench restarts (strict first: %s)',
+  async strictFirst => {
+    const root = mkdtempSync(join(tmpdir(), 'adf-mixed-'));
+    const { workspace, grants, project, record, source } = await validationFixture(root);
+    try {
+      const dispatched: string[] = [];
+      const sample = (family: string, taskDigest: string) => ({
+        family,
+        taskDigest,
+        sourceDigest: taskDigest,
+      });
+      let receipt: ReturnType<typeof syntheticPair> | undefined;
+      const recover = vi.fn(async () => receipt);
+      function plan(name: string, strict: boolean): ValidationPlan {
+        const holdout = syntheticHoldout(name);
+        return {
+          profile: 'repair',
+          role: 'diagnose',
+          revision: digest(name),
+          cases: [holdout],
+          basis: 'observations',
+          summary: 'Check bounds',
+          change: { kind: 'prompt', text: 'Check token bounds.' },
+          ...(strict && {
+            hypothesis: {
+              mechanism: 'Check bounds',
+              prediction: 'Reduce cost',
+              guard: 'Retain quality',
+              evidence: [source],
+              asset: { kind: 'prompt', id: 'diagnose-prompt' },
+            },
+            split: {
+              development: [sample('dev', record.taskDigest)],
+              selection: [],
+              final: [sample('final', holdout.taskDigest)],
+            },
+          }),
+          async prepare({ target }) {
+            return {
+              trials: [
+                {
+                  holdout,
+                  recover,
+                  async run(reader, id) {
+                    dispatched.push(name);
+                    const frozen = reader.variants(target, id).tests[0]!;
+                    if (name === 'second') return syntheticPair(frozen);
+                    receipt = syntheticPair(frozen, 12);
+                    throw new Error('Lost confirmation');
+                  },
+                },
+              ],
+            };
+          },
+        };
+      }
+      const app = (plan: ValidationPlan) =>
+        new Workbench(workspace, { ...grants, validate: true, publish: true }, undefined, [plan]);
+      async function page(host: Workbench) {
+        const view = await host.learning({});
+        if (!('scope' in view) || !view.releases) throw new Error('Missing releases');
+        return { scope: view.scope.id, ...view.releases };
+      }
+      async function request(host: Workbench) {
+        const { scope, candidates } = await page(host);
+        const row = candidates[0]!;
+        if (!('id' in row)) throw new Error(row.reason);
+        return { scope, id: row.id };
+      }
+      const first = plan('first', strictFirst);
+      const one = app(first);
+      const original = await request(one);
+      await expect(one.validate(original)).rejects.toThrow(/Lost confirmation/);
+      const two = app(plan('second', !strictFirst));
+      const alternate = await request(two);
+      await expect(two.validate(alternate)).rejects.toThrow(/already reserved/);
+      await app(first).validate(original);
+      await expect(two.validate(alternate)).rejects.toThrow(/Repeated rejected/);
+      const view = await page(two);
+      expect(view.proposals).toMatchObject([{ review: { accepted: false } }]);
+      expect(() =>
+        two.decide({
+          scope: view.scope,
+          id: view.proposals[0]!.review!.id,
+          action: 'publish',
+          reason: 'Check rejection',
+        }),
+      ).toThrow();
+      expect((await page(two)).versions).toEqual([]);
+      expect(dispatched).toEqual(['first']);
+      expect(recover).toHaveBeenCalledTimes(1);
+    } finally {
+      project.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it('holds an exact workbench plan across an interrupted validation and separates explicit release authority', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-validation-'));
+  const { workspace, grants, project, record, source } = await validationFixture(root);
+  try {
     let calls = 0;
     let closed = 0;
+    let committed: ReturnType<typeof syntheticPair> | undefined;
     const plan: ValidationPlan = {
       profile: 'repair',
       role: 'diagnose',
@@ -293,11 +403,15 @@ it('holds an exact workbench plan across an interrupted validation and separates
               holdout,
               async run(reader, id) {
                 calls++;
-                if (calls === 1) throw new Error('Simulated interruption');
                 const frozen = reader.variants(target, id);
-                return syntheticPair(frozen.tests[0]!, 0, true, 0, {
+                committed = syntheticPair(frozen.tests[0]!, 0, true, 0, {
                   baselineFailure: 'correctness_failed',
                 });
+                if (calls === 1) throw new Error('Simulated interruption');
+                return committed;
+              },
+              async recover() {
+                return committed;
               },
             },
           ],
@@ -359,7 +473,7 @@ it('holds an exact workbench plan across an interrupted validation and separates
     await expect(host.validate(request)).rejects.toThrow();
     await first;
     await host.validate(request);
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
     expect(closed).toBe(2);
     const reviewed = await page();
     expect(reviewed.versions).toEqual([]);
@@ -400,9 +514,27 @@ it('holds an exact workbench plan across an interrupted validation and separates
     expect((await page()).versions[0]?.revoked).toBeTruthy();
     publisher.decide({ ...revoke, action: 'rollback' });
     expect((await page()).versions[0]?.proposal).toBeNull();
-    const current = (await page()).candidates[0]!;
+    expect((await page()).candidates).toMatchObject([{ reason: 'consumed' }]);
+    const fresh = syntheticHoldout('next');
+    const next: ValidationPlan = {
+      ...plan,
+      revision: digest('next'),
+      cases: [
+        { taskDigest: fresh.taskDigest, gate: { evalSpecDigest: fresh.gate.evalSpecDigest } },
+      ],
+      async prepare(context) {
+        const prepared = await plan.prepare(context);
+        const holdout = {
+          ...fresh,
+          gate: { ...context.rule!, evalSpecDigest: fresh.gate.evalSpecDigest },
+        };
+        return { ...prepared, trials: [{ ...prepared.trials[0]!, holdout }] };
+      },
+    };
+    const updated = new Workbench(workspace, { ...grants, validate: true }, undefined, [next]);
+    const current = (await page(updated)).candidates[0]!;
     if (!('id' in current)) throw new Error('Missing renewed plan');
-    await host.validate({ scope: initial.scope, id: current.id });
+    await updated.validate({ scope: initial.scope, id: current.id });
     const latest = (await page()).proposals[0]!;
     project.retract(source, 'No longer supported');
     expect((await page()).proposals[0]?.stale).toBe(true);

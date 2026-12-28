@@ -28,7 +28,7 @@ import {
   type TaskRequest,
 } from './task-request.js';
 import { TemplateAssets } from './templates/assets.js';
-import { parseWorkflowTemplate, templateBindings } from './templates/registry.js';
+import { parseWorkflowTemplate, registeredScope, templateBindings } from './templates/registry.js';
 import { type RegisteredSteps, workflowId } from './workflows/registration.js';
 import type { WorkflowRegistry } from './workflows/registry.js';
 
@@ -150,11 +150,17 @@ export function readWorkflow(
   const original = { source, maxIterations, steps: bind(extend) };
   const releases: Record<string, string> = {};
   if (owner && requested.size && selection !== 'scope') {
+    const contract = registeredScope(original.steps);
     const requests = [...requested].map(([role, selector]) => {
       const version = selection?.[role];
       if (selection && !version) throw new Error('Missing inherited RSI version');
       return {
-        target: { workflow: kind, role, node: nodes.get(role)! },
+        target: {
+          workflow: kind,
+          role,
+          node: nodes.get(role)!,
+          ...contract,
+        },
         selector: selector === 'stable' && version ? { version } : selector,
       };
     });

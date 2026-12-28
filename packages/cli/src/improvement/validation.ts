@@ -8,6 +8,7 @@ import {
   type HoldoutPair,
   type HoldoutSource,
   MemoryHost,
+  originalAsset,
   type ProjectRsi,
   type RsiRequest,
   type RsiTarget,
@@ -20,10 +21,13 @@ import { resolveScope, type Source } from './sources.js';
 export interface PreparedTrial {
   readonly holdout: RsiRequest['holdouts'][number];
   run: (source: HoldoutSource, proposalId: string) => Promise<HoldoutPair>;
+  /** Read previously committed receipts only. No worker dispatch or new evidence. */
+  recover?: (proposalId: string, reader: HoldoutSource) => Promise<HoldoutPair | undefined>;
 }
 
 /** Trusted code supplied to the embedding host. The browser can select only a frozen plan. */
-export interface ValidationPlan extends Pick<RsiRequest, 'basis' | 'summary' | 'change'> {
+export interface ValidationPlan
+  extends Pick<RsiRequest, 'basis' | 'summary' | 'change' | 'hypothesis' | 'split'> {
   readonly profile: string;
   readonly role: string;
   /** Digest of the owner-controlled cases, tools, limits and preparation code. */
@@ -48,16 +52,30 @@ export function registered(plans: readonly ValidationPlan[], source: Source) {
   );
 }
 
-function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
-  if (!/^[0-9a-f]{64}$/.test(plan.revision)) throw new Error('An owner plan revision is required');
-  const { basis, change, summary } = plan;
-  const request = normalizeJsonValue({
-    target: source.target,
-    topics: source.scope.topics,
+export function candidateRequest(
+  plan: Pick<ValidationPlan, 'basis' | 'change' | 'summary' | 'hypothesis' | 'split'>,
+  target: RsiTarget,
+  topics: readonly string[],
+  assets: Source['assets'],
+) {
+  const { basis, change, summary, hypothesis, split } = plan;
+  const base = originalAsset(target.node, change);
+  const blob = base && assets.blobs.get(base.digest);
+  return normalizeJsonValue({
+    target,
+    topics,
     basis,
     change,
     summary,
+    ...(hypothesis && { hypothesis }),
+    ...(split && { split }),
+    ...(hypothesis && blob && { original: Buffer.from(blob.bytes).toString('utf8') }),
   });
+}
+
+function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
+  if (!/^[0-9a-f]{64}$/.test(plan.revision)) throw new Error('An owner plan revision is required');
+  const request = candidateRequest(plan, source.target, source.scope.topics, source.assets);
   const rule = plan.rule ? rsi.registerRule(source.target, plan.rule) : undefined;
   if (!plan.cases.length) throw new Error('Empty validation plan');
   const roster = normalizeJsonValue(
@@ -71,6 +89,14 @@ function freezePlan(rsi: RsiReader, source: Source, plan: ValidationPlan) {
   const selection = rsi.preview(request, roster);
   if (!selection.eligible) return selection;
   const id = digest(['adf.validation/v1', source.scope.id, plan.revision, roster, selection.token]);
+  if (
+    !rsi.available(
+      id,
+      request.split?.final.flatMap(test => [test.taskDigest, test.sourceDigest]) ??
+        roster.map(test => test.taskDigest),
+    )
+  )
+    return { eligible: false, reason: 'consumed' } as const;
   return { ...selection, request, rule, id, roster };
 }
 
@@ -94,10 +120,6 @@ export function selection(
     if (frozen.eligible && frozen.id === id) return { ...frozen, plan };
   }
   throw new RpcFault('stale_conflict');
-}
-
-export function journal(rsi: RsiReader, { target }: Source) {
-  return rsi.history(target).map(({ id, at }) => ({ ...rsi.inspect(id), at }));
 }
 
 const identifier = (value: unknown): value is string =>
@@ -126,7 +148,7 @@ export class Validations {
       this.active.add(id);
       try {
         const { rsi } = project;
-        const log = journal(rsi, source);
+        const log = rsi.timeline(source.target);
         const draft = log.find(row => row.kind === 'proposal' && row.planId === id);
         if (draft && log.some(row => row.kind === 'review' && row.proposalId === draft.id))
           return { ok: true };
@@ -168,7 +190,14 @@ export class Validations {
       const pairs: HoldoutPair[] = [];
       for (const trial of prepared.trials) {
         check();
-        pairs.push(await trial.run(reader, proposal.id));
+        pairs.push(
+          await rsi.runTrial(
+            proposal.id,
+            trial.holdout.taskDigest,
+            () => trial.run(reader, proposal.id),
+            trial.recover ? () => trial.recover!(proposal.id, reader) : undefined,
+          ),
+        );
       }
       check();
       rsi.review(proposal.id, pairs);

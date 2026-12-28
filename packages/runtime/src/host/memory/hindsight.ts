@@ -4,7 +4,12 @@ import type { HindsightOptions } from './policy.js';
 import type { AsyncMemoryProvider, MemoryQuery } from './provider.js';
 
 function tags(scope: MemoryScope) {
-  return ['development', `workflow-${digest(scope.workflow)}`, `role-${digest(scope.role)}`];
+  return [
+    'development',
+    `workflow-${digest(scope.workflow)}`,
+    `role-${digest(scope.role)}`,
+    ...(scope.contractDigest ? [`contract-${scope.contractDigest}`] : []),
+  ];
 }
 
 const bank = (scope: MemoryScope) => `adf-${digest(scope.project)}`;

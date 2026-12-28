@@ -16,6 +16,7 @@ export interface ReleaseActions {
 type Proposal = Releases['proposals'][number];
 const labels = { publish: '发布', rollback: '回滚', revoke: '撤销' };
 const reasons: Record<string, string> = {
+  consumed: '样本已由其他计划占用，请准备新的独立终测样本',
   overlap: '验证样本或评测规格已用于开发，请更换独立样本',
   missing_evidence: '缺少关联任务的开发证据',
   missing_metric: '缺少必要指标',
@@ -94,6 +95,20 @@ function proof(data: Dashboard, details: AssetDetails) {
         )
       : changes,
   );
+  if (details.hypothesis) {
+    const { mechanism, prediction, guard, coordination } = details.hypothesis;
+    area.prepend(
+      el(
+        'section',
+        'asset-addition',
+        el('h3', '', `待验证假设 · 编辑量 ${details.editBytes} 字节`),
+        el('p', '', mechanism),
+        el('p', '', `预期变化　${prediction}`),
+        el('p', '', `保护指标　${guard}`),
+        ...(coordination ? [el('p', '', `联动复核　${coordination}`)] : []),
+      ),
+    );
+  }
   if (details.impact)
     area.prepend(el('p', 'comparison-impact', impactSummary(details.impact, details.gates.length)));
   if (addition && before) area.append(fold('逐行对比', 'asset-diff', changes));
@@ -346,7 +361,9 @@ export function releasePage(
       ? review.joint
         ? ` · ${row.tests} 组联合验收`
         : ` · ${review.passed}/${row.tests} 组通过`
-      : '';
+      : row.progress
+        ? ` · 已收回执 ${row.progress.received}/${row.tests} 组 · 待核对 ${row.progress.claimed} 组`
+        : '';
     const impact = review?.impact && impactSummary(review.impact, row.tests);
     const description = `${time(new Date(row.at).toISOString(), 'full')} · ${row.documents} 条依据${results}`;
     panel.append(

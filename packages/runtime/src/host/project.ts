@@ -68,13 +68,15 @@ export class ProjectMemory {
     if (!fields(correction, ['runId', 'fact', 'summary', 'reportDigest'])) {
       throw new Error('A correction must inherit the original feedback scope');
     }
-    const { workflow, role, topics, taskDigest } = this.ledger.document(id).document;
+    const { workflow, role, topics, taskDigest, contractDigest } =
+      this.ledger.document(id).document;
     const input = {
       ...correction,
       partition: 'development' as const,
       workflow,
       role,
       topics,
+      ...(contractDigest && { contractDigest }),
       ...(taskDigest === undefined ? {} : { taskDigest }),
     };
     return this.record(input, id);
@@ -255,6 +257,7 @@ export class ProjectMemory {
     const request = structuredClone(input);
     const { runId } = request;
     const targets = scopes(request, this.policy);
+    if (request.taskDigest) this.ledger.developmentInput(request.taskDigest, request.sourceDigest);
     const binding = digest([targets, this.provider?.id ?? null]);
     let stored = this.ledger.frozen(runId, binding);
     if (!stored) {
@@ -284,6 +287,7 @@ export class ProjectMemory {
       version: 'adf.memory-run/v1',
       runId,
       binding: digest(targets),
+      ...(request.contractDigest && { contractDigest: request.contractDigest }),
       snapshots: references,
     };
     return new MemoryRun(this.policy, request, manifest, blobs, (feedback, selection) =>
@@ -304,6 +308,7 @@ export class ProjectMemory {
     if (
       manifest.version !== 'adf.memory-run/v1' ||
       manifest.runId !== request.runId ||
+      manifest.contractDigest !== request.contractDigest ||
       manifest.binding !== digest(targets) ||
       canonicalJson(references) !== canonicalJson(manifest.snapshots)
     )
@@ -325,7 +330,15 @@ export const MemoryHost = {
   view(owner: MemoryPolicy): Pick<ProjectMemory, 'records' | 'inspect' | 'close'> & {
     readonly rsi: Pick<
       ProjectRsi,
-      'history' | 'inspect' | 'assess' | 'preview' | 'registerRule' | 'variants'
+      | 'history'
+      | 'timeline'
+      | 'developmentHistory'
+      | 'available'
+      | 'inspect'
+      | 'assess'
+      | 'preview'
+      | 'registerRule'
+      | 'variants'
     >;
   } {
     return new ProjectMemory(owner, undefined, undefined, true);

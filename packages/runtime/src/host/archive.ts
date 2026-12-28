@@ -1,7 +1,9 @@
+import { captureEvaluation } from '@adf/experiment';
 import {
   type ArtifactPointer,
   type ArtifactRef,
   canonicalJson,
+  computeCanonicalDigest as digest,
   type ExecStepNode,
 } from '@adf/kernel';
 import { type AgentSession, isAgentSession } from '../execution/session.js';
@@ -11,7 +13,7 @@ import { processState, type ReceiptStore } from '../storage/receipt-store.js';
 import { type ArchivedContext, pointerKey, samePointer, taskIdentity } from '../worker/identity.js';
 import { observation } from '../worker/trajectory.js';
 import type { SuccessfulResult } from '../worker/worker-port.js';
-import { admittedAgent } from './runner-identities.js';
+import { admittedAgent, commandRunner, evaluationRunner } from './runner-identities.js';
 
 /** Scoped to a single host-opened run. Content alone never identifies its producer. */
 export interface ArchiveRef {
@@ -81,12 +83,15 @@ export class RunArchive {
   }
 
   /** Undefined means an older run has no input index. Never grant new access on that basis. */
-  consumed(attemptId: string, artifact: ArtifactRef): boolean | undefined {
+  consumed(attemptId: string, artifact: ArtifactRef, port?: string): boolean | undefined {
     const context = this.context(attemptId);
     return (
       context &&
-      Object.values(context.inputs).some(
-        ref => ref.producerAttemptId === artifact.producerAttemptId && samePointer(ref, artifact),
+      Object.entries(context.inputs).some(
+        ([name, ref]) =>
+          (port === undefined || port === name) &&
+          ref.producerAttemptId === artifact.producerAttemptId &&
+          samePointer(ref, artifact),
       )
     );
   }
@@ -192,6 +197,51 @@ export class RunArchive {
 
   attempt(attemptId: string) {
     return this.read(attemptId);
+  }
+
+  /** Resolve the standard report attached to this exact producer and evaluation.
+   * Command checks have no structured report. Use the same receipt identity for
+   * initial feedback and subsequent development reflection. */
+  verifiedReport(candidate: ArchiveRef, verifierId: string, input?: string) {
+    const producer = this.attempt(candidate.attemptId);
+    const artifact = producer.output(candidate.port);
+    const verifier = this.attempt(verifierId);
+    const row = this.receipts.processEvidence(this.runId, verifierId);
+    check(row && artifact.digest === candidate.digest);
+    if (!this.consumed(verifierId, artifact, input))
+      throw new Error('Feedback requires a matching verdict on the committed candidate');
+    const ports = Object.keys(verifier.result.outputs).filter(
+      port => verifier.result.outputs[port]?.kind === 'eval-report',
+    );
+    if (row.runner_id === commandRunner.id) {
+      const { outcome, exitCode } = verifier.result;
+      check(!ports.length && row.runner_version === commandRunner.version);
+      if ((outcome !== 'pass' && outcome !== 'reject') || exitCode !== (outcome === 'pass' ? 0 : 1))
+        throw new Error('Command exit code requires a matching verdict');
+      const link = { attemptId: verifierId, envelopeDigest: verifier.envelopeDigest };
+      return { digest: digest([link, candidate, outcome]), evalReport: undefined };
+    }
+    check(
+      ports.length === 1 &&
+        row.runner_id === evaluationRunner.id &&
+        row.runner_version === evaluationRunner.version,
+    );
+    const report = verifier.output(ports[0]!);
+    check(
+      report.evalReport &&
+        verifier.result.outcome === (report.evalReport.hardGatePassed ? 'pass' : 'reject'),
+    );
+    this.blobs.verify(report.digest);
+    captureEvaluation(
+      { ref: artifact, attemptId: producer.attemptId, envelopeDigest: producer.envelopeDigest },
+      report.evalReport.evalSpecDigest,
+      {
+        attemptId: verifierId,
+        evaluator: { ...evaluationRunner, envelopeDigest: verifier.envelopeDigest },
+      },
+      report,
+    );
+    return report;
   }
 
   /** Private owner access only. A stopped or failed agent may still have useful observations.

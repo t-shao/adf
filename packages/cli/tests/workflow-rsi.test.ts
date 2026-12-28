@@ -190,6 +190,98 @@ it('describes only the stable authorization scope before the first release, with
   }
 }, 15000);
 
+it('describes a strict compiler study with a capture-free node and the registered original Prompt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'adf-validation-preview-'));
+  const { config, options, workflow, text, policy, owner, topics, nodes, source } = setup(root);
+  const registry = join(root, 'registry.json');
+  const validation = join(root, 'holdout.json');
+  const held = {
+    ...workflow,
+    input: { text: 'unseen' },
+    evalSpec: { ...workflow.evalSpec, referenceOutput: { text: 'unseen' } },
+  };
+  const project = MemoryHost.open(owner);
+  try {
+    writeFileSync(
+      registry,
+      JSON.stringify({ compile: { config, policy: options.policyPath, runners: options.runners } }),
+    );
+    writeFileSync(
+      config,
+      JSON.stringify({
+        ...workflow,
+        generator: { ...workflow.generator, trajectory: 'development' },
+      }),
+    );
+    writeFileSync(validation, JSON.stringify(held));
+    const development = digest('development');
+    const id = await project.observe({
+      workflow: workflow.template,
+      role: 'generate',
+      topics,
+      partition: 'development',
+      runId: 'dev',
+      summary: 'Unexpected newline',
+      fact: 'Emit only the token.',
+      taskDigest: development,
+      reportDigest: digest('dev report'),
+    });
+    const item = (family: string, taskDigest: string) => ({
+      family,
+      taskDigest,
+      sourceDigest: taskDigest,
+    });
+    const split = {
+      development: [item('training', development)],
+      selection: [],
+      final: [item('sealed', source.digest)],
+    };
+    const hypothesis = {
+      mechanism: 'Avoid the postamble',
+      prediction: 'One fewer byte',
+      guard: 'Token content unchanged',
+      evidence: [id],
+      asset: { kind: 'prompt' as const, id: 'generate-prompt' },
+    };
+    const input = {
+      registry,
+      profile: 'compile',
+      policyPath: options.policyPath,
+      revision: digest('validator'),
+      holdouts: [{ config: validation, gateId: 'size', minImprovement: 1 }],
+      basis: 'observations' as const,
+      summary: 'Omit the extra newline',
+      change: { kind: 'prompt' as const, text },
+      hypothesis,
+      split,
+    };
+    const registered = compilerValidation(input);
+    expect(registered.plan).toMatchObject({ split, hypothesis });
+    const grants = registered.describe();
+    expect(grants.trustedExecution).toContainEqual({
+      runner: nodes.generate.runner,
+      nodeDigest: digest(nodes.generate),
+    });
+    expect(policy.trustedExecution).toEqual(expect.arrayContaining(grants.trustedExecution));
+    expect(() =>
+      compilerValidation({
+        ...input,
+        split: { ...split, final: [item('sealed', digest('other'))] },
+      }).describe(),
+    ).toThrow(/roster/);
+    expect(() =>
+      compilerValidation({
+        ...input,
+        hypothesis: { ...hypothesis, evidence: [digest('other')] },
+      }).describe(),
+    ).toThrow(/evidence/);
+    expect(existsSync(join(owner.directory, 'validation'))).toBe(false);
+  } finally {
+    project.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 async function controlledWorker(
   fixture: ReturnType<typeof setup>,
   memory: MemoryRun,
@@ -378,6 +470,15 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
       prepareCompilerHoldout({ ...input, nodes: { ...nodes, generate } }),
     ).rejects.toThrow(/capture is forbidden on holdouts/);
     expect(receipts.taskKeys()).toEqual([]);
+    await expect(
+      prepareCompilerHoldout({
+        ...input,
+        developmentNode: {
+          ...generate,
+          config: { ...generate.config, sandbox: 'changed' },
+        },
+      }),
+    ).rejects.toThrow(/generators differ/);
     const comparison = await prepareCompilerHoldout(input);
     const { rsi } = project;
     const target = { workflow: scope.workflow, role: scope.role, node: nodes.generate };
@@ -398,6 +499,9 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
       summary: 'Avoid a redundant byte',
       holdouts: [comparison.holdout],
     });
+    const beforeDispatch = receipts.launches('controlled');
+    await expect(comparison.recover(proposal.id, rsi)).rejects.toThrow(/terminal evidence/);
+    expect(receipts.launches('controlled')).toEqual(beforeDispatch);
     const pair = await comparison.run(rsi, proposal.id);
     expect(pair.baseline.evaluation.metrics.size).toBe(7);
     expect(pair.proposed.evaluation.metrics.size).toBe(6);
@@ -407,6 +511,7 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     const launches = receipts.launches('controlled');
     expect(launches).toContainEqual(expect.objectContaining({ id: 'codex', count: 2 }));
     const replay = await prepareCompilerHoldout(input);
+    expect(await replay.recover(proposal.id, rsi)).toEqual(pair);
     expect(await replay.run(rsi, proposal.id)).toEqual(pair);
     expect(receipts.launches('controlled')).toEqual(launches);
     expect(project.exportDevelopment(scope)).toEqual(before);
@@ -473,9 +578,9 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
   }
 }, 45000);
 
-it('[os-agent] [os-candidate] runs the registered compiler plan under separate owner grants and replays its review', async () => {
+async function replayCompilerPlan(capture: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'adf-validation-'));
-  const { config, options, workflow, text, policy, owner, topics } = setup(root);
+  const { config, options, workflow, text, policy, owner, topics, source } = setup(root);
   const registry = join(root, 'registry.json');
   const validation = join(root, 'holdout.json');
   const held = {
@@ -490,6 +595,25 @@ it('[os-agent] [os-candidate] runs the registered compiler plan under separate o
       registry,
       JSON.stringify({ compile: { config, policy: options.policyPath, runners: options.runners } }),
     );
+    if (capture) {
+      const traced = {
+        ...workflow,
+        generator: { ...workflow.generator, trajectory: 'development' },
+      };
+      const { generate } = compilerOptExecution(traced, new TemplateAssets({}));
+      writeFileSync(config, JSON.stringify(traced));
+      writeFileSync(
+        options.policyPath,
+        JSON.stringify({
+          ...policy,
+          allowDevelopmentTrajectories: true,
+          trustedExecution: [
+            ...policy.trustedExecution,
+            { runner: generate.runner, nodeDigest: digest(generate) },
+          ],
+        }),
+      );
+    }
     writeFileSync(authority, JSON.stringify({ ...policy, trustedExecution: [] }));
     writeFileSync(validation, JSON.stringify(held));
     const workspace = new Workspace(join(root, 'workspace'), registry, true);
@@ -500,8 +624,30 @@ it('[os-agent] [os-candidate] runs the registered compiler plan under separate o
     const scope = { workflow: workflow.template, role: 'generate', topics };
     const before = project.exportDevelopment(scope);
     expect(before.documents).toHaveLength(1);
+    const document = before.documents[0]!;
+    const task = document.document.taskDigest!;
     const register = () =>
       compilerValidation({
+        ...(capture && {
+          hypothesis: {
+            asset: { kind: 'prompt' as const, id: 'generate-prompt' },
+            mechanism: 'Drop the trailing newline',
+            prediction: 'Save a byte',
+            guard: 'Preserve the token',
+            evidence: [document.id],
+          },
+          split: {
+            development: [
+              {
+                family: 'training',
+                taskDigest: task,
+                sourceDigest: new TemplateAssets({}).entry(workflow.input).digest,
+              },
+            ],
+            selection: [],
+            final: [{ family: 'sealed', taskDigest: source.digest, sourceDigest: source.digest }],
+          },
+        }),
         registry,
         profile: 'compile',
         policyPath: authority,
@@ -602,4 +748,16 @@ it('[os-agent] [os-candidate] runs the registered compiler plan under separate o
     project.close();
     rmSync(root, { recursive: true, force: true });
   }
-}, 45000);
+}
+
+it(
+  '[os-agent] [os-candidate] runs the registered compiler plan under separate owner grants and replays its review',
+  () => replayCompilerPlan(false),
+  45000,
+);
+
+it(
+  '[os-agent] [os-candidate] recovers a strict compiler trial with development-only capture without another launch',
+  () => replayCompilerPlan(true),
+  45000,
+);

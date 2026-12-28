@@ -13,8 +13,8 @@ import {
 import type { AgentSession } from '../execution/session.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import type { ReceiptStore } from '../storage/receipt-store.js';
-import { samePointer, taskIdentity } from '../worker/identity.js';
-import type { WorkerPort } from '../worker/worker-port.js';
+import { attemptInputs, samePointer, taskIdentity } from '../worker/identity.js';
+import type { WorkerPort, WorkerStep } from '../worker/worker-port.js';
 import { type CompilerOptSpec, selectCandidate, type Winner } from '../workflow/compiler-opt.js';
 import { compilerGeneration, compilerProposal, verificationDigest } from '../workflow/feedback.js';
 import { compilerKey, repairKey } from '../workflow/keys.js';
@@ -332,6 +332,88 @@ export class RoundReader {
           status.envelopeDigest === expected.envelopeDigest,
       );
     }
+    return this.commandResult(
+      generator,
+      generated,
+      verifier,
+      passed,
+      memoryDigest,
+      nodes.fix,
+      nodes.verify,
+      'repair-verification',
+    );
+  }
+
+  /** Compare a registered single-output role against an owner-pinned command check.
+   * The prepared host supplies expected inputs. A graph's status is never a score. */
+  commandEvaluation(
+    producer: WorkerStep,
+    output: string,
+    verification: WorkerStep,
+    controls: { manifestDigest: string; memory: MemoryRun; candidateInput?: string },
+  ) {
+    const { memory, manifestDigest } = controls;
+    const memoryDigest = memory.manifest.snapshots[producer.role];
+    check(
+      memory.readOnly &&
+        memoryDigest &&
+        producer.role !== verification.role &&
+        admittedAgent(producer.node.runner) &&
+        Object.hasOwn(producer.node.outputs, output),
+    );
+    same(verification.node.runner, commandRunner);
+    const resolve = (step: WorkerStep) => {
+      const attempt = this.committed(step.key, step.node);
+      const context = this.archive.context(attempt.attemptId);
+      check(
+        context?.manifestDigest === manifestDigest &&
+          context.role === step.role &&
+          context.nodeDigest === digest(step.node) &&
+          !context.trajectory,
+      );
+      const bindings = Object.entries(memory.bind(step).inputs).map(([consumerPort, ref]) => ({
+        consumerPort,
+        ref,
+      }));
+      same(context.inputs, attemptInputs(bindings));
+      return attempt;
+    };
+    const generator = resolve(producer);
+    const generated = generator.output(output);
+    memory.assertOutput(producer.role, generated);
+    const verifier = resolve(verification);
+    const passed = verifier.result.outcome === 'pass';
+    check(
+      this.archive.consumed(
+        verifier.attemptId,
+        generated,
+        controls.candidateInput ?? 'candidate',
+      ) &&
+        (passed || verifier.result.outcome === 'reject') &&
+        verifier.result.exitCode === (passed ? 0 : 1),
+    );
+    return this.commandResult(
+      generator,
+      generated,
+      verifier,
+      passed,
+      memoryDigest,
+      producer.node,
+      verification.node,
+      'command-verification',
+    );
+  }
+
+  private commandResult(
+    generator: ArchivedAttempt,
+    generated: ArtifactRef,
+    verifier: ArchivedAttempt,
+    passed: boolean,
+    memoryDigest: string,
+    producer: ExecStepNode,
+    checkNode: ExecStepNode,
+    reportId: string,
+  ) {
     const { id, version, digest: content } = generated;
     const candidate = {
       ref: { id, version, digest: content },
@@ -339,8 +421,8 @@ export class RoundReader {
       envelopeDigest: generator.envelopeDigest,
       memoryDigest,
     };
-    const evalSpecDigest = digest(nodes.verify);
-    const evaluator = { ...nodes.verify.runner, envelopeDigest: verifier.envelopeDigest };
+    const evalSpecDigest = digest(checkNode);
+    const evaluator = { ...checkNode.runner, envelopeDigest: verifier.envelopeDigest };
     const payload = {
       candidatePointer: candidate.ref,
       generatorEnvelopeDigest: candidate.envelopeDigest,
@@ -351,7 +433,7 @@ export class RoundReader {
       ...(!passed ? { failureCategory: 'correctness_failed' as const } : {}),
     };
     const report: ArtifactRef = {
-      id: 'repair-verification',
+      id: reportId,
       version: 1,
       kind: 'eval-report',
       digest: digest(payload),
@@ -365,7 +447,7 @@ export class RoundReader {
       { attemptId: verifier.attemptId, evaluator },
       report,
     );
-    return { candidate, evaluation, report, variantDigest: digest(nodes.fix) };
+    return { candidate, evaluation, report, variantDigest: digest(producer) };
   }
 
   async confirmRepair(values: unknown, nodes: { fix: ExecStepNode; verify: ExecStepNode }) {

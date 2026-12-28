@@ -26,14 +26,18 @@ import { type MemoryPolicy, memoryPolicy } from './policy.js';
 export interface MemoryRunRequest {
   /** Globally unique in the project, persisted by the owner before dispatch. */
   readonly runId: string;
+  readonly contractDigest?: string;
   readonly workflow: string;
   readonly roles: Readonly<Record<string, ExecStepNode>>;
   readonly taskDigest?: string;
+  /** Entry bytes for excluding seen development inputs, never part of Recall. */
+  readonly sourceDigest?: string;
 }
 
 export interface MemoryManifest {
   readonly version: 'adf.memory-run/v1';
   readonly runId: string;
+  readonly contractDigest?: string;
   readonly binding: string;
   readonly snapshots: Readonly<Record<string, string>>;
 }
@@ -44,9 +48,11 @@ export function scopes(
 ): Record<string, SnapshotScope> {
   const policy = memoryPolicy(owner);
   const { project, limits } = policy;
-  const { workflow, runId, roles, taskDigest } = request;
+  const { workflow, runId, roles, taskDigest, contractDigest } = request;
   if (
     !memoryName(workflow) ||
+    (contractDigest !== undefined && !isDigest(contractDigest)) ||
+    (request.sourceDigest !== undefined && (!isDigest(request.sourceDigest) || !taskDigest)) ||
     !memoryName(runId) ||
     (taskDigest !== undefined && !isDigest(taskDigest))
   )
@@ -67,6 +73,7 @@ export function scopes(
           role,
           limits,
           ...declaration,
+          ...(contractDigest && { contractDigest }),
           ...(preview && { includeCounterexample: true as const }),
           ...evaluationGrants(policy, workflow, role),
           ...(taskDigest === undefined ? {} : { taskDigest }),
@@ -98,6 +105,7 @@ export class MemoryRun {
     if (
       manifest?.version !== 'adf.memory-run/v1' ||
       manifest.runId !== request.runId ||
+      manifest.contractDigest !== request.contractDigest ||
       manifest.binding !== digest(expected) ||
       canonicalJson(Object.keys(manifest.snapshots).sort()) !==
         canonicalJson(Object.keys(expected).sort())
@@ -232,6 +240,7 @@ export class MemoryRun {
     if (
       !fields(feedback, [
         'attemptId',
+        'trial',
         'reportDigest',
         'summary',
         'fact',
@@ -242,7 +251,7 @@ export class MemoryRun {
     ) {
       throw new Error('Feedback must inherit the frozen memory scope');
     }
-    const { workflow, topics, taskDigest, sources } = this.snapshot(role).scope;
+    const { workflow, topics, taskDigest, sources, contractDigest } = this.snapshot(role).scope;
     const selected =
       trial &&
       sources &&
@@ -261,6 +270,8 @@ export class MemoryRun {
         role,
         topics,
         runId: this.pinned.runId,
+        ...(feedback.attemptId && { manifestDigest: digest(this.pinned) }),
+        ...(contractDigest && { contractDigest }),
         ...(taskDigest === undefined ? {} : { taskDigest }),
       },
       selection,

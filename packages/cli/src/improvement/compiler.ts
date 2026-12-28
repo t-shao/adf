@@ -2,6 +2,7 @@ import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kerne
 import {
   approvedMemory,
   deploymentOf,
+  evaluationNode,
   type Holdout,
   loadHostPolicy,
   MemoryHost,
@@ -12,10 +13,13 @@ import { templateBindings } from '../templates/registry.js';
 import { type Fingerprints, readWorkflow, taskDefinition } from '../workflow-definition.js';
 import { ownerProfiles, profileFiles } from '../workspace.js';
 import { prepareLocalTrials } from './local.js';
-import type { ValidationPlan } from './validation.js';
+import { candidateRequest, type ValidationPlan } from './validation.js';
 
 export interface CompilerValidation
-  extends Pick<ValidationPlan, 'profile' | 'revision' | 'basis' | 'change' | 'summary'> {
+  extends Pick<
+    ValidationPlan,
+    'profile' | 'revision' | 'basis' | 'change' | 'summary' | 'hypothesis' | 'split'
+  > {
   readonly registry: string;
   /** Separately approved validation policy, bound to the same Memory project. */
   readonly policyPath: string;
@@ -79,7 +83,7 @@ function bind(input: CompilerValidation, cache: Fingerprints) {
     return { source, nodes, gate, assets: definition.assets, revision: definition.revision };
   });
   if (
-    tasks.some(task => digest(task.nodes.generate) !== digest(node)) ||
+    tasks.some(task => digest(task.nodes.generate) !== digest(evaluationNode(node))) ||
     new Set(tasks.map(task => task.source.digest)).size !== tasks.length
   )
     throw new Error('Holdouts require one generator and distinct inputs');
@@ -90,7 +94,7 @@ function bind(input: CompilerValidation, cache: Fingerprints) {
     policy.sourceDigest,
     tasks.map(task => [task.revision, task.gate]),
   ]);
-  return { owner, runners, policy, target, tasks, revision };
+  return { owner, runners, policy, target, tasks, revision, registeredAssets: registered.assets };
 }
 
 /** A trusted local adapter. The owner reviews the resulting grants separately.
@@ -100,16 +104,11 @@ export function compilerValidation(options: CompilerValidation) {
   if (!/^[a-f0-9]{64}$/.test(input.revision))
     throw new Error('Expected a validation code revision');
   const cache: Fingerprints = new Map();
-  const { owner, runners, policy, target, tasks, revision } = bind(input, cache);
+  const { owner, runners, policy, target, tasks, revision, registeredAssets } = bind(input, cache);
   const { basis, summary, change, profile } = input;
   const cases = tasks.map(({ source, gate }) => ({ taskDigest: source.digest, gate }));
-  const request = {
-    basis,
-    summary,
-    change,
-    target,
-    topics: approvedMemory(target.node, owner, target.workflow, target.role).topics,
-  };
+  const topics = approvedMemory(target.node, owner, target.workflow, target.role).topics;
+  const request = candidateRequest(input, target, topics, registeredAssets);
   function describe() {
     const view = MemoryHost.view(owner);
     try {
@@ -139,6 +138,8 @@ export function compilerValidation(options: CompilerValidation) {
     basis,
     summary,
     change,
+    ...(input.hypothesis && { hypothesis: input.hypothesis }),
+    ...(input.split && { split: input.split }),
     revision,
     cases,
     async prepare({ planId, check, target: expected }) {
@@ -153,7 +154,7 @@ export function compilerValidation(options: CompilerValidation) {
         policy,
         runners,
         workflow: target.workflow,
-        roles: { generate: target.node },
+        roles: { generate: evaluationNode(target.node) },
         autonomous: ['generate'],
         check: verify,
       };
@@ -168,6 +169,7 @@ export function compilerValidation(options: CompilerValidation) {
           await worker.recordIdentity(source);
           trials.push(
             await prepareCompilerHoldout({
+              developmentNode: target.node,
               source,
               nodes,
               gate,

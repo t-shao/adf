@@ -1,5 +1,12 @@
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
-import { advanceGraph, type BoundRun, type GraphAction, reviewAgent } from '@adf/runtime/host';
+import {
+  advanceGraph,
+  type BoundRun,
+  commandRunner,
+  evaluationRunner,
+  type GraphAction,
+  reviewAgent,
+} from '@adf/runtime/host';
 import { interrupt } from '@langchain/langgraph';
 import { hasPendingWrites } from '../analysis/checkpoint-history.js';
 import { object, string } from '../templates/validation.js';
@@ -8,6 +15,7 @@ import type {
   RegisteredWorkflow,
   WorkflowCompletion,
   WorkflowEvidence,
+  WorkflowFeedback,
   WorkflowInput,
   WorkflowOperations,
   WorkflowOutput,
@@ -36,9 +44,14 @@ function operations(
 ): WorkflowOperations {
   const { worker, blobs } = run;
   return {
-    execute({ role, key, inputs }) {
+    async execute({ role, key, inputs }) {
       if (readOnly) throw new Error('Inspection cannot execute a worker');
-      return worker.executeStep({ key, role, inputs, node: roleNode(steps, role) });
+      const request = { key, role, inputs, node: roleNode(steps, role) };
+      const result = await worker.executeStep(run.memory?.bind(request) ?? request);
+      if (run.memory) {
+        for (const output of Object.values(result.outputs)) run.memory.assertOutput(role, output);
+      }
+      return result;
     },
     resources() {
       return {
@@ -66,18 +79,33 @@ function operations(
   };
 }
 
+function committed(
+  steps: RegisteredSteps,
+  run: BoundRun,
+  { role, key }: WorkflowFeedback['verification'],
+) {
+  const node = roleNode(steps, role);
+  const archive = run.worker.archive;
+  if (!archive || !key) throw new Error('Missing workflow archive or operation');
+  const attempt = archive.committed(key, node.runner);
+  const context = archive.context(attempt.attemptId);
+  if (
+    context?.role !== role ||
+    context.nodeDigest !== digest(node) ||
+    context.manifestDigest !== run.manifestDigest
+  )
+    throw new Error('Workflow delivery has no matching role receipt');
+  return attempt;
+}
+
 /** Only a successful, committed output of this exact registered role can leave the run. */
 function published(steps: RegisteredSteps, run: BoundRun, output: WorkflowOutput) {
   const { role, key, port, kind = 'result' } = output;
   if (!['candidate', 'report', 'result'].includes(kind) || !key)
     throw new Error('Invalid workflow output');
   const node = roleNode(steps, role);
-  const archive = run.worker.archive;
-  if (!archive || !Object.hasOwn(node.outputs, port)) throw new Error('Unknown workflow output');
-  const attempt = archive.committed(key, node.runner);
-  const context = archive.context(attempt.attemptId);
-  if (context?.role !== role || context.nodeDigest !== digest(node))
-    throw new Error('Workflow delivery has no matching role receipt');
+  if (!Object.hasOwn(node.outputs, port)) throw new Error('Unknown workflow output');
+  const attempt = committed(steps, run, output);
   const { id, version, digest: sha } = attempt.output(port);
   run.blobs.verify(sha);
   const name = output.name;
@@ -87,6 +115,70 @@ function published(steps: RegisteredSteps, run: BoundRun, output: WorkflowOutput
   )
     throw new Error('Invalid workflow output name');
   return { kind, ref: { id, version, digest: sha }, ...(name && { name }) };
+}
+
+/** A finished graph can be resumed after a crash. The verifier attempt is the ledger event. */
+async function observe(
+  steps: RegisteredSteps,
+  run: BoundRun,
+  feedback: WorkflowFeedback,
+  passed: boolean,
+) {
+  const { memory } = run;
+  if (memory?.readOnly) return;
+  const { candidate, verification, summary, fact } = feedback;
+  const { role, port } = candidate;
+  const node = roleNode(steps, role);
+  const { archive } = run.worker;
+  const evaluators = steps.evaluation?.roles;
+  if (
+    !memory ||
+    !archive ||
+    !node.config.memory ||
+    !Object.hasOwn(node.outputs, port) ||
+    !evaluators?.includes(verification.role) ||
+    evaluators.includes(role)
+  )
+    throw new Error('Expected a Memory producer and a distinct registered evaluator');
+  const producer = committed(steps, run, candidate);
+  const verifier = committed(steps, run, verification);
+  const artifact = producer.output(port);
+  const outcome = passed ? 'pass' : 'reject';
+  const check = roleNode(steps, verification.role);
+  const evaluator = digest(check.runner);
+  const input =
+    steps.evaluation?.candidateInputs?.[verification.role] ??
+    check.config.candidatePort ??
+    'candidate';
+  if (
+    (evaluator !== digest(evaluationRunner) && evaluator !== digest(commandRunner)) ||
+    typeof input !== 'string' ||
+    verifier.result.outcome !== outcome
+  )
+    throw new Error('Feedback requires a matching verdict on the committed candidate');
+  memory.assertOutput(role, artifact);
+  run.blobs.verify(artifact.digest);
+  const ref = producer.ref(port);
+  const report = archive.verifiedReport(ref, verifier.attemptId, input);
+  const link = { attemptId: verifier.attemptId, envelopeDigest: verifier.envelopeDigest };
+  await memory.observe(
+    role,
+    {
+      summary,
+      fact,
+      attemptId: verifier.attemptId,
+      reportDigest: report.digest,
+      ...(report.evalReport && { evalSpecDigest: report.evalReport.evalSpecDigest }),
+      trial: {
+        producerId: producer.attemptId,
+        port,
+        candidateDigest: artifact.digest,
+        nodeDigest: digest(node),
+        outcome,
+      },
+    },
+    { archive, candidate: ref, verification: link, sources: { [port]: producer.attemptId } },
+  );
 }
 
 interface Delivery {
@@ -185,6 +277,12 @@ export async function executeRegistered(
   const completion = finished ? definition.complete(values, evidence) : undefined;
   if (finished && !completion) throw new Error('Missing workflow outcome');
   const verified = delivery(steps, run, rounds, completion);
+  if (
+    request.action !== 'status' &&
+    (completion?.status === 'verified' || completion?.status === 'rejected') &&
+    completion.feedback
+  )
+    await observe(steps, run, completion.feedback, completion.status === 'verified');
   const approval = !cancelled &&
     gate && {
       id: gate.id,

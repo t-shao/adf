@@ -24,7 +24,7 @@ export interface LocalTrial extends BoundRun {
   runner: Pick<WorkerPort, 'queryStep'>;
 }
 
-interface Controls extends Pick<MemoryRunRequest, 'workflow' | 'roles'> {
+interface Controls extends Pick<MemoryRunRequest, 'workflow' | 'roles' | 'contractDigest'> {
   planId: string;
   revision: string;
   policy: HostPolicy;
@@ -53,7 +53,12 @@ export async function prepareLocalTrials(
   const dir = join(policy.memory.directory, 'validation', planId);
   const blobs = new BlobStore(dir);
   const manifestDigest = digest([revision, planId]);
-  const scope = { runId: planId, workflow, roles };
+  const scope = {
+    runId: planId,
+    workflow,
+    roles,
+    ...(controls.contractDigest && { contractDigest: controls.contractDigest }),
+  };
   const project = MemoryHost.open(policy.memory);
   let memory: MemoryRun;
   try {

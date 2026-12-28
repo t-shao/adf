@@ -1,7 +1,11 @@
 import { computeCanonicalDigest as digest, normalizeJsonValue } from '@adf/kernel';
 import { traceOperation } from '../../observability/tracing.js';
 import { approvedMemory } from '../agent-inputs.js';
-import { developmentExport, type MemorySelection } from '../feedback/evidence.js';
+import {
+  developmentExport,
+  type MemorySelection,
+  type SourcedFeedback,
+} from '../feedback/evidence.js';
 import {
   type FeedbackPolicy,
   fields,
@@ -9,8 +13,16 @@ import {
   memoryTopics,
   strategyIds,
 } from '../feedback/scope.js';
-import { type AssetChange, materialize, type RsiTarget, revise, targetKey } from './assets.js';
 import {
+  type AssetChange,
+  evaluationNode,
+  materialize,
+  type RsiTarget,
+  revise,
+  targetKey,
+} from './assets.js';
+import {
+  compareHoldouts,
   evaluateHoldouts,
   freezeHoldouts,
   type Holdout,
@@ -18,6 +30,7 @@ import {
   holdoutImpact,
   ruleGate,
 } from './gate.js';
+import { checkHypothesis, type Hypothesis, validateHypothesis } from './hypothesis.js';
 import type {
   OwnerDecision,
   openRsiStore,
@@ -25,7 +38,9 @@ import type {
   RsiRelease,
   RsiRevocation,
 } from './journal.js';
+import { type ReflectionHost, type ReflectionRequest, reflect } from './reflection.js';
 import { type RuleGate, RuleRegistry, type WorkflowRule } from './rules.js';
+import { checkSplit, type StudySplit } from './samples.js';
 import { assessMeasurements, type StrategyRule } from './strategy.js';
 
 /** A bare digest retains the v1 current-head check. Historic use is always explicit. */
@@ -33,12 +48,21 @@ export type ReleaseSelector = string | { readonly version: string };
 
 export interface RsiRequest {
   readonly target: RsiTarget;
+  /** Required together for registered workflows. Legacy built-ins may opt in. */
+  readonly hypothesis?: Hypothesis;
+  readonly split?: StudySplit;
+  /** CAS witness for an original Prompt/Skill, never persisted in this request. */
+  readonly original?: string;
   readonly topics: readonly string[];
   /** Observations are an owner hypothesis, not a measured strategy claim. */
   readonly basis: StrategyRule | 'observations';
   readonly change: AssetChange;
   readonly summary: string;
   readonly holdouts: readonly (Holdout | Holdout<RuleGate>)[];
+}
+
+function plannedToken(token: string, cases: readonly { taskDigest: string; gate: unknown }[]) {
+  return digest([token, cases.map(({ taskDigest, gate }) => ({ taskDigest, gate }))]);
 }
 
 function approval(input: OwnerDecision) {
@@ -53,7 +77,31 @@ function approval(input: OwnerDecision) {
   return decision;
 }
 
-/** Trusted owner API only. No runner, network request, model or automatic publication. */
+function recent(documents: Iterable<SourcedFeedback>, limit: number) {
+  const seen = new Set<string>();
+  const rows = [];
+  for (const row of documents) {
+    const { document } = row;
+    const { taskDigest, trial, implementation, reportDigest } = document;
+    const result = trial
+      ? [trial.nodeDigest, trial.candidateDigest, trial.outcome]
+      : implementation
+        ? [
+            implementation.evalSpecDigest,
+            implementation.candidateDigest,
+            implementation.measurement ?? null,
+          ]
+        : reportDigest;
+    const key = digest([taskDigest ?? null, result]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push(row);
+    if (rows.length === limit) break;
+  }
+  return rows;
+}
+
+/** Trusted owner API only. No default model, network request or automatic publication. */
 export class ProjectRsi {
   constructor(
     private readonly policy: FeedbackPolicy,
@@ -61,6 +109,18 @@ export class ProjectRsi {
   ) {}
 
   private readonly rules = new RuleRegistry();
+
+  /** May be called before any development or selection runs. The roster is owner data. */
+  registerSplit(input: StudySplit) {
+    const split = normalizeJsonValue(input);
+    checkSplit(split, []);
+    this.store.transaction(journal => journal.registerSplit(split));
+    return digest(split);
+  }
+
+  available(planId: string, tasks: readonly string[]) {
+    return this.store.transaction(journal => journal.available(planId, tasks), 'read');
+  }
 
   registerRule(target: RsiTarget, input: WorkflowRule) {
     return this.rules.register(targetKey(this.policy.project, target), input);
@@ -119,17 +179,85 @@ export class ProjectRsi {
     if (gate) return this.rules.lookup(draft.target, gate);
   }
 
-  /** Read an exact development cohort and asset baseline before preparing any holdout. */
-  private nomination(input: Omit<RsiRequest, 'holdouts'>) {
-    const { target, topics, basis, summary, change } = input;
+  private targetScope(target: RsiTarget, topics: readonly string[]) {
     const { workflow, role, node } = target;
     const key = targetKey(this.policy.project, target);
-    const scope = { workflow, role, topics: memoryTopics(topics, this.policy.topics) };
+    const scope = {
+      workflow,
+      role,
+      topics: memoryTopics(topics, this.policy.topics),
+      ...(target.contractDigest && { contractDigest: target.contractDigest }),
+    };
     if (
       node.config.memory !== undefined &&
       digest(approvedMemory(node, this.policy, workflow, role).topics) !== digest(scope.topics)
     )
       throw new Error('RSI scope must match node topics');
+    return { key, scope };
+  }
+
+  /** One explicit owner call. Read the same development inputs again after asynchronous
+   * proposal/review. Never hold a project lock while a model or SDK is running. */
+  async suggest(request: ReflectionRequest, host: ReflectionHost) {
+    const input = normalizeJsonValue(request);
+    if (
+      !fields(input, ['target', 'topics', 'hypothesis', 'candidate', 'original']) ||
+      !fields(input.target, ['workflow', 'role', 'node', 'contractDigest']) ||
+      input.target.node.config.memory === undefined
+    )
+      throw new Error('Expected a development reflection request with Memory');
+    const { key, scope } = this.targetScope(input.target, input.topics);
+    const read = () =>
+      this.store.transaction(journal => {
+        const release = journal.head(key);
+        const assets = journal.activeAssets(release);
+        const documents = [...this.evidence(scope, 'observations')];
+        const documentIds = documents.map(item => item.id);
+        validateHypothesis(input.hypothesis, documentIds);
+        const cited = input.hypothesis.evidence.map(id => documents.find(item => item.id === id)!);
+        const selected = cited[0]!;
+        const history = recent([...cited, ...documents], 20);
+        return {
+          history,
+          selected,
+          scope,
+          ...this.store.snapshot(selected.document.runId, scope.role, selected.id),
+          documentIds,
+          assets,
+          revision: (release?.revision ?? 0) + 1,
+        };
+      }, 'read');
+    const state = read();
+    const suggestion = await reflect(input, state, host);
+    if (digest(read()) !== digest(state)) throw new Error('Development reflection inputs changed');
+    return suggestion;
+  }
+
+  /** Read an exact development cohort and asset baseline before preparing any holdout. */
+  private nomination(
+    input: Omit<RsiRequest, 'holdouts'>,
+    cases?: readonly { taskDigest: string }[],
+  ) {
+    const { target, topics, basis, summary, change, split, hypothesis } = input;
+    if (
+      !fields(input, [
+        'target',
+        'topics',
+        'basis',
+        'summary',
+        'change',
+        'holdouts',
+        'split',
+        'hypothesis',
+        'original',
+      ]) ||
+      !fields(target, ['workflow', 'role', 'node', 'contractDigest']) ||
+      ((target.contractDigest !== undefined || hypothesis !== undefined || split !== undefined) &&
+        (!hypothesis || !split))
+    )
+      throw new Error('Expected one hypothesis and an owner validation split');
+    const { node } = target;
+    const { key, scope } = this.targetScope(target, topics);
     if (!summary.trim() || summary.length > 512) throw new Error('Invalid RSI summary');
     return this.store.transaction(journal => {
       const documents = [...this.evidence(scope, basis)];
@@ -142,6 +270,12 @@ export class ProjectRsi {
       }
       if (!documents.length || documents.some(item => !item.document.taskDigest))
         return { eligible: false as const, reason: 'missing_evidence' };
+      if (split)
+        checkSplit(
+          split,
+          documents.map(item => item.document.taskDigest!),
+          cases,
+        );
       const batch = developmentExport(documents);
       const release = journal.head(key);
       const parent = release?.id ?? null;
@@ -150,15 +284,29 @@ export class ProjectRsi {
       const previous = journal.activeAssets(release);
       const assets = revise(node, previous, change, (release?.revision ?? 0) + 1);
       if (!assets) return { eligible: false as const, reason: 'unchanged' };
+      const evaluation = evaluationNode(node);
       const variants = {
-        baseline: digest(materialize(node, previous).node),
-        proposed: digest(materialize(node, assets).node),
+        baseline: digest(materialize(evaluation, previous).node),
+        proposed: digest(materialize(evaluation, assets).node),
       };
       const documentIds = documents.map(item => item.id);
-      const token = digest([key, parent, scope, basis, batch.digest, variants, summary]);
+      const claim = hypothesis
+        ? checkHypothesis(hypothesis, documentIds, target, change, assets, previous, input.original)
+        : undefined;
+      const token = digest([
+        key,
+        parent,
+        scope,
+        basis,
+        batch.digest,
+        variants,
+        summary,
+        ...(claim ? [claim, split] : []),
+      ]);
       return {
         eligible: true as const,
         token,
+        claim,
         key,
         parent,
         scope,
@@ -183,10 +331,18 @@ export class ProjectRsi {
       )
     )
       return { eligible: false as const, reason: 'overlap' };
-    const planned = this.nomination(normalizeJsonValue(input));
+    const planned = this.nomination(normalizeJsonValue(input), cases);
     if (!planned.eligible) return planned;
     const { token, parent, documentIds, assets, variants } = planned;
-    return { eligible: true as const, token, parent, documentIds, assets, variants };
+    return {
+      eligible: true as const,
+      token: input.split && cases ? plannedToken(token, cases) : token,
+      parent,
+      documentIds,
+      assets,
+      variants,
+      ...planned.claim,
+    };
   }
 
   propose(input: RsiRequest, reservation?: { preview: string; planId: string }) {
@@ -201,7 +357,7 @@ export class ProjectRsi {
     )
       throw new Error('RSI holdouts must pin the declared memory input');
     return traceOperation('rsi', 'propose', () => {
-      const planned = this.nomination(request);
+      const planned = this.nomination(request, holdouts);
       if (!planned.eligible) {
         if (planned.reason === 'unchanged')
           throw new Error('Invalid version or unchanged RSI asset');
@@ -210,11 +366,13 @@ export class ProjectRsi {
           throw new Error('RSI requires task-bound development evidence');
         throw new Error(`Ineligible strategy: ${planned.reason}`);
       }
-      if (reservation && (reservation.preview !== planned.token || !isDigest(reservation.planId)))
+      const token = request.split ? plannedToken(planned.token, holdouts) : planned.token;
+      if (reservation && (reservation.preview !== token || !isDigest(reservation.planId)))
         throw new Error('Stale RSI preview');
       const { key, parent, scope, variants, documentIds, assets, evidenceDigest, evidenceRunIds } =
         planned;
       const binding = [key, parent, scope, basis, evidenceDigest, variants, summary, holdouts];
+      if (planned.claim && request.split) binding.push(digest([planned.claim, request.split]));
       if (reservation) binding.push(reservation.planId);
       const tests = freezeHoldouts(
         { kind: change.kind, variants, summary, evidenceRunIds, binding: digest(binding) },
@@ -222,6 +380,8 @@ export class ProjectRsi {
       );
       const draft: RsiProposal = {
         kind: 'proposal',
+        ...planned.claim,
+        ...(request.split && { split: request.split }),
         target: key,
         parent,
         scope,
@@ -235,7 +395,7 @@ export class ProjectRsi {
       return this.store.transaction(journal => {
         journal.baseline(draft);
         this.checkEvidence(draft);
-        return journal.append(draft);
+        return journal.appendProposal(draft);
       });
     });
   }
@@ -246,12 +406,45 @@ export class ProjectRsi {
       const draft = journal.proposal(proposalId, targetKey(this.policy.project, target));
       const release = journal.baseline(draft);
       this.checkEvidence(draft);
+      const evaluation = evaluationNode(target.node);
       return {
-        baseline: materialize(target.node, journal.activeAssets(release)),
-        proposed: materialize(target.node, draft.assets),
+        baseline: materialize(evaluation, journal.activeAssets(release)),
+        proposed: materialize(evaluation, draft.assets),
         tests: draft.tests,
       };
     }, 'read');
+  }
+
+  /** At most one dispatch per final case. Unknown outcomes require a read-only receipt
+   * recovery supplied by the owner, never another execution. No user code under the lock. */
+  async runTrial(
+    proposalId: string,
+    taskDigest: string,
+    dispatch: () => Promise<HoldoutPair>,
+    recover?: () => Promise<HoldoutPair | undefined>,
+  ) {
+    const claim = this.store.transaction(journal => {
+      const draft = journal.read(proposalId);
+      const test =
+        draft.kind === 'proposal' && draft.tests.find(item => item.taskDigest === taskDigest);
+      if (!test) throw new Error('Expected a frozen final sample');
+      journal.baseline(draft);
+      this.checkEvidence(draft);
+      return {
+        ...journal.beginTrial(proposalId, taskDigest),
+        test,
+      };
+    });
+    if (claim.pair) return claim.pair;
+    const receipt = claim.recover ? await recover?.() : await dispatch();
+    if (!receipt)
+      throw new Error(
+        'Final sample already dispatched. Recover its original receipt or retire the plan',
+      );
+    const pair = normalizeJsonValue(receipt);
+    compareHoldouts([claim.test], [pair], 'kind' in claim.test.plan.gate);
+    this.store.transaction(journal => journal.saveReceipt(proposalId, taskDigest, pair));
+    return pair;
   }
 
   review(proposalId: string, pairs: readonly HoldoutPair[]) {
@@ -416,6 +609,21 @@ export class ProjectRsi {
 
   inspect(id: string) {
     return this.store.transaction(journal => journal.read(id), 'read');
+  }
+
+  /** Owner-only. One consistent read across proposals, receipts, decisions and rollbacks. */
+  timeline(target: RsiTarget) {
+    const key = targetKey(this.policy.project, target);
+    return this.store.transaction(journal => journal.timeline(key), 'read');
+  }
+
+  /** Newest distinct development trials only. Never derive suggestions from release verdicts. */
+  developmentHistory(scope: MemorySelection, limit = 20) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new Error('Invalid development history limit');
+    return this.store.transaction(() => {
+      return recent(this.evidence(scope, 'observations'), limit);
+    }, 'read');
   }
 
   history(target: RsiTarget) {

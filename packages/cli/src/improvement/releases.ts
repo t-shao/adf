@@ -1,20 +1,12 @@
-import type { AssetRef } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import { MemoryHost, type RsiProposal } from '@adf/runtime/host';
+import { MemoryHost, originalAsset, type RsiProposal } from '@adf/runtime/host';
 import type { RunCatalog } from '../analysis/catalog.js';
 import type { Workspace } from '../workspace.js';
 import type { AssetDetails, Releases } from './model.js';
 import { feedbackSource, ReportLinks, resolveScope, type Source } from './sources.js';
-import {
-  journal,
-  preview,
-  type RsiReader,
-  registered,
-  selection,
-  type Validations,
-} from './validation.js';
+import { preview, type RsiReader, registered, selection, type Validations } from './validation.js';
 
-type Log = ReturnType<typeof journal>;
+type Log = ReturnType<RsiReader['timeline']>;
 type Draft = Extract<Log[number], { kind: 'proposal' }>;
 
 function revision(log: Log, id: string | null) {
@@ -50,7 +42,11 @@ function summary(log: Log, proposal: Draft, rsi: RsiReader, source: Source, head
     published,
     stale,
   };
-  if (review?.kind !== 'review') return { ...common, review: undefined };
+  if (review?.kind !== 'review') {
+    const received = proposal.progress.filter(record => record.state === 'received').length;
+    const claimed = proposal.progress.filter(record => record.state === 'claimed').length;
+    return { ...common, progress: { received, claimed }, review: undefined };
+  }
   const passed = review.results.filter(result => result.decision === 'accept').length;
   return {
     ...common,
@@ -67,7 +63,7 @@ function summary(log: Log, proposal: Draft, rsi: RsiReader, source: Source, head
 
 /** Small read model. Detailed text and provenance are loaded only on request. */
 export function releases(rsi: RsiReader, source: Source, validations: Validations): Releases {
-  const log = journal(rsi, source);
+  const log = rsi.timeline(source.target);
   const versions = log.flatMap(row => {
     if (row.kind !== 'publish' && row.kind !== 'rollback') return [];
     const proposal = draft(log, row.active);
@@ -123,11 +119,7 @@ function difference(source: Source, log: Log, proposal: Pick<RsiProposal, 'paren
   if (changes.length !== 1) throw new RpcFault('stale_conflict');
   const asset = changes[0]!;
   const prior = previous.find(item => item.id === asset.id);
-  const config = source.target.node.config;
-  const ref =
-    asset.kind === 'prompt'
-      ? (config.promptRef as AssetRef)
-      : (config.skills as AssetRef[] | undefined)?.find(skill => skill.id === asset.id);
+  const ref = originalAsset(source.target.node, asset);
   const blob = ref ? source.assets.blobs.get(ref.digest) : undefined;
   if (ref && !prior && !blob) throw new RpcFault('stale_conflict');
   const before = prior?.text ?? (blob ? Buffer.from(blob.bytes).toString('utf8') : '');
@@ -147,7 +139,7 @@ export async function readChange(
   const { origins } = await catalog.memoryIndex(source);
   const project = MemoryHost.view(source.owner);
   try {
-    const log = journal(project.rsi, source);
+    const log = project.rsi.timeline(source.target);
     const selected = draft(log, id) ?? selection(project.rsi, source, validations.plans, id);
     const links = new ReportLinks(origins);
     const evidence = selected.documentIds.slice(0, 100).map(documentId => {
@@ -184,8 +176,17 @@ export async function readChange(
         minImprovement: gate.minImprovement,
       };
     });
+    const claim = selected.hypothesis;
+    const hypothesis = claim && {
+      mechanism: claim.mechanism,
+      prediction: claim.prediction,
+      guard: claim.guard,
+      asset: claim.asset,
+      ...(claim.coordination && { coordination: claim.coordination }),
+    };
     return {
       ...difference(source, log, selected),
+      ...(hypothesis && { hypothesis, editBytes: selected.editBytes! }),
       ...(review?.kind === 'review' && review.impact ? { impact: review.impact } : {}),
       evidence,
       total: selected.documentIds.length,

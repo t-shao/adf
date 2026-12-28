@@ -11,6 +11,7 @@ import {
   type RsiTarget,
 } from '@adf/runtime/host';
 import type { RunCatalog } from '../analysis/catalog.js';
+import { registeredScope } from '../templates/registry.js';
 import { readWorkflow } from '../workflow-definition.js';
 import { workflowId } from '../workflows/registration.js';
 import { profileFiles, type Workspace } from '../workspace.js';
@@ -39,10 +40,11 @@ export function sources(workspace: Workspace) {
       });
       const workflow = workflowId(original.steps);
       const registered: Source[] = [];
+      const contract = registeredScope(original.steps);
       for (const [role, node] of Object.entries(roles)) {
         if (!('memory' in node.config) || !node.config.memory) continue;
         const declaration = approvedMemory(node, owner, workflow, role);
-        const target = { workflow, role, node };
+        const target = { workflow, role, node, ...contract };
         const id = digest([name, revision, target, owner]);
         const scope = {
           id,
@@ -51,6 +53,7 @@ export function sources(workspace: Workspace) {
           workflow,
           role,
           ...declaration,
+          ...contract,
           external: Boolean(owner.hindsight),
         };
         registered.push({ scope, target, owner, assets });
@@ -77,6 +80,7 @@ export function matches(scope: Scope, document: FeedbackDocument) {
   return (
     scope.workflow === document.workflow &&
     scope.role === document.role &&
+    scope.contractDigest === document.contractDigest &&
     digest(scope.topics) === digest(document.topics)
   );
 }

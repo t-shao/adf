@@ -37,6 +37,7 @@ export type {
   RegisteredWorkflow,
   WorkflowCompletion,
   WorkflowEvidence,
+  WorkflowFeedback,
   WorkflowInput,
   WorkflowOperations,
   WorkflowOutput,

@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
+import { assertDevelopment, initializeSamples } from '../rsi/samples.js';
 import {
   attemptContext,
   comparisonGroup,
@@ -131,6 +132,7 @@ export class FeedbackLedger {
         this.db.exec(`
           CREATE INDEX IF NOT EXISTS feedback_kind
             ON feedback(workflow,role,json_extract(body,'$.kind'),seq DESC) WHERE retired IS NULL;
+          CREATE INDEX IF NOT EXISTS feedback_identity ON feedback(json_extract(body,'$.taskDigest'));
           CREATE INDEX IF NOT EXISTS feedback_task
             ON feedback(workflow,role,json_extract(body,'$.kind'),json_extract(body,'$.taskDigest'),seq DESC)
             WHERE retired IS NULL;
@@ -141,12 +143,19 @@ export class FeedbackLedger {
           CREATE TABLE IF NOT EXISTS feedback_inputs (task TEXT PRIMARY KEY, source TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS feedback_source ON feedback_inputs(source);
           CREATE TABLE IF NOT EXISTS feedback_materials (id TEXT PRIMARY KEY, body TEXT NOT NULL, digest TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS feedback_manifests (id TEXT PRIMARY KEY, proof TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS feedback_eval_specs (id TEXT PRIMARY KEY, spec TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS feedback_eval_spec ON feedback_eval_specs(spec);
           CREATE TABLE IF NOT EXISTS feedback_reconciliations (
             id TEXT PRIMARY KEY, providerId TEXT NOT NULL, previous TEXT NOT NULL,
             state TEXT NOT NULL, evidenceDigest TEXT NOT NULL);
         `);
+        if (
+          this.db
+            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsi_events'")
+            .get()
+        )
+          initializeSamples(this.db);
       });
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
     } catch (error) {
@@ -206,6 +215,26 @@ export class FeedbackLedger {
     return row && String(row.spec);
   }
 
+  // Empty is not a valid digest. It records exposure when a source has not arrived yet.
+  private linkInput(task: string, source?: string) {
+    const prior = this.db.prepare('SELECT source FROM feedback_inputs WHERE task=?').get(task);
+    if (!prior) {
+      this.db.prepare('INSERT INTO feedback_inputs VALUES (?,?)').run(task, source ?? '');
+      return;
+    }
+    if (!source || prior.source === source) return;
+    if (prior.source !== '') throw new Error('Conflicting development entry');
+    this.db.prepare('UPDATE feedback_inputs SET source=? WHERE task=?').run(source, task);
+  }
+
+  /** A development dispatch exposes its input even when the worker never reports a fact. */
+  developmentInput(task: string, source?: string) {
+    this.transaction(() => {
+      assertDevelopment(this.db, task, source);
+      this.linkInput(task, source);
+    });
+  }
+
   // A retired development example is still a seen example.
   overlaps(tasks: readonly string[], specifications: readonly string[]) {
     // Older read-only projects have no entry index. Opening for a write adds it without
@@ -218,9 +247,10 @@ export class FeedbackLedger {
     ) {
       const seen = this.db
         .prepare(
-          'SELECT 1 FROM feedback_inputs WHERE source IN (SELECT value FROM json_each(?)) LIMIT 1',
+          `SELECT 1 FROM feedback_inputs WHERE source IN (SELECT value FROM json_each($tasks))
+          OR task IN (SELECT value FROM json_each($tasks)) LIMIT 1`,
         )
-        .get(canonicalJson(tasks));
+        .get({ $tasks: canonicalJson(tasks) });
       if (seen) return true;
     }
     // Untagged v1 reports only recorded the specification in their fixed fact suffix.
@@ -250,19 +280,25 @@ export class FeedbackLedger {
     const body = canonicalJson(document);
     const id = documentId(body);
     const { workflow, role, runId, reportDigest, attemptId } = document;
+    const proof = attemptId && input.manifestDigest && digest([id, input.manifestDigest]);
     const event = digest([workflow, role, runId, attemptId ?? reportDigest, supersedes ?? null]);
     return this.transaction(() => {
-      if (input.sourceDigest && document.taskDigest) {
-        const task = document.taskDigest;
-        const link = this.db.prepare('SELECT source FROM feedback_inputs WHERE task=?').get(task);
-        if (link && link.source !== input.sourceDigest)
-          throw new Error('Conflicting development entry');
-        if (!link)
-          this.db.prepare('INSERT INTO feedback_inputs VALUES (?,?)').run(task, input.sourceDigest);
-      }
+      assertDevelopment(
+        this.db,
+        document.taskDigest,
+        input.sourceDigest,
+        input.evalSpecDigest ?? document.implementation?.evalSpecDigest ?? legacySpec(document),
+      );
+      if (input.sourceDigest && document.taskDigest)
+        this.linkInput(document.taskDigest, input.sourceDigest);
       const prior = this.db.prepare('SELECT id, state FROM feedback WHERE event=?').get(event);
       if (prior) {
         if (prior.id !== id) throw new Error('Conflicting feedback for the same event');
+        // Never backfill an old event from an archive presented on replay.
+        if (proof) {
+          const pinned = this.db.prepare('SELECT proof FROM feedback_manifests WHERE id=?').get(id);
+          if (pinned && pinned.proof !== proof) throw new Error('Conflicting feedback manifest');
+        }
         if (materials && canonicalJson(this.materials(id)) !== canonicalJson(materials))
           throw new Error('Conflicting archive materials for the same event');
         const stored = this.evaluationSpec(id);
@@ -281,6 +317,7 @@ export class FeedbackLedger {
           .prepare('INSERT INTO feedback_materials VALUES (?,?,?)')
           .run(id, data, digest([id, data]));
       }
+      if (proof) this.db.prepare('INSERT INTO feedback_manifests VALUES (?,?)').run(id, proof);
       if (spec) this.db.prepare('INSERT INTO feedback_eval_specs VALUES (?,?)').run(id, spec);
       return { id, state: provider ? 'queued' : 'local' };
     });
@@ -331,6 +368,7 @@ export class FeedbackLedger {
           WHERE value IN (SELECT value FROM json_each($requested))) AS overlap
       FROM feedback
       WHERE workflow=$workflow AND role=$role AND retired IS NULL AND seq <= $through
+        AND json_extract(body,'$.contractDigest') IS $contract
         AND json_extract(body,'$.runId') <> $exclude AND overlap > 0
         AND NOT EXISTS (SELECT 1 FROM json_each(body,'$.topics')
           WHERE value NOT IN (SELECT value FROM json_each($allowed)))
@@ -348,6 +386,7 @@ export class FeedbackLedger {
     const params = {
       $workflow: selection.workflow,
       $role: selection.role,
+      $contract: selection.contractDigest ?? null,
       $requested: canonicalJson(topics),
       $allowed: canonicalJson(this.policy.topics),
       $notes: context?.includeStrategy ? 1 : 0,
@@ -361,6 +400,7 @@ export class FeedbackLedger {
       if (
         document.workflow !== selection.workflow ||
         document.role !== selection.role ||
+        document.contractDigest !== selection.contractDigest ||
         document.runId === excludeRun ||
         !document.topics.some(topic => topics.includes(topic))
       ) {
@@ -376,9 +416,9 @@ export class FeedbackLedger {
     const sets = this.db
       .prepare(`
       SELECT DISTINCT json_extract(body,'$.topics') AS topics FROM feedback
-      WHERE workflow=? AND role=? AND retired IS NULL
+      WHERE workflow=? AND role=? AND retired IS NULL AND json_extract(body,'$.contractDigest') IS ?
     `)
-      .iterate(selection.workflow, selection.role);
+      .iterate(selection.workflow, selection.role, selection.contractDigest ?? null);
     let maximum = 0;
     for (const row of sets) {
       const topics: string[] = JSON.parse(String(row.topics));
@@ -625,6 +665,18 @@ export class FeedbackLedger {
       this.db.prepare('UPDATE feedback SET state=? WHERE id=?').run(state, id);
       return state;
     });
+  }
+
+  snapshot(run: string, role: string, documentId: string) {
+    const row = this.db
+      .prepare(
+        'SELECT snapshots,proof FROM runs JOIN feedback_manifests ON feedback_manifests.id=? WHERE runs.id=?',
+      )
+      .get(documentId, run);
+    if (!row) throw new Error('Missing matching source manifest for development feedback');
+    const snapshots: Record<string, unknown> = JSON.parse(String(row.snapshots));
+    if (!Object.hasOwn(snapshots, role)) throw new Error('Missing development Memory role');
+    return { snapshot: digest(snapshots[role]), proof: String(row.proof) };
   }
 
   frozen(id: string, binding: string): string | undefined {

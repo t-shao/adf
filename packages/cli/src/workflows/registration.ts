@@ -58,10 +58,20 @@ export interface WorkflowOutput {
   kind?: 'result' | 'report' | 'candidate';
 }
 
+/** Optional owner-authored development note. The host resolves both receipts itself. */
+export interface WorkflowFeedback {
+  candidate: Pick<WorkflowOutput, 'role' | 'key' | 'port'>;
+  verification: Pick<WorkflowOutput, 'role' | 'key'>;
+  summary: string;
+  fact: string;
+}
+
 export type WorkflowCompletion =
-  | { status: 'completed' | 'rejected' | 'aborted' | 'no_valid_candidate' }
+  | { status: 'completed' | 'aborted' | 'no_valid_candidate' }
+  | { status: 'rejected'; feedback?: WorkflowFeedback }
   | {
       status: 'verified';
+      feedback?: WorkflowFeedback;
       outputs: readonly WorkflowOutput[];
       score?: number;
       /** Verified per-sample readings. Only aggregate comparisons leave the host. */
@@ -85,6 +95,8 @@ export interface RegisteredWorkflow {
   evaluation?(parameters: Readonly<Config>): {
     roles: readonly string[];
     conditions: Readonly<Config>;
+    /** Override the command verifier's default 'candidate' input, per bound role. */
+    candidateInputs?: Readonly<Record<string, string>>;
   };
   graph(operations: WorkflowOperations): {
     compile(options: { checkpointer?: BaseCheckpointSaver }): Runnable;

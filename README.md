@@ -29,7 +29,7 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 | [多任务探索与工作台](docs/architecture/scenarios.md#多任务探索与工作台) | `submit / suggest / fork` → 工作区 + `Run Archive` → Web 工作台 | 如何并行跑多任务、运行中注入建议、按产物/状态分叉探索并对比成果 |
 | [工作流调试与恢复](docs/architecture/scenarios.md#工作流调试) | `CLI/工作台` → `Workflow Host` → `graph.sqlite` + `receipts.sqlite` (+ OTel) | 如何处理审批暂停、崩溃后复用回执、安全取消以及排查慢步骤 |
 | [跨运行经验积累（Memory）](docs/architecture/scenarios.md#经验积累) | `操作层` → `FeedbackLedger` + `Run Archive` → `MemoryRun` → 只读 MCP | 验证过的开发事实与归档原件如何冻结成快照，供下次运行按编号调取 |
-| [RSI 资产验收与发布](docs/architecture/scenarios.md#rsi-验收与发布) | `ProjectRsi`（或 GEPA）→ 独立对照 → `EvalGate`/规则 → SDK/工作台发布 | 如何在独立测试集对照验收，管理 `stable` 稳定指向、回滚与撤销 |
+| [RSI 资产验收与发布](docs/architecture/scenarios.md#rsi-验收与发布) | `ProjectRsi`（或 GEPA）→ 独立对照 → `EvalGate`/规则 → SDK/工作台发布 | 如何由所有者发起独立对照、审核发布，管理 `stable` 稳定指向、回滚与撤销 |
 | [外部系统接入与嵌入](docs/architecture/scenarios.md#外部接入与嵌入) | `Python stdio (adf.rpc/v1)` / `@adf/runtime/host` | 如何通过 `profile` + 幂等键对接外部调度，或跳过 CLI 嵌入自有宿主 |
 
 ## 选择入口
@@ -39,9 +39,9 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 | 体验多任务自主运行、历史探索与跨任务工作台 | [自主运行与工作台示例](examples/autonomous-runs/README.md) · [原生编译优化示例](examples/native-compiler/README.md) | 确定性演示无需模型账号；Apple Silicon 另提供真实 Codex + Hindsight 算子优化示例 |
 | 不用模型账号，跑通一次导入和验证 | [工单导入](#快速上手) | 仓库自带的独立示例，输出 `report.json` |
 | 审核诊断后再修复，或迭代优化算子代码 | [本机 Workflow Host](docs/design/workflow-host.md) | `bug-triage` 或 `compiler-opt` 模板，支持 CLI、stdio 和本机工作台 |
-| 在 CLI、Python 和工作台运行自己的 LangGraph 图 | [外部工作流示例](examples/registered-workflow/README.md) · [接入契约](docs/design/workflow-host.md#登记本机适配器) | 受信宿主登记图，复用运行、审批、恢复和回放 |
+| 在 CLI、Python 和工作台运行自己的 LangGraph 图 | [外部工作流示例](examples/registered-workflow/README.md) · [接入契约](docs/design/workflow-host.md#登记本机适配器) | 受信宿主登记图，复用运行、审批、恢复和回放，也可[写回已核验的开发经验](docs/design/workflow-host.md#外部图的开发反馈) |
 | 编写新流程，或在自己的宿主内执行 | [StateGraph 示例](benchmarks/workflow-ticket-import/langgraph/workflow.mjs) · [宿主基础库 API](packages/runtime/src/host/index.ts) | JS/TS 定义图，宿主负责授权、审批和持久化 |
-| 用历史结果改进后续运行与稳定资产 | [Memory 与 Recall](docs/design/workflow-memory.md) · [RSI 资产发布](docs/design/workflow-rsi.md) | 按角色冻结经验，或由受信宿主做独立测试集对照并发布 Prompt / Skill |
+| 用历史结果改进后续运行与稳定资产 | [Memory 与 Recall](docs/design/workflow-memory.md) · [RSI 资产发布](docs/design/workflow-rsi.md) | 按角色冻结经验，按需[从开发轨迹提议变更](docs/design/workflow-rsi.md#仅用开发证据提出建议)，用[单假设和独立终测](docs/design/workflow-rsi.md#单假设和独立终测)比较 Prompt / Skill，人工发布或回滚。见[试验边界](docs/design/workflow-rsi.md#离线试验边界) |
 
 ## 快速上手
 

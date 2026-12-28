@@ -4,6 +4,7 @@ import { fields, isDigest, memoryName } from '../feedback/scope.js';
 import { admitsAgentInput } from '../runner-identities.js';
 
 export interface RsiTarget {
+  readonly contractDigest?: string;
   readonly workflow: string;
   readonly role: string;
   /** Original, policy-controlled node, before any releases. */
@@ -33,10 +34,20 @@ export interface RevisionAsset extends AssetRef {
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
-export function targetKey(project: string, { workflow, role, node }: RsiTarget) {
+export function targetKey(project: string, { workflow, role, node, contractDigest }: RsiTarget) {
+  if (contractDigest !== undefined && !isDigest(contractDigest))
+    throw new Error('Invalid evaluation contract');
   if (!memoryName(workflow) || !memoryName(role) || !admitsAgentInput(node.runner, 'textAssets'))
     throw new Error('RSI requires an admitted agent role with text assets');
-  return digest([project, workflow, role, node]);
+  return digest([project, workflow, role, node, ...(contractDigest ? [contractDigest] : [])]);
+}
+
+/** Holdout grants pin this capture-free node. Never alter the development target. */
+export function evaluationNode(node: ExecStepNode): ExecStepNode {
+  const { trajectory, ...config } = node.config;
+  if (trajectory === undefined) return node;
+  if (trajectory !== 'development') throw new Error('Unknown trajectory declaration');
+  return { ...node, config };
 }
 
 function references(node: ExecStepNode) {
@@ -59,6 +70,15 @@ function references(node: ExecStepNode) {
   )
     throw new Error('Invalid base Prompt or Skill references');
   return { prompt, skills };
+}
+
+/** Select from the registered node, never the published overlay. New Skills have no base. */
+export function originalAsset(
+  node: ExecStepNode,
+  asset: { kind: 'prompt' } | Pick<RevisionAsset, 'kind' | 'id'>,
+): AssetRef | undefined {
+  const { prompt, skills } = references(node);
+  return asset.kind === 'prompt' ? prompt : skills.find(skill => skill.id === asset.id);
 }
 
 function assetText(change: AssetChange, promptId: string) {

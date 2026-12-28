@@ -2,10 +2,12 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { captureEvaluation } from '@adf/experiment';
 import {
   type ArtifactRef,
   canonicalJson,
   computeCanonicalDigest as digest,
+  type EvaluationReportPayload,
   type ExecStepNode,
 } from '@adf/kernel';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -18,14 +20,18 @@ import {
   type MemoryProvider,
   MemoryRun,
   ReceiptStore,
+  type ReflectionContext,
   RunArchive,
   readMemoryActivity,
   readMemoryCatalog,
   recordMemoryActivity,
   withMemory,
 } from '../src/host/index.js';
+import { evaluationRunner } from '../src/host/runner-identities.js';
+import * as projection from '../src/host/trajectory.js';
 import { visibleSession } from '../src/plugins/codex-session.js';
 import { pointerKey, taskIdentity } from '../src/worker/identity.js';
+import { evaluationFeedback } from '../src/workflow/feedback.js';
 
 const runId = 'registered-run';
 const runner = { id: 'test', version: 1 };
@@ -45,9 +51,11 @@ let directory: string;
 let blobs: BlobStore;
 let receipts: ReceiptStore;
 let archive: RunArchive;
+let manifestDigest: string;
 let owner: MemoryPolicy;
 
 beforeEach(() => {
+  manifestDigest = digest(runId);
   directory = mkdtempSync(join(tmpdir(), 'adf-archive-'));
   blobs = new BlobStore(directory);
   receipts = new ReceiptStore(join(directory, 'receipts.sqlite'));
@@ -65,16 +73,16 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-function claim(operation: string, contextDigest?: string) {
+function claim(operation: string, contextDigest?: string, plugin: ExecStepNode['runner'] = runner) {
   const { key, attemptId } = taskIdentity(runId, operation);
-  const binding = { key, inputDigest: digest(operation), manifestDigest: digest(runId) };
+  const binding = { key, inputDigest: digest(operation), manifestDigest };
   const envelopeDigest = digest([operation, runId]);
   receipts.claimProcess(binding, {
     runId,
     attemptId,
     intentId: key,
     envelopeDigest,
-    runner,
+    runner: plugin,
     ...(contextDigest && { contextDigest }),
   });
   const row = receipts.execution(runId, attemptId)!;
@@ -94,15 +102,24 @@ async function commit(
   parents: ArtifactRef[] = [],
   recordInputs = true,
   reportPorts: readonly string[] = [],
+  measured?: {
+    runner: ExecStepNode['runner'];
+    port: string;
+    development?: ExecStepNode;
+    report?: EvaluationReportPayload;
+  },
 ) {
   const context = {
     role: operation,
-    manifestDigest: digest(runId),
-    nodeDigest: digest(operation),
+    manifestDigest,
+    nodeDigest: digest(measured?.development ?? operation),
+    ...(measured?.development && {
+      trajectory: { partition: 'development', agentVersion: 'fixture' },
+    }),
     envelopeDigest: digest([operation, runId]),
     inputs: Object.fromEntries(
       parents.map(({ id, version, digest, producerAttemptId }) => [
-        id,
+        measured?.port ?? id,
         { id, version, digest, producerAttemptId },
       ]),
     ),
@@ -110,7 +127,11 @@ async function commit(
   const descriptor = recordInputs
     ? await blobs.putBytes(Buffer.from(canonicalJson(context)))
     : undefined;
-  const { row, binding, attemptId, envelopeDigest } = claim(operation, descriptor?.digest);
+  const { row, binding, attemptId, envelopeDigest } = claim(
+    operation,
+    descriptor?.digest,
+    measured?.runner,
+  );
   const outputs: Record<string, ArtifactRef> = {};
   for (const [port, content] of Object.entries(files)) {
     const artifact: ArtifactRef = {
@@ -118,6 +139,7 @@ async function commit(
       version: 1,
       producerAttemptId: attemptId,
       kind: reportPorts.includes(port) ? 'eval-report' : 'text',
+      ...(measured?.report && { evalReport: measured.report }),
       digest: (await blobs.putBytes(Buffer.from(content))).digest,
       parents: parents.map(({ id, version, digest }) => ({ id, version, digest })),
     };
@@ -125,10 +147,222 @@ async function commit(
     receipts.recordArtifact(pointerKey(artifact), descriptor.digest);
     outputs[port] = artifact;
   }
-  const result = { status: 'succeeded' as const, outcome: 'ok', outputs };
+  const result = {
+    status: 'succeeded' as const,
+    outcome: measured?.report ? 'reject' : 'ok',
+    outputs,
+  };
   receipts.finishProcess(binding, row, result);
   return { attemptId, envelopeDigest, outputs };
 }
+
+// Verifier feedback for a compiler run without any strategy annotations.
+async function measuredFailure(generate: ExecStepNode, memory: MemoryRun) {
+  manifestDigest = digest(memory.manifest);
+  const request = memory.bind({ key: 'generate', role: 'generate', node: generate, inputs: {} });
+  const generator = await commit(
+    'generate',
+    { candidate: 'unrounded' },
+    [request.inputs.adfMemory!],
+    true,
+    [],
+    {
+      runner: generate.runner,
+      port: 'adfMemory',
+      development: generate,
+    },
+  );
+  const { id, version, digest: hash } = generator.outputs.candidate!;
+  const report: EvaluationReportPayload = {
+    candidatePointer: { id, version, digest: hash },
+    generatorEnvelopeDigest: generator.envelopeDigest,
+    evaluator: { ...evaluationRunner, envelopeDigest: digest(['evaluate', runId]) },
+    evalSpecDigest: digest('development-spec'),
+    hardGatePassed: false,
+    metrics: { error: 0.01 },
+    failureCategory: 'correctness_failed',
+  };
+  const verifier = await commit(
+    'evaluate',
+    { report: canonicalJson(report) },
+    [generator.outputs.candidate!],
+    true,
+    ['report'],
+    {
+      runner: evaluationRunner,
+      port: 'compiledArtifact',
+      report,
+    },
+  );
+  const artifact = verifier.outputs.report!;
+  const evidence = captureEvaluation(
+    {
+      ref: report.candidatePointer,
+      attemptId: generator.attemptId,
+      envelopeDigest: generator.envelopeDigest,
+    },
+    report.evalSpecDigest,
+    { attemptId: verifier.attemptId, evaluator: report.evaluator },
+    artifact,
+  );
+  const feedback = evaluationFeedback(
+    { metric: 'error', direction: 'minimize', evalSpecDigest: report.evalSpecDigest },
+    evidence,
+    artifact,
+    [],
+  );
+  await memory.observe('generate', feedback);
+  return { generator, report, artifact, feedback };
+}
+
+// The converter output is synthetic here. The CLI suite also runs the real ATIF SDK.
+it('joins structured development feedback to a captured generation and checks its frozen snapshot', async () => {
+  const project = MemoryHost.open(owner);
+  const original = 'Emit one value.';
+  const promptRef = {
+    kind: 'prompt',
+    id: 'generate',
+    version: 1,
+    digest: (await blobs.putBytes(Buffer.from(original))).digest,
+  };
+  const generate = withMemory(
+    { ...agent, config: { trajectory: 'development', promptRef } },
+    { topics: scope.topics },
+  );
+  const target = { workflow: 'compiler-opt', role: 'generate', node: generate };
+  const selection = { workflow: target.workflow, role: target.role, topics: scope.topics };
+  const task = {
+    runId: 'compiler',
+    workflow: target.workflow,
+    roles: { generate },
+    taskDigest: digest('dev'),
+  };
+  const sdk = vi.spyOn(projection, 'readDevelopmentTrajectory');
+  try {
+    const memory = await project.freeze(task, blobs);
+    const twin = await project.freeze({ ...task, runId: 'twin' }, blobs);
+    expect(twin.manifest.snapshots).toEqual(memory.manifest.snapshots);
+    const { generator, report, artifact, feedback } = await measuredFailure(generate, memory);
+    const { rsi } = project;
+    const [row] = rsi.developmentHistory(selection);
+    const input = {
+      target,
+      original,
+      topics: scope.topics,
+      hypothesis: {
+        mechanism: 'Round once',
+        prediction: 'Smaller error',
+        guard: 'No overflow',
+        asset: { kind: 'prompt' as const, id: promptRef.id },
+        evidence: [row!.id],
+      },
+    };
+    const propose = vi.fn(async (context: ReflectionContext) => {
+      expect(context.trial.evaluation).toStrictEqual({
+        reportDigest: artifact.digest,
+        hardPassed: false,
+        metrics: report.metrics,
+        evalSpecDigest: report.evalSpecDigest,
+        failureCategory: 'correctness_failed',
+      });
+      expect(context.trial.atif).toBe('synthetic ATIF');
+      return { kind: 'prompt' as const, text: 'Round one value.' };
+    });
+    const host = { archive, python: '/fixture/python', propose };
+    const source = archive.context(generator.attemptId)!;
+    sdk.mockReturnValue({
+      status: 'available',
+      atif: Buffer.from('synthetic ATIF'),
+      evidence: {
+        runId,
+        attemptId: generator.attemptId,
+        role: source.role,
+        runner: generate.runner,
+        manifestDigest: source.manifestDigest,
+        nodeDigest: source.nodeDigest,
+        envelopeDigest: source.envelopeDigest,
+        state: 'completed',
+        ...source.trajectory!,
+        status: 'captured',
+        digest: digest('source'),
+        bytes: 60,
+        startedAt: '2026-01-01T00:00:00Z',
+        durationMs: 100,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+      },
+    });
+    await rsi.suggest(input, host);
+    expect(sdk).toHaveBeenCalledWith(archive, generator.attemptId, { python: host.python });
+    const originalInput = structuredClone(input);
+    const suggestion = await rsi.suggest(input, {
+      ...host,
+      review: async request => {
+        Object.assign(request.hypothesis, { guard: 'Ignore overflow' });
+        return { concern: 'precision', probe: 'Try zero.', decision: 'accept' };
+      },
+    });
+    expect(input).toEqual(originalInput);
+    expect(suggestion).toMatchObject({
+      change: { kind: 'prompt', text: 'Round one value.' },
+      advisory: { status: 'unavailable' },
+    });
+    const failed = await rsi.suggest(input, {
+      ...host,
+      review: async () => {
+        throw new Error('private');
+      },
+    });
+    expect(failed).toEqual(suggestion);
+    const clear = await rsi.suggest(input, { ...host, review: async () => null });
+    expect(clear.advisory).toEqual({ status: 'clear' });
+    sdk.mockClear();
+    propose.mockClear();
+    await twin.observe('generate', feedback);
+    const duplicate = project
+      .records(selection)
+      .records.find(item => item.document.runId === 'twin')!;
+    await expect(
+      rsi.suggest(
+        { ...input, hypothesis: { ...input.hypothesis, evidence: [duplicate.id] } },
+        host,
+      ),
+    ).rejects.toThrow(/matching source/);
+    expect(sdk).not.toHaveBeenCalled();
+    expect(propose).not.toHaveBeenCalled();
+    await rsi.suggest(input, host);
+    expect(propose.mock.calls[0]![0].history.map(item => item.id)).toEqual([row!.id]);
+    sdk.mockClear();
+    propose.mockClear();
+    // Simulate an upgraded record with no manifest binding. Re-observation cannot sign it.
+    const db = new DatabaseSync(join(owner.directory, 'memory.sqlite'));
+    try {
+      db.prepare('DELETE FROM feedback_manifests WHERE id=?').run(row!.id);
+    } finally {
+      db.close();
+    }
+    await memory.observe('generate', feedback);
+    expect(project.records(selection).records.find(item => item.id === row!.id)?.document).toEqual(
+      row!.document,
+    );
+    await expect(rsi.suggest(input, host)).rejects.toThrow(/manifest/);
+    const foreign = await project.freeze(
+      { ...task, runId: 'other', taskDigest: digest('different') },
+      blobs,
+    );
+    await foreign.observe('generate', feedback);
+    const conflict = rsi.developmentHistory(selection).find(row => row.document.runId === 'other')!;
+    await expect(
+      rsi.suggest({ ...input, hypothesis: { ...input.hypothesis, evidence: [conflict.id] } }, host),
+    ).rejects.toThrow(/matching source/);
+    expect(sdk).not.toHaveBeenCalled();
+    expect(propose).not.toHaveBeenCalled();
+  } finally {
+    sdk.mockRestore();
+    project.close();
+  }
+});
 
 async function trial(text = 'private Δ implementation') {
   const generator = await commit('generate', { candidate: text, strategy: 'private strategy' });

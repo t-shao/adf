@@ -149,6 +149,7 @@ export interface Releases {
     at: number;
     documents: number;
     tests: number;
+    progress?: { received: number; claimed: number };
     published: boolean;
     stale: boolean;
     review?:
@@ -170,6 +171,8 @@ interface Measure {
 }
 
 export interface AssetDetails {
+  hypothesis?: Omit<NonNullable<RsiProposal['hypothesis']>, 'evidence'>;
+  editBytes?: number;
   before: string;
   after: string;
   kind: 'prompt' | 'skill';
