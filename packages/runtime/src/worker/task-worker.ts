@@ -4,7 +4,7 @@ import { validateStepOutputs } from '../execution/validate-step-outputs.js';
 import { bindInputs, compileStep } from '../host/compile-step.js';
 import { type RunnerGrants, resolveRunnerRole } from '../host/runner-policy.js';
 import { traceOperation } from '../observability/tracing.js';
-import type { HostPolicy } from '../policy.js';
+import { type HostPolicy, withWorkerDeployment } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { taskIdentity } from './identity.js';
 import type {
@@ -87,16 +87,18 @@ export class TaskWorker implements WorkerPort {
   }
 
   executeStep(request: TaskRequest) {
-    return this.run(request, true);
+    return withWorkerDeployment(this.policy, this.blobs.dataDir, () => this.run(request, true));
   }
   recoverStep(request: TaskRequest) {
-    return this.run(request, false);
+    return withWorkerDeployment(this.policy, this.blobs.dataDir, () => this.run(request, false));
   }
 
   previewEnvelopeDigest(request: TaskRequest) {
-    this.admit(request);
-    this.backend.assertReady(request.node.runner);
-    return this.compile(request).envelope.envelopeDigest;
+    return withWorkerDeployment(this.policy, this.blobs.dataDir, () => {
+      this.admit(request);
+      this.backend.assertReady(request.node.runner);
+      return this.compile(request).envelope.envelopeDigest;
+    });
   }
 
   private admit(request: TaskRequest) {

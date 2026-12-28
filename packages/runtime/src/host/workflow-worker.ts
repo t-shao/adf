@@ -1,5 +1,6 @@
 import { type ArtifactRef, canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { interrupt } from '@langchain/langgraph';
+import { unisolatedFacts } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import type { GuidanceStore } from '../storage/guidance.js';
 import type { ReceiptStore } from '../storage/receipt-store.js';
@@ -95,6 +96,8 @@ export function workflowWorker(
   const entry = task?.inputs.find(input => input.entry && input.resource);
   const reference = entry && taskArtifact(entry);
   const archive = new RunArchive(runId, receipts, blobs, manifestDigest);
+  if (archive.deployment === 'unisolated' && (memory || task?.autonomous.length))
+    throw new Error('Memory and preauthorization require standard deployment');
   const worker: WorkflowWorker = {
     archive,
     proposal: async (iteration, candidate, node) =>
@@ -151,6 +154,7 @@ export function workflowWorker(
         if (browserLogin || !task?.autonomous.includes(request.role)) {
           const requestReview = {
             kind: 'agent_execution',
+            ...(archive.deployment === 'unisolated' && unisolatedFacts),
             runner: agent,
             step: request.role,
             executable,

@@ -47,7 +47,7 @@
 
 ## 工作流调试
 
-**先看流程为什么停，再查外部任务到底跑完没有。** 正常执行和调试共用同一个内置宿主 `Workflow Host` 与运行目录（当前模板使用 `standard` 部署与 `debug` 运行模式）。下图列出查看 `status` 后的三条处理分支。
+**先看流程为什么停，再查外部任务到底跑完没有。** 正常执行和调试共用同一个内置宿主 `Workflow Host` 与运行目录（模板默认使用 `standard` 部署与 `debug` 运行模式，独立 CLI 另支持[显式开发部署](../engineering/unisolated-deployment.md)）。下图列出查看 `status` 后的三条处理分支。
 
 ![从 CLI 或 Inspector 读取断点、回执和 CAS。等待审批时核对审批 ID，执行中断时核对进程与回执，取消未确认时再次确认进程退出。](adf-debug.svg)
 

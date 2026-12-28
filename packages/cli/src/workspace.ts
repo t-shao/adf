@@ -406,6 +406,8 @@ export class WorkspaceWriter {
     const profile = this.workspace.profile(name);
     const { config, policyPath, runners } = profile;
     const { source, policy, revision } = profileFiles(profile);
+    if (JSON.parse(policy)?.deployment === 'unisolated')
+      throw new RpcFault('invalid_params', 'Workspace profiles require standard deployment');
     if (options?.revision !== undefined && options.revision !== revision)
       throw new RpcFault('stale_conflict');
     const runId = submissionId(key);

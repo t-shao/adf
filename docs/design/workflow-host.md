@@ -29,7 +29,7 @@ adf status --data-dir state --policy owner-policy.json
 | 公共字段 | `template`、`input`、`budget.maxIterations` 必填。输入在 `{text: ...}` 与 `{path: ...}` 中二选一，相对路径以模板所在目录为准。轮数为 1 至 64。可省略 `runMode` 或填 `debug`，内置模板的 `parameters` 仅允许空对象。登记的外部工作流还要求 `revision`，由所有者定义 `parameters` 的内容 |
 | [bug-triage](../../packages/cli/src/templates/bug-triage.ts) | `reproduce` 和 `verify` 直接填命令，`diagnose` 和 `fix` 选择 Runner。诊断后有独立人工审核 |
 | [compiler-opt](../../packages/cli/src/templates/compiler-opt.ts) | `generator` 选择 Runner，对应工作流角色 `generate`。`evalSpec` 固定验证器、测试集、参考输出、工具链与指标。可选 `routerThreshold` 控制早停。准备基线与复制胜者也要授权 |
-| [宿主策略](../../packages/runtime/src/policy.ts) | 部署省略或填 `standard`。必填的 `trustedExecution` 按 Runner ID、版本和完整节点的 `nodeDigest` 匹配。可选的 `trustedEvaluators` 额外限制验证器内容摘要，空列表会拒绝所有评测器 |
+| [宿主策略](../../packages/runtime/src/policy.ts) | 默认 `standard`。单次 CLI 和外部注册图另支持 [unisolated 开发部署](../engineering/unisolated-deployment.md)，须使用独立目录和限时同意。必填的 `trustedExecution` 按 Runner ID、版本和完整节点的 `nodeDigest` 匹配。可选的 `trustedEvaluators` 额外限制验证器内容摘要，空列表会拒绝所有评测器 |
 
 普通命令使用 `executable`、`args` 和可选的 `timeoutMs`。在选择 Runner 的字段内，Shell 使用 `runner: shell-exec` 和嵌套的 `command`。Agent 使用 `runner: codex` 或 `runner: agy`、`prompt` 与匹配授权的 `executable`，见[节点构造器](../../packages/cli/src/templates/workflow.ts)。普通 Shell 不提供 Agent 或 Candidate 的沙箱边界，不能用于直接执行不受信的候选。不允许通过模板注入任意图代码。
 

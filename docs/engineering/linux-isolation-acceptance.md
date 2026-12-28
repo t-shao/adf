@@ -2,7 +2,7 @@
 
 ## 1. 状态和选型
 
-当前 Workflow Host 只接受 `standard`。Agent 使用 Bubblewrap，Candidate 使用 Bubblewrap 与 Landlock。
+Workflow Host 默认使用 `standard`。Agent 使用 Bubblewrap，Candidate 使用 Bubblewrap 与 Landlock。
 
 **历史验收记录。** 项目于 2026-12-09 在官方维护的 Ubuntu 22.04 GitHub-hosted
 Runner（6.8.0-1073-azure、Bubblewrap 0.13.1、匹配 ABI 的 Linux 6.8 UAPI）完成真实
@@ -69,8 +69,8 @@ build 内物化。内层受信退出协议和 Bubblewrap 私有 status FD 使 se
 
 - 推荐普通 Linux VM，x86_64 或 arm64，kernel ≥ 6.2，且运行时 Landlock ABI ≥ 3、
   kernel 已启用 Landlock LSM；**版本号不等于能力**。
-- 缺少所需隔离能力时，Workflow Host 拒绝相应执行。历史 [unisolated 部署](unisolated-deployment.md)
-  的同意文件不能启用当前模板，也不能替代系统验收。
+- 缺少所需隔离能力时，标准部署拒绝相应执行，禁止自动回退。独立 CLI 的 [unisolated 部署](unisolated-deployment.md)
+  需要另行明确授权，不能替代系统验收，也不得与隔离基线比较。
 - 具备真正 rootless user namespace、mount、PID、IPC、UTS、network namespace；
   系统提供 root-owned、非 setuid/setgid、非组/其他可写的 /usr/bin/bwrap；
   推荐 Bubblewrap ≥ 0.8，并且支持 disable-userns、die-with-parent、sync-fd、

@@ -109,10 +109,7 @@ export function probeCodex(executable: string, debug: boolean): Readonly<Record<
     return { codexVersion: version, codexExecutable: executable };
   } catch (error) {
     if (debug) {
-      throw new RpcFault(
-        'debug_isolation_refused',
-        'Codex version probe failed inside OS isolation',
-      );
+      throw new RpcFault('debug_isolation_refused', 'Codex version probe failed');
     }
     throw error;
   } finally {

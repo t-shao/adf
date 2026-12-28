@@ -1,3 +1,5 @@
+import { lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { captureEvaluation } from '@adf/experiment';
 import {
   type ArtifactPointer,
@@ -8,6 +10,7 @@ import {
 } from '@adf/kernel';
 import { type AgentSession, isAgentSession } from '../execution/session.js';
 import { trajectoryLimit } from '../execution/supervisor.js';
+import { deploymentRecord, unisolatedFacts } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { processState, type ReceiptStore } from '../storage/receipt-store.js';
 import { type ArchivedContext, pointerKey, samePointer, taskIdentity } from '../worker/identity.js';
@@ -38,12 +41,51 @@ function check(condition: unknown): asserts condition {
 /** Owner-side read model. No scheduling, recovery, graph traversal or path access.
  * Callers select a registered run and project only authorized fields. */
 export class RunArchive {
+  readonly deployment: 'standard' | 'unisolated';
+
   constructor(
     readonly runId: string,
     private readonly receipts: ReceiptStore,
     private readonly blobs: BlobStore,
     private readonly manifestDigest?: string,
-  ) {}
+  ) {
+    const file = join(blobs.dataDir, 'workflow-manifest.json');
+    const stamp = lstatSync(file, { throwIfNoEntry: false });
+    const pinned = receipts.workflowManifest(runId);
+    const record = deploymentRecord(blobs.dataDir);
+    const deploymentDigest = record === undefined ? undefined : digest(record);
+    receipts.checkWorkerDeployment(stamp ? undefined : deploymentDigest);
+    if (stamp || pinned !== undefined) {
+      if (!stamp?.isFile()) throw new Error('Missing workflow deployment manifest');
+      const manifest = JSON.parse(readFileSync(file, 'utf8'));
+      const actual = digest(manifest);
+      // Plain standard v1 templates predate the optional manifest receipt.
+      const requiresPin =
+        deploymentDigest ||
+        manifest?.memory ||
+        manifest?.workflow?.releases ||
+        manifest?.task ||
+        manifest?.workflow?.steps?.kind === 'registered';
+      if (
+        manifest?.version !== 'adf.workflow-manifest/v1' ||
+        manifest.runId !== runId ||
+        (manifestDigest !== undefined && manifestDigest !== actual) ||
+        manifest.deploymentDigest !== deploymentDigest ||
+        pinned !== (requiresPin ? actual : undefined)
+      )
+        throw new Error('Workflow deployment or manifest receipt mismatch');
+      this.manifestDigest = actual;
+    }
+    if (record !== undefined) {
+      const { consent } = JSON.parse(record);
+      if (
+        !consent ||
+        record !== canonicalJson({ ...unisolatedFacts, dataDir: blobs.dataDir, consent })
+      )
+        throw new Error('Invalid archive deployment record');
+    }
+    this.deployment = record === undefined ? 'standard' : 'unisolated';
+  }
 
   belongsTo(store: BlobStore, receipts?: ReceiptStore) {
     return this.blobs.dataDir === store.dataDir && (!receipts || receipts === this.receipts);

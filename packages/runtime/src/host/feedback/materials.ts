@@ -48,6 +48,7 @@ export function projectMaterials(
   const ports = sourcePorts(Object.keys(sources), grant?.ports ?? []);
   if (input.partition !== 'development' || input.attemptId !== verification.attemptId)
     throw new Error('Missing development verification');
+  if (archive.deployment === 'unisolated') throw new Error('Feedback requires standard evidence');
   const verifier = archive.attempt(verification.attemptId);
   const producer = archive.attempt(candidate.attemptId);
   const artifact = producer.output(candidate.port);

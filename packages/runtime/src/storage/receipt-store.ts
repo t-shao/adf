@@ -42,6 +42,7 @@ export class TaskBindingConflict extends Error {
 
 const applicationId = 0x41444652; // ADFR
 const schemaVersion = 1;
+const workerDeploymentKey = computeCanonicalDigest(['adf.worker-deployment/v1']);
 
 /** Only 'new' may submit. 'pending' and 'unknown' require reconciliation. */
 export class ReceiptStore implements ExternalExecutionStore {
@@ -130,6 +131,30 @@ export class ReceiptStore implements ExternalExecutionStore {
       .prepare('SELECT descriptor FROM artifact_index WHERE pointer=?')
       .get(pointer);
     return typeof row?.descriptor === 'string' ? row.descriptor : undefined;
+  }
+
+  // An empty SDK store may be inspected before its first worker. Never attribute
+  // existing tasks to a deployment that was not pinned when they were claimed.
+  checkWorkerDeployment(deployment: string | undefined, initialize = false) {
+    const check = () => {
+      const pinned = this.artifactDescriptor(workerDeploymentKey);
+      if (pinned === deployment) return;
+      if (
+        !deployment ||
+        pinned !== undefined ||
+        this.#db.prepare('SELECT 1 FROM task_receipts LIMIT 1').get()
+      )
+        throw new Error('Worker deployment receipt mismatch');
+      if (initialize) this.#indexArtifact(workerDeploymentKey, deployment);
+    };
+    if (initialize && deployment) this.#atomic(check);
+    else check();
+  }
+
+  workflowManifest(runId: string, initialDigest?: string) {
+    const key = computeCanonicalDigest(['adf.memory-run/v1', runId]);
+    if (initialDigest !== undefined) this.recordArtifact(key, initialDigest);
+    return this.artifactDescriptor(key);
   }
 
   contextDescriptor(runId: string, attemptId: string, binding: string) {
