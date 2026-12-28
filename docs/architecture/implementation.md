@@ -21,10 +21,11 @@
 
 | 要查的问题 | 实现入口 | 职责 |
 |---|---|---|
-| 请求从哪里进入 | [CLI 分流](../../packages/cli/src/entry.ts) · [stdio](../../packages/cli/src/stdio.ts) · [Inspector](../../packages/cli/src/web/inspector.ts) | CLI 启动模板，Python 经 [stdio 协议](../../packages/protocol/src/index.ts)选择登记的 profile，Inspector 查看和控制已有运行 |
-| 谁能授予权限 | [Workflow Host](../../packages/cli/src/workflow-host.ts) · [HostPolicy](../../packages/runtime/src/policy.ts) | 固定输入与程序，核对节点、审批、取消和恢复 |
+| 请求从哪里进入 | [CLI 分流](../../packages/cli/src/entry.ts) · [stdio](../../packages/cli/src/stdio.ts) · [工作台](../../packages/cli/src/web/workbench.ts) · [工作流预览](../../packages/cli/src/web/workflows.ts) · [Inspector](../../packages/cli/src/web/inspector.ts) | CLI 启动模板或外部图，Python 经 [stdio 协议](../../packages/protocol/src/index.ts)选择登记的 profile，工作台与 Inspector 提供图预览、路径回放、逐轮对比与受控操作 |
+| 谁能授予权限 | [Workflow Host](../../packages/cli/src/workflow-host.ts) · [外部图登记](../../packages/cli/src/workflows/registration.ts) · [HostPolicy](../../packages/runtime/src/policy.ts) | 固定输入、程序与已登记工作流版本，核对节点摘要、审批、取消和恢复 |
 | 哪个节点启动任务 | [工作流操作](../../packages/runtime/src/workflow/worker-operations.ts) · [TaskWorker](../../packages/runtime/src/worker/task-worker.ts) | 将业务端口映射到任务，校验身份、信封与返回产物 |
 | 命令如何执行 | [Compiler](../../packages/runtime/src/compiler.ts) · [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) · [本机后端](../../packages/runtime/src/worker/local-backend.ts) | 编译执行描述，适配工具，监管进程和工作区 |
+| 经验与 RSI 如何闭环 | [项目宿主](../../packages/runtime/src/host/project.ts) · [开发反思](../../packages/runtime/src/host/rsi/reflection.ts) · [假设与分区](../../packages/runtime/src/host/rsi/hypothesis.ts) | 按角色冻结 Memory 快照、消费开发轨迹提出单假设提案、按三分区组织留出对照并管理 `stable` 版本账本 |
 | 证据如何复核 | [Kernel](../../packages/kernel/src/types.ts) · [Experiment](../../packages/experiment/src/evidence.ts) | Kernel 提供零运行时依赖的数据和摘要契约，Experiment 核验归因并应用验收规则 |
 
 **还有两条入口。** [工单导入](../../benchmarks/workflow-ticket-import/langgraph/run.mjs)由 CLI 启动独立脚本，使用专用[任务适配器](../../benchmarks/workflow-ticket-import/langgraph/task-adapter.mjs)和固定夹具。嵌入式 JS/TS 程序可直接组合 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 导出的图工厂与执行组件，自行承担授权、审批和持久化责任。下文的目录结构和命令针对本机模板。
@@ -86,16 +87,16 @@
 
 ![开发反馈分两路复用。Memory 冻结角色目录供按需读取，RSI 提名新资产并单独进行留出验收，经所有者发布后由新运行按摘要选用。](adf-feedback.svg)
 
-- **复用经验。** 模板声明 `memory.topics`，宿主限定项目与主题。运行开始时按角色冻结目录和详情，审批者可查全部内容。Codex 启动时只收到目录，再按 ID 读取详情。可选 Hindsight 辅助检索，本地记录负责核验来源。目录入选、实际读取和反馈写入是三件事，见 [Memory 排查指南](../design/workflow-memory.md#排查记忆是否生效)。
-- **变更资产。** 受信宿主依据开发测量或观察记录提出一份 Prompt 或 Skill 变更。独立留出对照冻结基线与评测条件，若有动态记忆，两侧共享同一只读快照。通过 EvalGate 后仍需所有者明确发布。新运行显式指定当前 `release` 摘要并重新授权，回滚不会改写在途运行。见 [RSI 提案与发布](../design/workflow-rsi.md)。
-- **数据边界。** 留出证据不得进入开发反馈、规划或反思。[GEPA 基准](../../benchmarks/gepa-compiler-prompt/README.md)演示外部提案与独立验收。[OTel](../engineering/tracing.md)只记录观测信号，丢失采样不会改变执行、恢复或判定。
+- **复用经验。** 模板或已登记外部图声明 `memory.topics`，宿主限定项目、主题与评测契约。运行开始时按角色冻结目录和详情，审批者可查全部内容。Codex 启动时只收到目录，再按 ID 读取详情。可选 Hindsight 辅助检索，本地记录负责核验来源。目录入选、实际读取和反馈写入是三件事，见 [Memory 排查指南](../design/workflow-memory.md#排查记忆是否生效)。
+- **变更资产。** 受信宿主依据开发测量、观察记录或授权的开发轨迹（`ProjectRsi.suggest`）提出针对单个角色的一份 Prompt 或 Skill 文本变更。严格模式锁定单假设（含 2048 字节改动预算）与 `development / selection / final` 样本三分区；独立留出对照冻结基线与评测条件，若有动态记忆，两侧共享同一只读快照。通过 EvalGate 或工作流验收规则后仍需所有者明确发布。新运行可显式跟随 `stable` 或锁定历史版本并重新授权，回滚与撤销均不改写在途运行。见 [RSI 提案与发布](../design/workflow-rsi.md)。
+- **数据边界。** 留出证据不得进入开发反馈、规划或反思，验证侧强制关闭轨迹采集。[GEPA 基准](../../benchmarks/gepa-compiler-prompt/README.md)演示外部提案与独立验收。[OTel](../engineering/tracing.md)只记录观测信号，丢失采样不会改变执行、恢复或判定。
 
 ## 四个扩展维度
 
 | 维度 | 目前可用 | 扩展边界与尚存限制 |
 |---|---|---|
-| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。[本机适配表](../../packages/cli/src/templates/registry.ts)登记输入、角色、评测与可导出的轮次证据，[宿主执行入口](../../packages/runtime/src/host/graph-session.ts)供内置适配器与[自定义图](../../packages/runtime/tests/graph-session.test.ts)共用。新增流程从[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs)开始 |
-| 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。模板支持 `shell-exec@1`、`shell-evaluator@1` 和显式授权的 `codex@1`、`agy@1` | AGY 仅支持沙箱内文件输出。内置 Router 未获工作流宿主准入，路由由图处理 |
+| 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。可通过[外部工作流登记](../../packages/cli/src/workflows/registration.ts)（见[示例](../../examples/registered-workflow/README.md)）或[本机适配表](../../packages/cli/src/templates/registry.ts)接入工作台预览、回放与评测；[宿主执行入口](../../packages/runtime/src/host/graph-session.ts)供内置适配器与[自定义图](../../packages/runtime/tests/graph-session.test.ts)共用。最小独立流程可参考[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs) |
+| 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。模板支持 `shell-exec@1`、`shell-evaluator@1` 和显式授权的 `codex@1`、`agy@1` | AGY 仅支持文件输出（`standard` 下位于沙箱内；动态 Memory、人工建议与 RSI 文本资产目前限 Codex）。内置 Router 未获工作流宿主准入，路由由图处理 |
 | 03 Execution Backend | [WorkerPort](../../packages/runtime/src/worker/worker-port.ts) 提供执行、查询、恢复和整次运行取消。[本机后端](../../packages/runtime/src/worker/local-backend.ts) 监管进程与隔离 | 测试队列只验证契约。生产环境只接入本机，容器、远程节点和设备队列仍在规划中 |
 | 04 Evaluation | [Evaluator](../../packages/plugin-sdk/src/types.ts) 测量，宿主发布 EvaluationReport，[EvalGate](../../packages/experiment/src/gate.ts) 作出采纳决定 | 普通流程与[编译器 Prompt 对照](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)共用证据契约。当前生产适配器为 Shell 验证器，通用历史图分叉仍未开放 |
 
@@ -107,7 +108,7 @@
 
 1. **实现插件。** 按 `id@version` 实现 `validateConfig`、纯函数 `compile` 和 `execute`。可选 `dryRun` 只读，`collectResult` 只恢复结果，禁止重新执行。命令参数、输入资产和输出解析留在插件内。Shell 等普通命令由[注册表](../../packages/runtime/src/plugins/registry.ts)直接登记。
 2. **声明 Agent 的宿主适配。** 在[受信适配器目录](../../packages/runtime/src/plugins/agent-adapters.ts)登记插件、模板能力、凭据作用域、工具链探测、隔离启动与清理路径。编译器冻结工具链事实，执行器按同一版本准备进程，取消路径也按该描述清理。已知 Agent 的未知版本拒绝执行。宿主代码随构建发布，工作流无权加载新适配器或传入启动钩子。
-3. **单独授权。** [准入清单](../../packages/runtime/src/host/runner-identities.ts)固定 Runner 版本和允许的 `memory`、`textAssets` 输入。离线评审只读这份声明。宿主仅为获准使用 Memory 且本次已授权的 Agent 绑定 `withMemory` 适配器。[宿主准入规则](../../packages/runtime/src/host/runner-policy.ts)决定哪些版本可以执行和产生可评测候选。`codex@1` 和 `agy@1` 独立准入，授权不可互换。CLI、Inspector 和 stdio 统一按 Runner ID 绑定程序和凭据，见[本机授权与审批](../design/workflow-host.md#agent-授权与审批)。审批身份包含版本，运行清单另绑定路径和文件摘要。
+3. **单独授权。** [准入清单](../../packages/runtime/src/host/runner-identities.ts)固定 Runner 版本和允许的 `memory`、`textAssets` 与 `guidance` 输入。离线评审只读这份声明。宿主仅为获准使用 Memory 且本次已授权的 Agent 绑定 `withMemory` 适配器。[宿主准入规则](../../packages/runtime/src/host/runner-policy.ts)决定哪些版本可以执行和产生可评测候选。`codex@1` 和 `agy@1` 独立准入，授权不可互换。CLI、Inspector 和 stdio 统一按 Runner ID 绑定程序和凭据，见[本机授权与审批](../design/workflow-host.md#agent-授权与审批)。审批身份包含版本，运行清单另绑定路径和文件摘要。
 
 嵌入运行时使用 `new Compiler(registry, blobs, { toolchains: { codex: { executables: [path] } } })`。每个适配器的 `bind` 独立创建探测与启动函数，工具链只接受显式配置的程序。策略与 Git 验证器分别通过 `policy`、`gitVerifier` 选项传入。启动 Agent 时，TaskWorker 另需 `RunnerGrants` 中按 ID 绑定的程序，例如 `{ agy: { executable: path } }`。Shell 与评测器仍需通过宿主节点准入。
 
