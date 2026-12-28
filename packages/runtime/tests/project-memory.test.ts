@@ -20,6 +20,7 @@ import {
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { FeedbackLedger } from '../src/host/feedback/ledger.js';
 import {
   type AsyncMemoryProvider,
   BlobStore,
@@ -49,6 +50,14 @@ const agent: ExecStepNode = {
 };
 const node = withMemory(agent, { topics: ['arm64', 'matrix'] });
 const scope = { workflow: 'compiler-opt', role: 'generate', topics: ['matrix', 'arm64'] };
+const evaluationSources = [
+  {
+    workflow: scope.workflow,
+    role: scope.role,
+    ports: ['candidate'],
+    includeEvaluation: true as const,
+  },
+];
 const first: MemoryObservation = {
   ...scope,
   partition: 'development',
@@ -104,6 +113,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
+});
+
+it('excludes every frozen development EvalSpec from holdouts without feedback', async () => {
+  const project = open();
+  const specs = [digest('first evaluator'), digest('second evaluator')];
+  const input = { ...request, evalSpecDigests: [...specs, specs[0]!] };
+  const frozen = await project.freeze(input, blobs);
+  expect((await project.freeze(input, blobs)).manifest).toStrictEqual(frozen.manifest);
+  expect(frozen.manifest).not.toHaveProperty('evalSpecDigests');
+  expect(frozen.status().generate?.entries).toBe(0);
+  await expect(
+    project.freeze({ ...input, evalSpecDigests: [digest('unused'), 'invalid'] }, blobs),
+  ).rejects.toThrow(/Invalid memory run/);
+  const ledger = new FeedbackLedger(owner, true);
+  try {
+    for (const spec of specs) expect(ledger.overlaps([digest('fresh task')], [spec])).toBe(true);
+    expect(ledger.overlaps([digest('fresh task')], [digest('unused')])).toBe(false);
+  } finally {
+    ledger.close();
+  }
 });
 
 it('inherits a catalog without re-querying, isolates feedback and refuses a retracted source on new branches', async () => {
@@ -283,7 +312,12 @@ it('reopens a live backup with withdrawals and frozen runs but refuses a newer w
 });
 
 it('binds strategy evidence to the owner allowlist and excludes revoked sources on the next run', async () => {
-  const policy = { ...owner, strategyMetrics: ['unroll', 'neon'], allowExport: true };
+  const policy = {
+    ...owner,
+    sources: evaluationSources,
+    strategyMetrics: ['unroll', 'neon'],
+    allowExport: true,
+  };
   const project = open(policy, provider);
   const implementation = {
     candidateDigest: digest('candidate'),
@@ -291,14 +325,31 @@ it('binds strategy evidence to the owner allowlist and excludes revoked sources 
     generatorEnvelopeDigest: digest('generator'),
     strategies: ['unroll', 'neon'],
   };
-  const evidence = { ...first, implementation, attemptId: 'evaluation' };
+  const contractDigest = digest('registered workflow');
+  const selection = { ...scope, contractDigest };
+  const run = { ...request, contractDigest };
+  const evidence = { ...first, contractDigest, implementation, attemptId: 'evaluation' };
   for (const strategyMetrics of [[], ['a', 'a'], ['free text'], ['adf.strategy.unroll']]) {
     expect(() => open({ ...owner, strategyMetrics })).toThrow(/strategy/);
   }
   const restricted = open({ ...policy, strategyMetrics: ['neon'] }, provider);
   await expect(restricted.observe(evidence)).rejects.toThrow(/strategy/);
   await expect(open().observe(evidence)).rejects.toThrow(/strategy/);
-  await expect(project.observe({ ...first, implementation })).rejects.toThrow(/attribution/);
+  const ungranted = open({ ...owner, strategyMetrics: policy.strategyMetrics });
+  await expect(ungranted.observe(evidence)).rejects.toThrow(/strategy/);
+  const portOnly = open({
+    ...owner,
+    sources: [{ workflow: scope.workflow, role: scope.role, ports: ['report'] }],
+    strategyMetrics: policy.strategyMetrics,
+    context: { includeStrategy: true, metrics: ['width'] },
+  });
+  await expect(portOnly.observe(evidence)).rejects.toThrow(/strategy/);
+  expect(
+    (await portOnly.freeze({ ...run, runId: 'port-only' }, blobs)).evaluationPolicy(scope.role),
+  ).toStrictEqual({ context: undefined, strategyMetrics: undefined });
+  await expect(project.observe({ ...first, contractDigest, implementation })).rejects.toThrow(
+    /attribution/,
+  );
   const measurement = {
     hardPassed: true,
     metric: 'speedup',
@@ -319,30 +370,44 @@ it('binds strategy evidence to the owner allowlist and excludes revoked sources 
   }
   expect(provider.retain).not.toHaveBeenCalled();
   const id = await project.observe(evidence);
-  const plain = await project.observe({ ...first, runId: 'another', fact: 'plain result' });
-  expect(project.exportDevelopment(scope).documents[1]).toMatchObject({
+  const plain = await project.observe({
+    ...first,
+    contractDigest,
+    runId: 'another',
+    fact: 'plain result',
+  });
+  expect(project.exportDevelopment(selection).documents[1]).toMatchObject({
     id,
     document: { implementation: { ...implementation, strategies: ['neon', 'unroll'] } },
   });
   provider.recall.mockResolvedValue([
     { text: 'Use both.', sources: [id, plain], uncertainty: 'unknown' },
   ]);
-  const original = await project.freeze(request, blobs);
+  const original = await project.freeze(run, blobs);
   expect(original.preview('generate')).toContain('Use both.');
-  expect(original.strategyMetrics).toEqual(['neon', 'unroll']);
-  expect(() => restricted.resume(request, original.manifest, blobs)).toThrow(/manifest/);
-  await expect(restricted.freeze(request, blobs)).rejects.toThrow(/binding/);
-  const next = await restricted.freeze({ ...request, runId: 'restricted' }, blobs);
+  expect(original.evaluationPolicy(scope.role).strategyMetrics).toEqual(['neon', 'unroll']);
+  expect(() => restricted.resume(run, original.manifest, blobs)).toThrow(/manifest/);
+  await expect(restricted.freeze(run, blobs)).rejects.toThrow(/binding/);
+  const next = await restricted.freeze({ ...run, runId: 'restricted' }, blobs);
   expect(next.preview('generate')).not.toContain('Use both.');
   expect(next.preview('generate')).not.toContain(id);
   expect(next.preview('generate')).toContain(plain);
-  expect(restricted.exportDevelopment(scope).documents.map(item => item.id)).toEqual([plain]);
+  expect(restricted.exportDevelopment(selection).documents.map(item => item.id)).toEqual([plain]);
   expect(
     open()
-      .exportDevelopment(scope)
+      .exportDevelopment(selection)
       .documents.map(item => item.id),
   ).toEqual([plain]);
   expect(original.preview('generate')).toContain(id);
+  expect(ungranted.exportDevelopment(selection).documents.map(item => item.id)).toEqual([plain]);
+  const revoked = await ungranted.freeze({ ...run, runId: 'revoked' }, blobs);
+  expect(revoked.evaluationPolicy(scope.role).strategyMetrics).toBeUndefined();
+  expect(revoked.preview(scope.role)).not.toContain(id);
+  const other = await project.freeze(
+    { ...run, runId: 'other-contract', contractDigest: digest('other workflow') },
+    blobs,
+  );
+  expect(other.status().generate?.entries).toBe(0);
 });
 
 it('deduplicates event replay, rejects changes, applies explicit corrections and retains original provenance', async () => {
@@ -871,7 +936,10 @@ it('rechecks withdrawn sources after provider I/O without admitting newer feedba
 
 it('keeps a proposal distinct from measured facts, freezes it for Recall and respects narrower grants', async () => {
   const context = { includeStrategy: true as const, metrics: ['width', 'rows'] };
-  const project = open({ ...owner, context, allowExport: true }, provider);
+  const project = open(
+    { ...owner, sources: evaluationSources, context, allowExport: true },
+    provider,
+  );
   const observation = {
     ...first,
     attemptId: 'evaluate',
@@ -900,8 +968,12 @@ it('keeps a proposal distinct from measured facts, freezes it for Recall and res
 
   for (const limited of [
     owner,
-    { ...owner, context: { metrics: ['width'] } },
-    { ...owner, context: { includeStrategy: true as const, metrics: ['rows'] } },
+    { ...owner, sources: evaluationSources, context: { metrics: ['width'] } },
+    {
+      ...owner,
+      sources: evaluationSources,
+      context: { includeStrategy: true as const, metrics: ['rows'] },
+    },
   ]) {
     const reader = open(limited);
     expect(() => reader.inspect(id)).toThrow();
@@ -924,7 +996,12 @@ it('keeps a proposal distinct from measured facts, freezes it for Recall and res
 
 it('rejects unauthorized or ill-formed context before exporting anything', async () => {
   const project = open(
-    { ...owner, allowExport: true, context: { includeStrategy: true, metrics: ['width'] } },
+    {
+      ...owner,
+      sources: evaluationSources,
+      allowExport: true,
+      context: { includeStrategy: true, metrics: ['width'] },
+    },
     provider,
   );
   const input = { ...first, attemptId: 'evaluation', evalSpecDigest: digest('spec') };
@@ -990,6 +1067,7 @@ it('groups Hindsight strategy comparisons by workload but recalls across related
   });
   const project = open({
     ...owner,
+    sources: evaluationSources,
     strategyMetrics: ['unroll', 'neon'],
     allowExport: true,
     hindsight: { baseUrl: 'http://127.0.0.1:8888', recallHint: '适用场景' },
@@ -1056,7 +1134,11 @@ it('keeps a cross-input update only with confirmed comparable evidence and prese
   const policy = { ...owner, allowExport: true, hindsight: options };
   expect(() => open(policy)).toThrow(/context metrics/);
   expect(() => open({ ...policy, context: { includeStrategy: true } })).toThrow(/context metrics/);
-  const configured = { ...policy, context: { metrics: ['columns', 'rows'] } };
+  const configured = {
+    ...policy,
+    sources: evaluationSources,
+    context: { metrics: ['columns', 'rows'] },
+  };
   const project = open(configured);
   const writes: { tags: string[]; observation_scopes: string[][] | string }[] = [];
   const operation = 'd5dae98e-0fe1-4bcb-8872-409d9240cdef';

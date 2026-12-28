@@ -19,7 +19,7 @@ function run(id: number, extra: Partial<RunSummary> = {}): RunSummary {
 }
 
 const first = run(1);
-const state = run(2, { origin: { parent: '1', round: 2, mode: 'state', offset: 2 } });
+const state = run(2, { origin: { parent: '1', round: 2, mode: 'artifact', offset: 0 } });
 const artifact = run(3, { origin: { parent: '1', round: 1, mode: 'artifact', offset: 0 } });
 const restart = run(4, { rerunOf: '2' });
 const independent = run(5, { metadata: { task: 0, plan: 'B' } });
@@ -38,7 +38,7 @@ it('only draws explicit edges, keeping grouped peers independent and siblings in
   ]);
   expect(rows.map(row => row.label)).toEqual([
     'A',
-    '第 2 轮 · 延续状态',
+    '第 2 轮 · 从方案开始',
     '重跑',
     '第 1 轮 · 从方案开始',
     'B',

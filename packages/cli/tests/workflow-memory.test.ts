@@ -5,18 +5,18 @@ import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
 import { loadHostPolicy, MemoryHost } from '@adf/runtime/host';
 import { expect, it } from 'vitest';
+import { bugTriageExecutionNodes } from '../../../examples/bug-triage/workflow.mjs';
+import { compilerOptExecution } from '../../../examples/compiler-opt/workflow.mjs';
 import { syntheticHoldout, syntheticPair } from '../../runtime/tests/fixtures/rsi.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
-import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { generatorNode } from '../src/templates/workflow.js';
 import { inspectorSnapshot } from '../src/web/inspector.js';
 import { readCatalog } from '../src/web/ui/approval.js';
 import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
 import { Workspace } from '../src/workspace.js';
-
 import { copy, fixture, topics } from './memory-fixture.js';
+import { sampleConfig, sampleScope, sampleSplit, workflows } from './sample-workflows.js';
 
 it('[os-agent] requires a separate node grant and keeps the approved Skill across rollback', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-rsi-cli-'));
@@ -34,14 +34,24 @@ esac
 `,
     );
     const { diagnose } = bugTriageExecutionNodes(workflow, new TemplateAssets({}));
-    const scope = { workflow: workflow.template, role: 'diagnose', topics };
-    const target = { workflow: scope.workflow, role: scope.role, node: diagnose };
+    const scope = {
+      workflow: workflow.template,
+      role: 'diagnose',
+      topics,
+      ...sampleScope(config, options),
+    };
+    const target = {
+      workflow: scope.workflow,
+      role: scope.role,
+      node: diagnose,
+      ...sampleScope(config, options),
+    };
     const skill =
       '---\nname: parse-input\ndescription: Token checks\n---\nCheck the failing token first.';
     const decision = { owner: 'synthetic-owner', reason: 'Check pinned revision' };
     const project = MemoryHost.open(policy.memory);
     try {
-      await project.observe({
+      const evidence = await project.observe({
         ...scope,
         partition: 'development',
         runId: 'prior',
@@ -54,6 +64,15 @@ esac
       const draft = rsi.propose({
         target,
         topics,
+        hypothesis: {
+          mechanism: 'Check token offset',
+          prediction: 'Find the first failure',
+          guard: 'Preserve valid tokens',
+          coordination: 'Review the skill and its token-offset reference together.',
+          evidence: [evidence],
+          asset: { kind: 'skill', id: 'parse-input', references: ['references/tokens.md'] },
+        },
+        split: sampleSplit(digest('token'), syntheticHoldout().taskDigest),
         basis: 'observations',
         summary: 'Check the failing token',
         change: {
@@ -67,13 +86,17 @@ esac
       const put = (release: string | { version: string }) =>
         writeFileSync(
           config,
-          JSON.stringify({ ...workflow, diagnose: { ...workflow.diagnose, release } }),
+          JSON.stringify(
+            sampleConfig({ ...workflow, diagnose: { ...workflow.diagnose, release } }),
+          ),
         );
       const start = (name: string) =>
         executeWorkflowHost({ ...options, dataDir: join(root, name), config, action: 'run' });
       put(draft.id);
       await expect(start('draft')).rejects.toThrow(/inactive/);
-      const review = rsi.review(draft.id, [syntheticPair(draft.tests[0]!)]);
+      const test = draft.tests[0]!;
+      const pair = await rsi.runTrial(draft.id, test.taskDigest, async () => syntheticPair(test));
+      const review = rsi.review(draft.id, [pair]);
       const release = rsi.publish(review.id, decision);
       put(release.id);
       await expect(start('no-grant')).rejects.toThrow(/absent from the host policy/);
@@ -170,7 +193,7 @@ esac
         decision: 'approve',
         approval: waiting.approval!.id!,
       });
-      expect(next.approval?.diagnosis).toBeDefined();
+      expect(next.approval?.artifact).toBeDefined();
       expect(next.releases).toEqual(waiting.releases);
     } finally {
       project.close();
@@ -186,10 +209,16 @@ it('[os-agent] follows a stable release on new tasks and checks the frozen autho
   const project = MemoryHost.open(policy.memory);
   try {
     const { diagnose } = bugTriageExecutionNodes(workflow, new TemplateAssets({}));
-    const target = { workflow: workflow.template, role: 'diagnose', node: diagnose };
-    await project.observe({
+    const target = {
+      workflow: workflow.template,
+      role: 'diagnose',
+      node: diagnose,
+      ...sampleScope(config, options),
+    };
+    const evidence = await project.observe({
       partition: 'development',
       workflow: target.workflow,
+      ...sampleScope(config, options),
       role: target.role,
       topics,
       runId: 'prior',
@@ -202,12 +231,23 @@ it('[os-agent] follows a stable release on new tasks and checks the frozen autho
     const draft = rsi.propose({
       target,
       topics,
+      hypothesis: {
+        mechanism: 'Locate file',
+        prediction: 'Find the token',
+        guard: 'Preserve valid tokens',
+        evidence: [evidence],
+        asset: { kind: 'prompt', id: 'diagnose-prompt' },
+      },
+      original: workflow.diagnose.prompt,
+      split: sampleSplit(digest('prior'), syntheticHoldout().taskDigest),
       basis: 'observations',
       summary: 'locate the file',
       change: { kind: 'prompt', text: 'Locate the file.' },
       holdouts: [syntheticHoldout()],
     });
-    const review = rsi.review(draft.id, [syntheticPair(draft.tests[0]!)]);
+    const test = draft.tests[0]!;
+    const pair = await rsi.runTrial(draft.id, test.taskDigest, async () => syntheticPair(test));
+    const review = rsi.review(draft.id, [pair]);
     const decision = { owner: 'fixture', reason: 'explicit release' };
     const release = rsi.publish(review.id, decision);
     policy.trustedExecution.push({
@@ -217,7 +257,9 @@ it('[os-agent] follows a stable release on new tasks and checks the frozen autho
     writeFileSync(options.policyPath, JSON.stringify(policy));
     writeFileSync(
       config,
-      JSON.stringify({ ...workflow, diagnose: { ...workflow.diagnose, release: 'stable' } }),
+      JSON.stringify(
+        sampleConfig({ ...workflow, diagnose: { ...workflow.diagnose, release: 'stable' } }),
+      ),
     );
     const registry = join(root, 'registry.json');
     writeFileSync(
@@ -226,7 +268,7 @@ it('[os-agent] follows a stable release on new tasks and checks the frozen autho
         repair: { config, policy: options.policyPath, runners: options.runners, task: {} },
       }),
     );
-    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const workspace = new Workspace(join(root, 'state'), registry, true, workflows);
     const submit = (key: string) => workspace.write(writer => writer.submit('repair', key));
     const original = await submit('a');
     expect(original.status.approval?.value).toMatchObject({ prompt: 'Locate the file.' });
@@ -318,7 +360,7 @@ it('[os-agent] pins all bug-triage roles across approvals, records verification 
   try {
     const { options, policy, config } = fixture(root);
     const { memory } = policy;
-    const scope = { workflow: 'bug-triage', role: 'fix', topics };
+    const scope = { workflow: 'bug-triage', role: 'fix', topics, ...sampleScope(config, options) };
     const fact = {
       ...scope,
       partition: 'development' as const,
@@ -359,13 +401,13 @@ it('[os-agent] pins all bug-triage roles across approvals, records verification 
     expect(granted.catalog).not.toMatch(/details-only|concurrent/);
     expect(granted.entries[0].text).toBe('details-only');
     expect(granted.digest).toEqual(before.memory?.roles.fix?.digest);
-    // Lose the project only after approval. The verifier receipt precedes feedback and graph commit.
+    // Lose the project only after approval. The verifier receipt and graph commit precede feedback.
     renameSync(memory.directory, unavailable);
     const replacement = MemoryHost.open(memory);
     replacement.close();
     await expect(approve(fix.approval!.id!)).rejects.toThrow(/Missing frozen memory run/);
     const stopped = await executeWorkflowHost({ ...options, action: 'status' });
-    expect(stopped.status).toBe('pending');
+    expect(stopped.status).toBe('verified');
     expect(stopped.executions.entries).toEqual([
       'completed',
       'completed',
@@ -431,7 +473,7 @@ it('[os-agent] pins all bug-triage roles across approvals, records verification 
 }, 45000);
 
 it.each([
-  [1, 'budget_exhausted', 1],
+  [1, 'rejected', 1],
   [2, 'aborted', 0],
 ] as const)(
   '[os-agent] distinguishes rejection from verifier failure on exit %i',
@@ -442,7 +484,12 @@ it.each([
         executable: hostPython(),
         args: ['-c', `raise SystemExit(${code})`, '{{input.candidate}}'],
       });
-      const scope = { workflow: 'bug-triage', role: 'fix', topics };
+      const scope = {
+        workflow: 'bug-triage',
+        role: 'fix',
+        topics,
+        ...sampleScope(config, options),
+      };
       const project = MemoryHost.open(policy.memory);
       try {
         await project.observe({
@@ -496,7 +543,10 @@ async function compilerArchive(originals: boolean) {
       directory: join(root, 'project'),
       topics,
       strategyMetrics: ['trim-newline'],
-      ...(originals && { sources: [{ workflow: 'compiler-opt', role: 'generate', ports }] }),
+      sources: [
+        { workflow: 'compiler-opt', role: 'generate', ports, includeEvaluation: true as const },
+      ],
+      context: { metrics: ['size'] },
     };
     writeFileSync(
       executable,
@@ -550,7 +600,7 @@ result.write_text(json.dumps({
     };
     const steps = compilerOptExecution(workflow, new TemplateAssets({}));
     const nodes = [steps.prepareBaseline, steps.generate, steps.evaluate, steps.consumeWinner];
-    writeFileSync(config, JSON.stringify(workflow));
+    writeFileSync(config, JSON.stringify(sampleConfig(workflow)));
     writeFileSync(
       policyPath,
       JSON.stringify({
@@ -561,6 +611,7 @@ result.write_text(json.dumps({
       }),
     );
     const options = {
+      workflows,
       policyPath,
       runners: { codex: { executable } },
       dataDir: join(root, 'first'),
@@ -575,41 +626,58 @@ result.write_text(json.dumps({
     expect(midway.status).toBe('waiting_approval');
     expect(midway.memory).toEqual(initial.memory);
     const concurrent = await start('concurrent');
-    expect(concurrent.memory?.roles.generate?.entries).toBe(1);
-    expect(JSON.stringify(concurrent.approval?.value)).toContain('size=7');
-    const memoryPreview = concurrent.approval!.value as { memories: string[] };
-    const catalog = JSON.parse(memoryPreview.memories[0]!);
-    expect(JSON.stringify(catalog.entries)).not.toMatch(/verifier text|Try trimming|unapproved/);
-    if (originals) {
-      expect(catalog.catalog).toContain('M1.R2 report');
-      expect(catalog.catalog).not.toContain('Try trimming');
-      expect(catalog.materials).toMatchObject({
-        'M1.R1': { port: 'candidate', text: 'parsed\n' },
-        'M1.R2': { port: 'report', text: expect.any(String) },
-        'M1.R3': { port: 'strategy', text: 'Try trimming a newline.' },
-      });
-      expect(JSON.parse(catalog.materials['M1.R2'].text)).toMatchObject({ metrics: { size: 7 } });
-      expect(catalog.materials['M1.R2'].digest).toBe(catalog.entries[0].sources[0].reportDigest);
-    } else {
-      expect(catalog.materials).toBeUndefined();
-      expect(JSON.stringify(concurrent.approval?.value)).not.toContain('verifier text');
-    }
+    expect(concurrent.memory?.roles.generate?.entries).toBe(0);
+    expect(midway.memoryActivity?.roles.generate?.feedback ?? 0).toBe(0);
     const done = await approve(midway.approval!.id!);
-    expect(done.status).toBe('budget_exhausted');
+    expect(done.status).toBe('verified');
     expect(done.memory).toEqual(initial.memory);
     expect(done.memoryActivity?.roles.generate?.feedback).toBe(2);
-    expect(done).toMatchObject({
-      winner: { score: 6, candidate: { memoryDigest: initial.memory?.roles.generate?.digest } },
-    });
+    expect(done).toMatchObject({ delivery: { metrics: { size: 6 } } });
     expect(await executeWorkflowHost({ ...options, action: 'resume' })).toEqual(done);
     const next = await start('next');
     expect(next.memory?.roles.generate?.entries).toBe(2);
-    expect(JSON.stringify(next.approval?.value)).toContain('trim-newline');
+
+    const memoryPreview = next.approval!.value as { memories: string[] };
+    const catalog = JSON.parse(memoryPreview.memories[0]!);
+    expect(JSON.stringify(catalog.entries)).not.toMatch(/verifier text|Try trimming|unapproved/);
+    expect(catalog.entries).toEqual(
+      expect.arrayContaining([expect.objectContaining({ context: { metrics: { size: 7 } } })]),
+    );
+    if (originals) {
+      const index = catalog.entries.findIndex(
+        (item: { context?: { metrics?: { size?: number } } }) => item.context?.metrics?.size === 7,
+      );
+      const key = `M${index + 1}`;
+      expect(catalog.catalog).toContain(`${key}.R2 report`);
+      expect(catalog.catalog).not.toContain('Try trimming');
+      expect(catalog.materials).toMatchObject({
+        [`${key}.R1`]: { port: 'candidate', text: 'parsed\n' },
+        [`${key}.R2`]: { port: 'report', text: expect.any(String) },
+        [`${key}.R3`]: { port: 'strategy', text: 'Try trimming a newline.' },
+      });
+      expect(JSON.parse(catalog.materials[`${key}.R2`].text)).toMatchObject({
+        metrics: { size: 7 },
+      });
+      expect(catalog.materials[`${key}.R2`].digest).toBe(
+        catalog.entries[index].sources[0].reportDigest,
+      );
+    } else {
+      expect(catalog.materials).toBeUndefined();
+      expect(JSON.stringify(next.approval?.value)).not.toContain('verifier text');
+    }
+    expect(catalog.catalog).toContain('trim-newline');
+    expect(catalog.entries).toContainEqual(
+      expect.objectContaining({
+        text: expect.stringContaining('Strategies detected: trim-newline.'),
+        context: { metrics: { size: 6 } },
+      }),
+    );
     if (!originals) expect(JSON.stringify(next.approval?.value)).not.toContain('unapproved');
     const project = MemoryHost.open(memory);
     try {
       const facts = project.exportDevelopment({
         workflow: 'compiler-opt',
+        ...sampleScope(config, options),
         role: 'generate',
         topics,
       });

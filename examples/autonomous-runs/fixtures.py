@@ -65,13 +65,15 @@ def register_repair(cli, registry):
     agent = {"runner": "codex", "executable": executable, "memory": {"topics": ["lexer"]}}
     ports = ["reproduction", "regression"]
     config = {
-        "template": "bug-triage", "budget": {"maxIterations": 2},
+        "template": "bug-triage", "revision": "v1", "budget": {"maxIterations": 2},
+        "parameters": {
         "reproduce": {"executable": PYTHON, "args": ["-I", "-c", code, "reproduce"]},
         "diagnose": dict(agent, prompt="根据复现样例解释标识符解析错误。"),
         "fix": dict(agent, prompt="按诊断修正标识符规则，保留合法输入。", strategy=True,
                     memory={"topics": ["lexer"], "sources": ports}),
         "verify": {"executable": PYTHON, "regression": True,
                    "args": ["-I", "-c", code, "verify", "{{output.regression}}"]},
+        },
     }
     task = {
         "inputs": {"pattern": {"kind": "text", "entry": True}},
@@ -89,12 +91,12 @@ def register_learning(cli, registry):
     config = json.loads((root / "opt.json").read_text())
     config["budget"]["maxIterations"] = 1
     ports = ["strategy", "candidate", "report"]
-    config["generator"] = {
+    config["parameters"]["generator"] = {
         "runner": "codex", "executable": executable, "strategy": True,
         "prompt": "只检查程序开头，删除一组不改变栈顶值的加零或乘一操作。",
         "memory": {"topics": ["peephole"], "sources": ports},
     }
-    config["evalSpec"]["referenceOutput"] = {"text": "measure-identity"}
+    config["parameters"]["evalSpec"]["referenceOutput"] = {"text": "measure-identity"}
     task = json.loads(registry.read_text())["bytecode"]["task"]
     task.pop("explore")
     task["autonomous"] = ["generate"]
@@ -102,10 +104,10 @@ def register_learning(cli, registry):
     register(cli, registry, "learn", "恒等运算消除", config, task, executable,
              "peephole", strategies=["identity"],
              sources=[{"workflow": "compiler-opt", "role": "generate", "ports": ports,
-                       "includeCounterexample": True}])
+                       "includeCounterexample": True, "includeEvaluation": True}])
     for name, source in [("expand", "x 7 + 0 +"), ("preserve", "x 1 * 6 +")]:
         config["input"] = {"text": source}
-        config["evalSpec"]["referenceOutput"] = {"text": source}
+        config["parameters"]["evalSpec"]["referenceOutput"] = {"text": source}
         write(root / f"{name}.json", config)
 
 
@@ -114,7 +116,7 @@ def register_follower(cli, registry, owner, validation_nodes):
     root = registry.parent
     profiles = json.loads(registry.read_text())
     config = json.loads((root / "learn.json").read_text())
-    config["generator"]["release"] = "stable"
+    config["parameters"]["generator"]["release"] = "stable"
     write(root / "stable.json", config)
     grants = list(owner["trustedExecution"])
     for node in validation_nodes:

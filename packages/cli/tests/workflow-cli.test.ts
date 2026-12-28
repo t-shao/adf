@@ -19,10 +19,11 @@ import { computeCanonicalDigest } from '@adf/kernel';
 import { BlobStore, hostPython } from '@adf/runtime';
 import { FileLock } from '@adf/runtime/host';
 import { expect, it } from 'vitest';
+import { bugTriageExecutionNodes } from '../../../examples/bug-triage/workflow.mjs';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
+import { sampleConfig } from './sample-workflows.js';
 
-const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+const cli = fileURLToPath(new URL('../../../examples/bug-triage/host.mjs', import.meta.url));
 // A successful default CLI run must not even load the old Driver or Inspector.
 const guard = Buffer.from(`
   import { registerHooks } from 'node:module';
@@ -111,7 +112,7 @@ async function decideInBrowser(state: string, policy: string, approval: string, 
     });
     expect(stateBefore.review.approval).toBe(approval);
     const diagnosis = await fetch(
-      `${address.origin}/api/workflow/artifact/${stateBefore.review.diagnosis}`,
+      `${address.origin}/api/workflow/artifact/${stateBefore.review.artifact}`,
       { headers },
     );
     expect(await diagnosis.text()).toBe('bad');
@@ -156,7 +157,7 @@ async function decideInBrowser(state: string, policy: string, approval: string, 
     expect(stateAfter).not.toHaveProperty('review');
     expect(
       (
-        await fetch(`${address.origin}/api/workflow/artifact/${stateBefore.review.diagnosis}`, {
+        await fetch(`${address.origin}/api/workflow/artifact/${stateBefore.review.artifact}`, {
           headers,
         })
       ).status,
@@ -294,11 +295,11 @@ it('runs the workflow host CLI without IR, approves or rejects the exact pending
         ],
       },
     };
-    writeFileSync(path, JSON.stringify(yaml));
+    writeFileSync(path, JSON.stringify(sampleConfig(yaml)));
     const slowPath = join(root, 'slow.yaml');
     const slow = structuredClone(yaml);
     slow.fix.command.args[1] = `from pathlib import Path; import subprocess,sys; child=subprocess.Popen([sys.executable,"-c",'from pathlib import Path; import time; Path("started").touch(); time.sleep(12)']); child.wait()`;
-    writeFileSync(slowPath, JSON.stringify(slow));
+    writeFileSync(slowPath, JSON.stringify(sampleConfig(slow)));
     const nodes = [yaml, slow].flatMap(config =>
       Object.values(bugTriageExecutionNodes(config, new TemplateAssets({}))),
     );
@@ -363,8 +364,8 @@ it('runs the workflow host CLI without IR, approves or rejects the exact pending
       expect(result.status).toBe(outcome === 'approve' ? 'verified' : 'rejected');
       expect(json(run(state, 'resume'))).toEqual(result);
       if (outcome === 'approve') {
-        expect(new BlobStore(state).read(result.candidate.digest).toString()).toBe('fixed');
-        await checkBrowserEndpoint(state, policy, result.candidate.digest);
+        expect(new BlobStore(state).read(result.outputs[0].ref.digest).toString()).toBe('fixed');
+        await checkBrowserEndpoint(state, policy, result.outputs[0].ref.digest);
       } else {
         const records = new DatabaseSync(join(state, 'receipts.sqlite'), { readOnly: true });
         try {
@@ -372,7 +373,7 @@ it('runs the workflow host CLI without IR, approves or rejects the exact pending
         } finally {
           records.close();
         }
-        expect(result.candidate).toBeUndefined();
+        expect(result.outputs ?? []).toEqual([]);
       }
     }
     for (const outcome of ['approve', 'reject']) {

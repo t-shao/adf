@@ -11,8 +11,6 @@ export type Phase =
   | 'uncertain'
   | 'completed'
   | 'verified'
-  | 'target_met'
-  | 'budget_exhausted'
   | 'no_valid_candidate'
   | 'rejected'
   | 'aborted'
@@ -31,7 +29,6 @@ export interface RunSummary extends Facts {
   /** Explicit independent restart, never a checkpoint or an artifact parent. */
   rerunOf?: string;
   decisionRecorded?: boolean;
-  stage?: Stage;
   activity?: string;
   limit?: number;
 }
@@ -44,22 +41,8 @@ export interface ReportLink {
   strategy?: NonNullable<RoundEvidence['strategy']>;
 }
 
-export const stages = [
-  'reproduce',
-  'diagnose',
-  'review',
-  'fix',
-  'verify',
-  'prepare',
-  'generate',
-  'evaluate',
-  'select',
-  'consume',
-] as const;
-export type Stage = (typeof stages)[number];
-
 export interface StepEvidence {
-  stage: Stage;
+  stage: string;
   at?: string;
   /** Wall time between adjacent checkpoints, including any wait for a decision. */
   intervalMs?: number;

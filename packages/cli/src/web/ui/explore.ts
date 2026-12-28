@@ -1,5 +1,5 @@
-import { roleName as recipient } from '../../templates/presentation.js';
 import type { Exploration, RoundEvidence, RunDetail } from '../contracts.js';
+import { roleName as recipient } from '../labels.js';
 import { RequestError } from './client.js';
 import { dismiss, show } from './dialogs.js';
 import { button, el } from './elements.js';
@@ -16,12 +16,7 @@ export function explore(
   onQueued: () => void,
 ) {
   if (!run.explore) return;
-  const { modes, maxRounds } = run.explore;
-  const mode = select(
-    '探索方式',
-    modes.map(item => [item, item === 'state' ? '延续当时的状态' : '从当轮方案重新开始'] as const),
-    modes[0]!,
-  );
+  const { maxRounds } = run.explore;
   const budget = el('input');
   budget.type = 'number';
   budget.min = '1';
@@ -52,7 +47,6 @@ export function explore(
       'suggestion-form exploration-form',
       starting.verdict !== 'passed' &&
         el('p', 'warning', '这一轮没有合格结果。新方案仍须独立验证。'),
-      el('label', '', '探索方式', mode),
       info,
       el(
         'label',
@@ -70,13 +64,10 @@ export function explore(
   let key = crypto.randomUUID();
   const edit = () => {
     key = crypto.randomUUID();
-    info.textContent =
-      mode.value === 'state'
-        ? '沿用当时的基线、历史最佳、版本和经验，继续尝试新方案。'
-        : '用当轮方案作为新输入，按当前配置重新准备和验证。';
+    info.textContent = '用当轮方案作为新输入，按当前配置重新准备和验证。';
     error.textContent = '';
   };
-  for (const input of [mode, budget, text, role]) if (input) input.oninput = edit;
+  for (const input of [budget, text, role]) if (input) input.oninput = edit;
   edit();
   async function submit() {
     if (confirm.disabled) return;
@@ -93,12 +84,12 @@ export function explore(
     const draft: Exploration = {
       key,
       round: starting.round,
-      mode: mode.value === 'state' ? 'state' : 'artifact',
+      mode: 'artifact',
       budget: { rounds },
       ...(role && suggestion ? { guidance: { role: role.value, text: suggestion } } : {}),
     };
     const lock = (busy: boolean) => {
-      for (const field of [confirm, mode, budget, text, role]) if (field) field.disabled = busy;
+      for (const field of [confirm, budget, text, role]) if (field) field.disabled = busy;
       confirm.textContent = busy ? '正在提交…' : '开始探索';
     };
     lock(true);

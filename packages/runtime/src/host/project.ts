@@ -124,28 +124,38 @@ export class ProjectMemory {
     return this.ledger.retentionCounts();
   }
 
+  async observeBatch(
+    entries: readonly { observation: MemoryObservation; selection?: ArchiveSelection }[],
+  ) {
+    const prepared = entries.map(({ observation: input, selection }) => ({
+      input,
+      ...(selection && { materials: projectMaterials(this.policy, input, selection) }),
+    }));
+    const records = this.ledger.appendBatch(prepared, this.provider?.id);
+    // External retention and activity only start after the entire batch commits.
+    for (const [index, record] of records.entries()) {
+      await this.publishFeedback(prepared[index]!.input, record, 'fact');
+    }
+  }
+
   private record(input: MemoryObservation, supersedes?: string, selection?: ArchiveSelection) {
     return traceOperation('memory', supersedes ? 'correct' : 'observe', async span => {
-      const { runId, role } = input;
       const materials = selection && projectMaterials(this.policy, input, selection);
-      const { id, state: recorded } = this.ledger.append(
-        input,
-        this.provider?.id,
-        supersedes,
-        materials,
-      );
-      const state = recorded === 'queued' && this.provider ? await this.retain(id) : recorded;
+      const record = this.ledger.append(input, this.provider?.id, supersedes, materials);
+      const state = await this.publishFeedback(input, record, supersedes ? 'correction' : 'fact');
       span.setAttribute('adf.outcome', state);
-      notify(this.observer, {
-        event: 'feedback',
-        runId,
-        role,
-        id,
-        kind: supersedes ? 'correction' : 'fact',
-        state,
-      });
-      return id;
+      return record.id;
     });
+  }
+
+  private async publishFeedback(
+    { runId, role }: MemoryObservation,
+    { id, state: recorded }: ReturnType<FeedbackLedger['append']>,
+    kind: 'fact' | 'correction',
+  ) {
+    const state = recorded === 'queued' && this.provider ? await this.retain(id) : recorded;
+    notify(this.observer, { event: 'feedback', runId, role, id, kind, state });
+    return state;
   }
 
   private async retain(id: string) {
@@ -257,7 +267,12 @@ export class ProjectMemory {
     const request = structuredClone(input);
     const { runId } = request;
     const targets = scopes(request, this.policy);
-    if (request.taskDigest) this.ledger.developmentInput(request.taskDigest, request.sourceDigest);
+    if (request.taskDigest || request.evalSpecDigests?.length)
+      this.ledger.developmentInput(
+        request.taskDigest,
+        request.sourceDigest,
+        request.evalSpecDigests,
+      );
     const binding = digest([targets, this.provider?.id ?? null]);
     let stored = this.ledger.frozen(runId, binding);
     if (!stored) {
@@ -290,9 +305,9 @@ export class ProjectMemory {
       ...(request.contractDigest && { contractDigest: request.contractDigest }),
       snapshots: references,
     };
-    return new MemoryRun(this.policy, request, manifest, blobs, (feedback, selection) =>
-      this.observe(feedback, selection),
-    );
+    return new MemoryRun(this.policy, request, manifest, blobs, {
+      batch: entries => this.observeBatch(entries),
+    });
   }
 
   /** Check the local run and export destination before attaching a writer after restart. */
@@ -316,9 +331,9 @@ export class ProjectMemory {
   }
 
   resume(request: MemoryRunRequest, manifest: MemoryManifest, blobs: BlobStore) {
-    const run = new MemoryRun(this.policy, request, manifest, blobs, (feedback, selection) =>
-      this.observe(feedback, selection),
-    );
+    const run = new MemoryRun(this.policy, request, manifest, blobs, {
+      batch: entries => this.observeBatch(entries),
+    });
     this.assertFrozen(request, manifest);
     return run;
   }

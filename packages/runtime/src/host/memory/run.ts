@@ -32,6 +32,8 @@ export interface MemoryRunRequest {
   readonly taskDigest?: string;
   /** Entry bytes for excluding seen development inputs, never part of Recall. */
   readonly sourceDigest?: string;
+  /** Development exposure only. Never included in the snapshot or Recall. */
+  readonly evalSpecDigests?: readonly string[];
 }
 
 export interface MemoryManifest {
@@ -50,6 +52,8 @@ export function scopes(
   const { project, limits } = policy;
   const { workflow, runId, roles, taskDigest, contractDigest } = request;
   if (
+    (request.evalSpecDigests !== undefined &&
+      (!Array.isArray(request.evalSpecDigests) || !request.evalSpecDigests.every(isDigest))) ||
     !memoryName(workflow) ||
     (contractDigest !== undefined && !isDigest(contractDigest)) ||
     (request.sourceDigest !== undefined && (!isDigest(request.sourceDigest) || !taskDigest)) ||
@@ -87,7 +91,14 @@ function snapshotDeclaration({ topics, sources }: SnapshotScope) {
   return { topics, ...(sources && { sources }) };
 }
 
-type Writer = (observation: MemoryObservation, selection?: ArchiveSelection) => Promise<string>;
+interface Observation {
+  observation: MemoryObservation;
+  selection?: ArchiveSelection;
+}
+
+type Writer =
+  | ((observation: MemoryObservation, selection?: ArchiveSelection) => Promise<string>)
+  | { batch: (entries: readonly Observation[]) => Promise<unknown> };
 
 /** Closed set of references. Restoring and serving Recall never open a provider or project ledger. */
 export class MemoryRun {
@@ -136,12 +147,9 @@ export class MemoryRun {
     return !this.writer;
   }
 
-  get context() {
-    return structuredClone(this.snapshots.get('generate')?.scope.context);
-  }
-
-  get strategyMetrics() {
-    return this.snapshots.get('generate')?.scope.strategyMetrics?.slice() ?? [];
+  evaluationPolicy(role: string) {
+    const { context, strategyMetrics } = this.snapshot(role).scope;
+    return structuredClone({ context, strategyMetrics });
   }
 
   status() {
@@ -237,10 +245,39 @@ export class MemoryRun {
 
   async observe(role: string, feedback: RunFeedback, trial?: ArchiveSelection) {
     if (!this.writer || !this.snapshots.has(role)) return;
+    await this.observeBatch([{ role, feedback, ...(trial && { selection: trial }) }]);
+  }
+
+  async observeBatch(
+    entries: readonly {
+      role: string;
+      feedback: RunFeedback;
+      selection?: ArchiveSelection;
+    }[],
+  ) {
+    if (!this.writer || !entries.length) return;
+    const observations = entries.map(({ role, feedback, selection }) =>
+      this.prepareObservation(role, feedback, selection),
+    );
+    if (typeof this.writer !== 'function') {
+      await this.writer.batch(observations);
+      return;
+    }
+    if (observations.length !== 1) throw new Error('Memory writer requires batch support');
+    const { observation, selection } = observations[0]!;
+    await this.writer(observation, selection);
+  }
+
+  private prepareObservation(
+    role: string,
+    feedback: RunFeedback,
+    trial?: ArchiveSelection,
+  ): Observation {
     if (
       !fields(feedback, [
         'attemptId',
         'trial',
+        'upstream',
         'reportDigest',
         'summary',
         'fact',
@@ -262,8 +299,8 @@ export class MemoryRun {
         : undefined;
     if (selection && !selection.archive.belongsTo(this.blobs))
       throw new Error('Memory sources must belong to this run');
-    await this.writer(
-      {
+    return {
+      observation: {
         ...feedback,
         partition: 'development',
         workflow,
@@ -274,7 +311,7 @@ export class MemoryRun {
         ...(contractDigest && { contractDigest }),
         ...(taskDigest === undefined ? {} : { taskDigest }),
       },
-      selection,
-    );
+      ...(selection && { selection }),
+    };
   }
 }

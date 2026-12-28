@@ -13,6 +13,7 @@ import { RpcFault } from '@adf/protocol';
 import {
   BlobStore,
   deploymentOf,
+  evaluationRunner,
   FileLock,
   type GraphAction,
   linkWorkflowRun,
@@ -29,7 +30,7 @@ import {
   validateRunnerCredentials,
 } from '@adf/runtime/host';
 import type { TaskManifest } from './task-request.js';
-import { isTemplateKind, registeredScope, templateBindings } from './templates/registry.js';
+import { registeredScope, templateBindings } from './templates/registry.js';
 import {
   bindRunners,
   type Descriptor,
@@ -55,6 +56,9 @@ function memoryRequest(
     workflow: workflowId(steps),
     ...registeredScope(steps),
     roles,
+    evalSpecDigests: Object.values(steps.nodes)
+      .filter(node => node.runner.id === evaluationRunner.id)
+      .map(node => String(node.config.evalSpecDigest)),
     taskDigest: task?.inputDigest ?? source.digest,
     sourceDigest: task?.inputs.find(input => input.entry)?.sha256 ?? source.digest,
   };
@@ -65,16 +69,13 @@ async function freezeMemory(
   owner: MemoryPolicy | undefined,
   blobs: BlobStore,
   task?: TaskManifest,
-  inherited?: MemoryManifest,
 ) {
   const request = memoryRequest(descriptor, randomUUID(), task);
   if (!request) return;
   if (!owner) throw new Error('Memory requires an owner policy');
   const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
   try {
-    const run = inherited
-      ? await project.inherit(request, inherited, blobs)
-      : await project.freeze(request, blobs);
+    const run = await project.freeze(request, blobs);
     return run.manifest;
   } finally {
     project.close();
@@ -106,19 +107,23 @@ function restoreMemory(
     blobs,
     readOnly
       ? undefined
-      : async (feedback, selection) => {
-          const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
-          try {
-            project.assertFrozen(request, pinned);
-            const sourceDigest =
-              task?.inputs.find(input => input.entry)?.sha256 ?? descriptor.source.digest;
-            return await project.observe(
-              { ...feedback, manifestDigest, ...(task && { sourceDigest }) },
-              selection,
-            );
-          } finally {
-            project.close();
-          }
+      : {
+          async batch(entries) {
+            const project = MemoryHost.open(owner, undefined, recordMemoryActivity(blobs.dataDir));
+            try {
+              project.assertFrozen(request, pinned);
+              const sourceDigest =
+                task?.inputs.find(input => input.entry)?.sha256 ?? descriptor.source.digest;
+              await project.observeBatch(
+                entries.map(({ observation, selection }) => ({
+                  observation: { ...observation, manifestDigest, ...(task && { sourceDigest }) },
+                  ...(selection && { selection }),
+                })),
+              );
+            } finally {
+              project.close();
+            }
+          },
         },
   );
 }
@@ -248,7 +253,6 @@ async function bindManifest(
       policy.memory,
       blobs,
       request.prepared?.task,
-      request.prepared?.inheritedMemory,
     );
     const manifest = {
       version,
@@ -263,12 +267,12 @@ async function bindManifest(
     writeFileSync(marker, canonicalJson(manifest), { flag: 'wx', mode: 0o600, flush: true });
   }
   const manifest = JSON.parse(readFileSync(marker, 'utf8')) as WorkflowManifest;
+  if (manifest.workflow?.steps?.kind !== 'registered')
+    throw new Error(
+      'Unsupported legacy built-in workflow manifest; reopen with a compatible host version',
+    );
   if (
     manifest.version !== version ||
-    !(
-      isTemplateKind(manifest.workflow?.steps?.kind) ||
-      manifest.workflow?.steps?.kind === 'registered'
-    ) ||
     (request.runId !== undefined && manifest.runId !== request.runId) ||
     manifest.policyDigest !== policyDigest ||
     manifest.deploymentDigest !== scope.deploymentDigest ||
@@ -277,10 +281,8 @@ async function bindManifest(
     throw new Error('Workflow host version or policy changed; refusing to resume');
 
   const { steps } = manifest.workflow;
-  if (steps.kind === 'registered') {
-    if (!request.workflows) throw new RpcFault('stale_conflict', 'Missing workflow registration');
-    request.workflows.resolve(steps.id, steps.revision);
-  }
+  if (!request.workflows) throw new RpcFault('stale_conflict', 'Missing workflow registration');
+  request.workflows.resolve(steps.id, steps.revision);
   return manifest;
 }
 
@@ -300,35 +302,34 @@ export async function openWorkflowDirectory(
 
     const manifest = await bindManifest(request, scope, blobs);
     const { workflow, runId } = manifest;
-    if (!readOnly) linkWorkflowRun(dir, workflow.steps.kind);
+    if (!readOnly) linkWorkflowRun(dir, 'registered');
     const manifestDigest = digest(manifest);
     const graphPath = join(dir, 'graph.sqlite');
     if (readOnly && !existsSync(graphPath)) throw new Error('Graph has not initialized');
     const receipts = new ReceiptStore(receiptPath, action === 'status');
     try {
       const { task } = manifest;
-      const pinned =
-        manifest.deploymentDigest ||
-        manifest.memory ||
-        workflow.releases ||
-        task ||
-        workflow.steps.kind === 'registered';
-      const expected = pinned ? manifestDigest : undefined;
+      const expected = manifestDigest;
       if (receipts.workflowManifest(runId, initial ? expected : undefined) !== expected)
         throw new Error('Workflow memory manifest changed or release pin invalid');
-      if (task && (task.version !== 'adf.task/v1' || task.budget.rounds !== workflow.maxIterations))
+      if (
+        task &&
+        (task.version !== 'adf.task/v1' ||
+          task.budget.rounds !== workflow.maxIterations ||
+          'seed' in task ||
+          (task.origin && task.origin.mode !== 'artifact') ||
+          task.explore?.modes.some(mode => mode !== 'artifact'))
+      )
         throw new Error('Invalid task manifest');
       const checkTask = () => {
         if (!task) {
           const { steps } = workflow;
-          if (steps.kind === 'registered') {
-            const current = registeredTools(steps, sha => blobs.read(sha));
-            if (
-              digest([steps.executables, steps.verifiers ?? null]) !==
-              digest([current.executables, current.verifiers ?? null])
-            )
-              throw new RpcFault('stale_conflict', 'Workflow executable changed');
-          }
+          const current = registeredTools(steps, sha => blobs.read(sha));
+          if (
+            digest([steps.executables, steps.verifiers ?? null]) !==
+            digest([current.executables, current.verifiers ?? null])
+          )
+            throw new RpcFault('stale_conflict', 'Workflow executable changed');
           return;
         }
         if (!request.checkTask)

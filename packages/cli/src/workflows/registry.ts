@@ -1,6 +1,5 @@
 import { RpcFault } from '@adf/protocol';
 import type { TemplateAssets } from '../templates/assets.js';
-import { isTemplateKind } from '../templates/registry.js';
 import {
   type Config,
   choice,
@@ -20,7 +19,6 @@ function checkDefinition(workflow: RegisteredWorkflow) {
   if (
     typeof id !== 'string' ||
     !/^[a-z][a-z0-9_-]{0,62}$/.test(id) ||
-    isTemplateKind(id) ||
     id === 'registered' ||
     typeof revision !== 'string' ||
     !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(revision) ||
@@ -35,11 +33,17 @@ function checkDefinition(workflow: RegisteredWorkflow) {
         workflow.publicRoutes.some(route => typeof route !== 'string')))
   )
     throw new Error('Invalid registered workflow');
-  if (objective) {
+  if (typeof objective !== 'function') checkObjective(objective);
+}
+
+export const metricKey = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
+
+function checkObjective(objective: RegisteredSteps['objective']) {
+  if (objective !== undefined) {
     object(objective, 'objective', ['metric', 'direction', 'target']);
     if (
       typeof objective.metric !== 'string' ||
-      !/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(objective.metric) ||
+      !metricKey.test(objective.metric) ||
       !['minimize', 'maximize'].includes(objective.direction) ||
       (objective.target !== undefined && !Number.isFinite(objective.target))
     )
@@ -47,7 +51,7 @@ function checkDefinition(workflow: RegisteredWorkflow) {
   }
 }
 
-/** One immutable list per embedding owner. A registration never mutates the built-in table. */
+/** One immutable list per embedding owner. Registrations are local to that owner. */
 export class WorkflowRegistry {
   private readonly entries = new Map<string, RegisteredWorkflow>();
 
@@ -66,9 +70,12 @@ export class WorkflowRegistry {
           ...(workflow.evaluation && { evaluation: workflow.evaluation.bind(workflow) }),
           ...(workflow.initial && { initial: workflow.initial.bind(workflow) }),
           ...(workflow.review && { review: workflow.review.bind(workflow) }),
+          ...(workflow.evidence && { evidence: workflow.evidence.bind(workflow) }),
           ...(workflow.trend && { trend: workflow.trend.bind(workflow) }),
           ...(workflow.title && { title: workflow.title }),
-          ...(workflow.objective && { objective: Object.freeze({ ...workflow.objective }) }),
+          ...(typeof workflow.objective === 'function'
+            ? { objective: workflow.objective.bind(workflow) }
+            : workflow.objective && { objective: Object.freeze({ ...workflow.objective }) }),
           ...(workflow.nodeLabels && { nodeLabels: Object.freeze({ ...workflow.nodeLabels }) }),
           ...(workflow.publicRoutes && { publicRoutes: Object.freeze([...workflow.publicRoutes]) }),
         }),
@@ -89,7 +96,10 @@ export class WorkflowRegistry {
   resolve(id: unknown, revision: unknown) {
     const entry = typeof id === 'string' && this.entries.get(id);
     if (!entry || entry.revision !== revision)
-      throw new RpcFault('stale_conflict', 'Missing workflow registration or revision mismatch');
+      throw new RpcFault(
+        'stale_conflict',
+        'Missing workflow registration or revision mismatch. Launch the owner host using executeCli(args, { workflows })',
+      );
     return entry;
   }
 
@@ -97,9 +107,6 @@ export class WorkflowRegistry {
     const workflow = this.resolve(id, revision);
     return {
       id: workflow.id,
-      fields: ['revision'],
-      generators: [],
-      state: false,
       build(raw: Config, assets: TemplateAssets): RegisteredSteps {
         const parameters = object(raw.parameters ?? {}, 'parameters');
         const nodes = workflow.bind?.(parameters, assets) ?? {};
@@ -112,7 +119,7 @@ export class WorkflowRegistry {
           for (const port of [...Object.values(node.inputs), ...Object.values(node.outputs)])
             choice(port.kind, 'artifact kind', ['file', 'json', 'text', 'git-ref', 'eval-report']);
         }
-        const evaluation = workflow.evaluation?.(parameters);
+        const evaluation = workflow.evaluation?.(parameters, nodes);
         if (evaluation) {
           object(evaluation, 'evaluation', ['roles', 'conditions', 'candidateInputs']);
           object(evaluation.conditions, 'evaluation conditions');
@@ -130,6 +137,11 @@ export class WorkflowRegistry {
             }
           }
         }
+        const objective =
+          typeof workflow.objective === 'function'
+            ? workflow.objective(parameters)
+            : workflow.objective;
+        checkObjective(objective);
         const steps: RegisteredSteps = {
           kind: 'registered',
           id: workflow.id,
@@ -137,7 +149,7 @@ export class WorkflowRegistry {
           parameters,
           nodes,
           ...(evaluation && { evaluation }),
-          ...(workflow.objective && { objective: workflow.objective }),
+          ...(objective && { objective: Object.freeze({ ...objective }) }),
         };
         validateJson(steps);
         return steps;

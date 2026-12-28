@@ -1,15 +1,10 @@
-import {
-  outcome as deliveryOutcome,
-  inheritedWinner,
-  inProgress,
-  metricUnit,
-} from '../../analysis/model.js';
+import { outcome as deliveryOutcome, metricUnit } from '../../analysis/model.js';
 
-export { inheritedWinner, inProgress, selectedRound } from '../../analysis/model.js';
+export { inProgress, selectedRound } from '../../analysis/model.js';
 
-import { generates, steps, workflowInfo } from '../../templates/presentation.js';
+import { workflowInfo } from '../labels.js';
 
-export { steps, workflowInfo } from '../../templates/presentation.js';
+export { workflowInfo } from '../labels.js';
 
 import type { Phase, RunDetail, RunSummary } from '../contracts.js';
 
@@ -30,8 +25,6 @@ export const phases = {
   publishing: ['交付中', 'live'],
   completed: ['已完成', 'good'],
   verified: ['验证通过', 'good'],
-  target_met: ['已达目标', 'good'],
-  budget_exhausted: ['轮次用完', 'neutral'],
   no_valid_candidate: ['未通过验证', 'bad'],
   rejected: ['已拒绝', 'neutral'],
   aborted: ['已中止', 'bad'],
@@ -67,22 +60,13 @@ export function phaseName(run: RunSummary) {
       partial: '部分记录',
       finished: '外部已结束',
     }[run.recording.state];
-  if (run.phase === 'budget_exhausted')
-    return deliveryOutcome(run) !== 'delivered'
-      ? '未通过验证'
-      : run.objective?.target === undefined
-        ? run.metadata
-          ? '已交付'
-          : '已完成'
-        : '未达目标';
+  if (run.targetMet === false) return '未达目标';
+  if (run.targetMet === true) return '已达目标';
   return phases[run.phase][0];
 }
 
 export function tone(run: RunSummary) {
-  if (run.phase === 'budget_exhausted') {
-    if (deliveryOutcome(run) !== 'delivered') return 'bad';
-    return run.objective?.target === undefined ? 'good' : 'short';
-  }
+  if (run.targetMet === false) return 'short';
   return phases[run.phase][1];
 }
 
@@ -167,7 +151,6 @@ export function time(iso?: string, format: 'day' | 'clock' | 'full' = 'day') {
 
 /** Generation and repair increment the completed round count only when the node returns. */
 export function currentRound(run: RunSummary) {
-  if (generates(run.stage) && inProgress(run)) return (run.iteration ?? 0) + 1;
   return run.iteration;
 }
 
@@ -192,8 +175,8 @@ export function changeInScore(run: RunSummary, delta: number, baseline?: number)
 
 function completedOptimization(run: RunSummary & Pick<RunDetail, 'history'>) {
   const { score, objective, history } = run;
-  if (inheritedWinner(run)) return '新增轮次没有取得更好的结果，已交付原运行当时的最佳方案。';
-  if (run.phase === 'budget_exhausted' && objective?.target !== undefined) {
+
+  if (run.targetMet === false && objective?.target !== undefined) {
     const lower = objective.direction === 'minimize';
     const gap =
       score === undefined ? undefined : lower ? score - objective.target : objective.target - score;
@@ -211,29 +194,25 @@ function completedOptimization(run: RunSummary & Pick<RunDetail, 'history'>) {
     }
     return '最佳方案通过验证，缺少原始输入的评测数据。';
   }
-  const first = history?.events.find(
-    event => event.round === 1 && event.stage === 'evaluate' && event.result === 'passed',
-  );
-  if (!history?.partial && score !== undefined && first?.score !== undefined) {
-    const delta = score - first.score;
+  const first = history?.rounds?.[0];
+  const firstScore = first?.verdict === 'passed' && name ? first.metrics?.[name] : undefined;
+  if (!history?.partial && score !== undefined && firstScore !== undefined) {
+    const delta = score - firstScore;
     if (delta && Number.isFinite(delta))
-      return `最佳方案通过验证。与首轮相比，${changeInScore(run, delta, first.score)}。`;
+      return `最佳方案通过验证。与首轮相比，${changeInScore(run, delta, firstScore)}。`;
   }
-  return run.phase === 'target_met'
+  return run.targetMet
     ? `${metricName(run)}已达到目标，最佳方案通过了验证。`
     : '已完成全部轮次，保留通过验证的最优方案。';
 }
 
 export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
-  const stage = run.activity ?? (run.stage ? steps[run.stage] : '');
+  const stage = run.activity;
   switch (run.phase) {
     case 'recorded':
       return run.recording?.note ?? '外部工作流的只读历史。';
     case 'waiting_approval':
-      if (!workflowInfo(run.workflow).stages.length) return '请查看工作流的确认请求。';
-      return run.stage === 'review'
-        ? '诊断已完成，确认后开始修复。'
-        : `请确认是否允许助手执行「${stage || '下一步'}」。`;
+      return '请查看工作流的确认请求。';
     case 'pending':
       return stage ? `当前步骤为「${stage}」。` : '已接收任务，等待下一步结果。';
     case 'starting':
@@ -243,13 +222,7 @@ export function description(run: RunSummary & Pick<RunDetail, 'history'>) {
     case 'completed':
       return '工作流已完成。';
     case 'verified':
-      return workflowInfo(run.workflow).diagnosis
-        ? `第 ${run.iteration ?? 1} 轮修复已通过验证，可以下载修复文件。`
-        : '结果已通过验证。';
-    case 'target_met':
-    case 'budget_exhausted':
-      if (deliveryOutcome(run) !== 'delivered') return '已用完全部轮次，没有通过验证的交付成果。';
-      return run.objective ? completedOptimization(run) : '已交付通过验证的成果。';
+      return run.objective ? completedOptimization(run) : '结果已通过验证。';
     case 'no_valid_candidate':
       return '所有方案均未通过验证或缺少有效成绩，没有可交付的结果。';
     case 'rejected':
@@ -282,10 +255,7 @@ export function outcome(run: RunSummary) {
   if (run.objective && deliveryOutcome(run) === 'delivered')
     return `${metricName(run)} ${measure(run)}`;
   if (run.phase === 'completed') return '已完成';
-  if (run.phase === 'verified')
-    return workflowInfo(run.workflow).diagnosis ? `第 ${run.iteration} 轮修复通过` : '已通过验证';
-  if (run.phase === 'budget_exhausted')
-    return deliveryOutcome(run) === 'delivered' ? '已交付' : '未通过验证';
+  if (run.phase === 'verified') return '已通过验证';
   if (run.phase === 'rejected') return '未继续执行';
   if (run.phase === 'interrupted' && run.decisionRecorded) return '已保存审批决定';
   if (run.phase === 'unavailable') return run.missingState ? '缺少运行记录' : '请核对本机配置';
@@ -297,7 +267,5 @@ export function outcome(run: RunSummary) {
   if (run.phase === 'aborted') return '请查看执行记录';
   if (run.phase === 'uncertain') return '请核实执行结果';
   if (run.activity) return run.activity;
-  if (run.stage && ['pending', 'waiting_approval', 'interrupted', 'publishing'].includes(run.phase))
-    return steps[run.stage];
   return '—';
 }

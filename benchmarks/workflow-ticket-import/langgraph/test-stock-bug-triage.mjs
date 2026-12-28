@@ -18,10 +18,10 @@ import {
   loadHostPolicy,
   PluginRegistry,
 } from '../../../packages/runtime/dist/index.js';
-import { createBugTriageGraph } from '../../../packages/runtime/dist/workflow/bug-triage.js';
+import { createBugTriageGraph } from '../../../examples/bug-triage/graph.mjs';
 import { ReceiptStore } from '../../../packages/runtime/dist/storage/receipt-store.js';
 import { createLocalWorker } from '../../../packages/runtime/dist/worker/local-backend.js';
-import { bugTriageWorkerOperations } from '../../../packages/runtime/dist/workflow/worker-operations.js';
+import { bugTriageWorkerOperations } from '../../../examples/bug-triage/operations.mjs';
 
 const [mode, dir] = process.argv.slice(2);
 const runId = 'stock-bug-triage';

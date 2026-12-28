@@ -48,7 +48,7 @@ ADF（Agent Driver Framework）的整套架构，正是为了系统性回答这�
 
 由此可以推出 ADF 两条克制而关键的边界决定：
 
-- **直接采用原生 LangGraph `StateGraph` 作为唯一流程调度器**：显式状态图与检查点机制已经成熟，ADF 绝不为同一条流程维护第二套 YAML/IR 或第二个调度器。团队既可以使用开箱的内置模板，也可以把自己编写的外部 `StateGraph` 登记进宿主，无缝复用底层安全、恢复、工作台与评测能力。
+- **直接采用原生 LangGraph `StateGraph` 作为唯一流程调度器**：显式状态图与检查点机制已经成熟，ADF 绝不为同一条流程维护第二套 YAML/IR 或第二个调度器。框架本身保持轻量、零内置业务图；团队可直接复用 `examples/` 中的独立样例或将自有外部 `StateGraph` 登记进宿主，无缝获得底层安全、恢复、工作台与评测能力。
 - **框架层不原生内置自由 P2P Multi-Agent**：一方面，主流 Coding Agent 自身已在节点内支持树形子任务协作；另一方面，生产框架首要维护的是**确定性任务状态机**——一旦在框架层引入无约束的 P2P 自由对话，状态转移、审计归因与崩溃恢复都会立刻失控。
 
 那么，**跨流程的动态灵活性放在哪里？** 当业务确实需要根据中间结果动态切换工作流、按需返工或跳步（例如先分析算子瓶颈，再动态决定改源码还是调编译参数），ADF 将这部分能力规划在工作流外层的受控编排者——**[Goal 与 HyperAgent](implementation.md#goal-与-hyperagent)**（尚未开放，须先在同等预算下证明相对固定流程的净收益）。即便未来引入，编排者也只能在宿主冻结的总预算和已登记的工作流目录内做选择，无权绕过宿主直接启进程或动态执行未经审核的新图。
@@ -81,9 +81,9 @@ ADF（Agent Driver Framework）的整套架构，正是为了系统性回答这�
 
 1. **01 接入层（Interfaces）**——解决「谁来触发、观察与审批」。包括 CLI、Python stdio 客户端、[Web 工作台 / Inspector](../design/workflow-host.md#本机工作台)（支持工作流图预览、执行路径回放、逐轮指标对比与受控交互）以及 JS/TS 进程内调用。这一层**只表达意图、读取只读投影或提交人工决定，绝不持有最终执行权限**。
 2. **02 宿主管控层（Host）**——整个框架的**信任锚点**，所有安全红线都在这里收口。它特意拆成上下两块：
-   - **`@adf/runtime/host`（宿主基础库）**：打包策略校验、图会话推进（`advanceGraph`）、`RunArchive`、执行器组装、内置图工厂以及 Memory/RSI 宿主接口，本身不绑定命令行；
-   - **`Workflow Host`（位于 `@adf/cli`）**：基于基础库搭好的官方内置宿主，提供 YAML 模板解析、外部图登记、stdio `profile` 管理、多任务工作区、历史分支探索、审批取消和本机工作台。
-   - **为何这样拆？** 这样团队就有三条平滑递进的接入路径：开箱直接用 `Workflow Host` 跑内置模板；向 `Workflow Host` [登记自有外部 `StateGraph`](../design/workflow-host.md#登记本机适配器) 复用 CLI/Python/工作台；或彻底跳过 CLI，用 `@adf/runtime/host` 组装自己的定制宿主与执行后端。无论走哪条路，铁律不变：**调用方只能选任务或已登记的 `profile`，权限由宿主按策略裁定**。
+   - **`@adf/runtime/host`（宿主基础库）**：打包策略校验、图会话推进（`advanceGraph`）、`RunArchive`、执行器组装以及 Memory/RSI 宿主接口，本身不绑定命令行；
+   - **`Workflow Host`（位于 `@adf/cli`）**：基于基础库搭好的官方宿主外壳，提供配置解析、外部图登记、stdio `profile` 管理、多任务工作区、历史探索、审批取消和本机工作台。
+   - **为何这样拆？** 这样团队就有三条平滑递进的接入路径：直接运行 `examples/` 中的独立工作流样例；向 `Workflow Host` [登记自有外部 `StateGraph`](../guides/external-workflows.md) 复用 CLI/Python/工作台；或彻底跳过 CLI，用 `@adf/runtime/host` 组装自己的定制宿主与执行后端。无论走哪条路，铁律不变：**调用方只能选任务或已登记的 `profile`，权限由宿主按策略裁定**。
 3. **03 编排与资产层（Workflow）**——回答「下一步做什么，以及带什么知识去做」。左侧原生 LangGraph `StateGraph` 负责分支、循环、审批中断和历史探索分支（`fork`），操作层衔接业务端口、生成步骤去重键并校验产物血缘；右侧 `Memory` 与 `ProjectRsi` 负责冻结经验快照、管理单假设对照提案以及资产的 `stable` 指向、回滚与撤销。
 4. **04 执行与验收层（Execution）**——回答「如何安全地跑出非确定性结果，并用确定性尺子裁决」。`Compiler` 将节点、输入与工具链编译成 `CompiledEnvelope`，`TaskWorker` 在拉起进程前重编译核对批准摘要；本机后端监管宿主已审核的普通 `Shell` 命令（宿主权限），并将 `Codex` / `AGY`（Agent 沙箱）与 `Evaluator`（Candidate 沙箱）分别运行在独立 OS 沙箱内；开启记忆时为 Codex 挂载本机只读 Recall MCP；验收侧通过 `EvalGate` 或工作流自定义确定性规则给出裁决。
 5. **05 持久化层（Storage）**——回答「崩了怎么接、事后怎么查、长期怎么存」。每次运行独占私有运行目录（清单、断点、回执、CAS 原件与 [Run Archive](../design/run-archive.md)，按需读取 [ATIF 2.0 开发轨迹](../design/agent-trajectories.md)）；跨运行事实与资产演进账本独立存在项目库 `memory.sqlite`（可选接入 Hindsight 辅助检索）。下方独立横条中的 [OpenTelemetry](../engineering/tracing.md) 放在完全旁路的位置，只负责实时耗时追踪，丢采样不影响任何执行、恢复或验收。

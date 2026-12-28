@@ -25,7 +25,7 @@ export function sourceOf(run: RunSummary) {
 }
 
 export function originLabel(origin: NonNullable<RunSummary['origin']>) {
-  return `第 ${origin.round} 轮 · ${origin.mode === 'state' ? '延续状态' : '从方案开始'}`;
+  return `第 ${origin.round} 轮 · 从方案开始`;
 }
 
 export function relationLabel(run: RunSummary) {

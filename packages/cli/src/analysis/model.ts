@@ -50,7 +50,7 @@ export interface Facts {
   revision?: string;
   strategy?: string;
   strategySource?: 'agent' | 'workflow';
-  origin?: { parent: string; round: number; mode: 'state' | 'artifact'; offset: number };
+  origin?: { parent: string; round: number; mode: 'artifact'; offset: number };
   missingState?: boolean;
 }
 
@@ -78,7 +78,7 @@ export function outcome(run: Facts) {
     return 'stopped';
   if (run.phase === 'no_valid_candidate' || run.phase === 'aborted') return 'failed';
   if (run.delivery) return run.delivery;
-  return run.phase === 'verified' || run.phase === 'target_met' ? 'delivered' : 'failed';
+  return run.phase === 'verified' ? 'delivered' : 'failed';
 }
 
 export function metricUnit(
@@ -105,16 +105,6 @@ export function selectedRound(
   if (outcome(run) !== 'delivered') return;
   if (run.outputs.some(output => output.kind === 'candidate' && output.digest === last.candidate))
     return last;
-}
-
-export function inheritedWinner(run: Facts & { history?: History }) {
-  return (
-    run.origin?.mode === 'state' &&
-    !run.history?.partial &&
-    run.history?.rounds?.length &&
-    !run.history.rounds.some(round => round.selected) &&
-    run.score !== undefined
-  );
 }
 
 function scalar(value: unknown): value is Scalar {

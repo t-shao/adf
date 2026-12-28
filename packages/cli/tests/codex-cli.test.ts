@@ -10,13 +10,14 @@ import { computeCanonicalDigest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
 import { taskNode, withGuidance } from '@adf/runtime/host';
 import { expect, it } from 'vitest';
+import { bugTriageExecutionNodes } from '../../../examples/bug-triage/workflow.mjs';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import { generatorNode } from '../src/templates/workflow.js';
 import { parseRunnerFlags } from '../src/workflow-cli.js';
 import { runnerBindings } from '../src/workflow-definition.js';
+import { sampleConfig } from './sample-workflows.js';
 
-const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+const cli = fileURLToPath(new URL('../../../examples/bug-triage/host.mjs', import.meta.url));
 
 it('keeps inline mode read-only and includes all generation inputs before the guidance port', () => {
   const generate = (options: Record<string, unknown>) =>
@@ -145,7 +146,7 @@ if test -f diagnosis; then printf fixed > candidate; else printf diagnosis > dia
     };
     const config = join(dir, 'config.yaml');
     const policy = join(dir, 'policy.json');
-    writeFileSync(config, JSON.stringify(workflow));
+    writeFileSync(config, JSON.stringify(sampleConfig(workflow)));
     const nodes = bugTriageExecutionNodes(workflow, new TemplateAssets({}));
     writeFileSync(
       policy,
@@ -207,7 +208,7 @@ if test -f diagnosis; then printf fixed > candidate; else printf diagnosis > dia
     } finally {
       db.close();
     }
-    expect(review.approval.value.diagnosis).toBeTruthy();
+    expect(review.approval.artifact).toBeTruthy();
     const fix = decide(state, review.approval.id, 'approve');
     expect(fix.approval.value).toMatchObject({
       kind: 'agent_execution',

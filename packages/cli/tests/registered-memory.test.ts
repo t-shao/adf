@@ -11,6 +11,7 @@ import {
 import {
   BlobStore,
   evaluationNode,
+  evaluationRunner,
   loadHostPolicy,
   MemoryHost,
   MemoryRun,
@@ -27,12 +28,14 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { runOptimizer } from '../../../benchmarks/gepa-compiler-prompt/bridge.mjs';
 import {
   commandNode,
+  copyNode,
   executeCli,
   generatorNode,
   type LocalTrial,
   prepareLocalTrials,
   type RegisteredWorkflow,
   type ValidationPlan,
+  type WorkflowFeedback,
   withCliArchive,
 } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
@@ -54,7 +57,7 @@ vi.mock('@adf/runtime/host', async importOriginal => {
         const execute = runner.executeStep.bind(runner);
         runner.previewEnvelopeDigest = request => digest(request.inputs);
         runner.executeStep = request =>
-          request.role === 'export'
+          ['export', 'diagnose'].includes(request.role)
             ? syntheticExport(request, memory, blobs, receipts)
             : execute(request);
       }
@@ -83,6 +86,14 @@ async function syntheticExport(
   const key = digest(['adf.task/v1', runId, request.key]);
   const attemptId = `attempt-${key}`;
   const binding = { key, inputDigest: digest(request), manifestDigest };
+  const existing = receipts.readTask(binding);
+  if (existing?.state === 'completed') {
+    return {
+      attemptId,
+      envelopeDigest,
+      ...(existing.result as { outcome: string; outputs: Record<string, ArtifactRef> }),
+    };
+  }
   const context = {
     role,
     ...(node.config.trajectory === 'development' && {
@@ -234,7 +245,11 @@ function setup(capture = false) {
         summary: 'Stock code formatting',
         fact: options.explanation,
       };
-      if (options.aborted) return { status: 'aborted', feedback };
+      if (options.aborted) {
+        // A JavaScript adapter can still return this invalid shape.
+        const aborted = { status: 'aborted' as const, feedback };
+        return aborted as { status: 'aborted' };
+      }
       return Boolean(values.passed) !== options.wrongVerdict
         ? { status: 'verified', outputs: [candidate], feedback }
         : { status: 'rejected', feedback };
@@ -279,17 +294,20 @@ function setup(capture = false) {
     }
   }
   async function start(name: string) {
-    const initial = await invoke(name, 'run');
-    expect(initial.status).toBe('waiting_approval');
-    return invoke(name, 'decide', initial.approval!.id);
+    let result = await invoke(name, 'run');
+    expect(result.status).toBe('waiting_approval');
+    while (result.status === 'waiting_approval') {
+      result = await invoke(name, 'decide', result.approval!.id);
+    }
+    return result;
   }
-  function history(name: string) {
+  function history(name: string, role = 'export') {
     const { memory } = JSON.parse(readFileSync(join(root, name, 'workflow-manifest.json'), 'utf8'));
     const project = MemoryHost.view(owner);
     try {
       return project.rsi.developmentHistory({
         workflow: definition.id,
-        role: 'export',
+        role,
         topics,
         contractDigest: memory.contractDigest,
       });
@@ -710,7 +728,7 @@ async function stockArm(
     id: definition.id,
     revision: definition.revision,
     parameters: {},
-    evaluation: definition.evaluation!({}),
+    evaluation: definition.evaluation!({}, { export: variant.node, check }),
     nodes: { export: variant.node, check },
   };
   const input = { runId: run.runId, source, maxIterations: 1, parameters: {} };
@@ -1016,6 +1034,204 @@ it('validates a registered Prompt in the workbench and pins stable and rollback 
   expect(fresh.taskDigest).not.toBe(documents[0]!.document.taskDigest);
   expect(fresh.contractDigest).toBe(test.contractDigest);
 }, 30_000);
+
+function batchFixture() {
+  const fixture = setup();
+  const { definition } = fixture;
+  const second = { ...candidate, key: 'export/2' };
+  const notes: WorkflowFeedback[] = [
+    { candidate, verification, summary: 'Round one', fact: 'Coercion changed the identifier.' },
+    {
+      candidate: second,
+      verification: { ...verification, key: 'check/2' },
+      summary: 'Round two',
+      fact: 'The second export matched its input.',
+    },
+  ];
+  definition.graph = operations =>
+    new StateGraph(state)
+      .addNode('transfer', async ({ source }) => {
+        let current = source;
+        for (const note of notes) {
+          const result = await operations.execute({
+            ...note.candidate,
+            inputs: { source: current },
+          });
+          const output = result.outputs.candidate!;
+          const checked = await operations.execute({
+            ...note.verification,
+            inputs: { expected: current, candidate: output },
+          });
+          expect(checked.outcome).toBe(current === source ? 'reject' : 'pass');
+          current = output;
+        }
+        return { passed: true };
+      })
+      .addEdge(START, 'transfer')
+      .addEdge('transfer', END);
+  return { ...fixture, second, notes };
+}
+
+it.each(['verified', 'completed', 'no_valid_candidate'] as const)(
+  'records each committed command verdict for %s and replays the batch idempotently',
+  async status => {
+    const { definition, start, invoke, history, notes, second } = batchFixture();
+    definition.complete = () =>
+      status === 'verified'
+        ? { status, outputs: [second], feedback: notes }
+        : { status, feedback: notes };
+    expect((await start('rounds')).status).toBe(status);
+    const records = history('rounds');
+    expect(
+      records.map(({ document }) => [document.summary, document.trial?.outcome]).sort(),
+    ).toStrictEqual([
+      ['Round one', 'reject'],
+      ['Round two', 'pass'],
+    ]);
+    await invoke('rounds', 'resume');
+    expect(history('rounds')).toStrictEqual(records);
+  },
+);
+
+it.each(['wrong receipt', 'invalid fact', 'conflicting event'])(
+  'rolls back the entire batch on a later %s',
+  async failure => {
+    const { definition, start, history, notes } = batchFixture();
+    const first = notes[0]!;
+    const last = notes[1]!;
+    const invalid = {
+      'wrong receipt': { ...last, verification },
+      'invalid fact': { ...last, fact: '' },
+      'conflicting event': { ...first, fact: last.fact },
+    }[failure]!;
+    definition.complete = () => ({ status: 'completed', feedback: [first, invalid] });
+    await expect(start('invalid')).rejects.toThrow(
+      /matching verdict|Invalid development feedback|Conflicting feedback/,
+    );
+    expect(history('invalid')).toStrictEqual([]);
+  },
+);
+
+it.each(['consumed', 'unrelated', 'missing'] as const)(
+  'checks upstream feedback against the %s diagnosis attempt',
+  async lineage => {
+    const { definition, start, history, node, policy } = setup();
+    const relay = copyNode('source', 'copied');
+    const owner = JSON.parse(readFileSync(policy, 'utf8'));
+    owner.trustedExecution.push({ runner: relay.runner, nodeDigest: digest(relay) });
+    writeFileSync(policy, JSON.stringify(owner));
+    const bind = definition.bind!;
+    definition.bind = (parameters, assets) => ({
+      ...bind(parameters, assets),
+      diagnose: node,
+      relay,
+    });
+    definition.graph = operations =>
+      new StateGraph(state)
+        .addNode('transfer', async ({ source }) => {
+          const diagnosis = await operations.execute({
+            role: 'diagnose',
+            key: 'diagnose/1',
+            inputs: { source },
+          });
+          const copy = await operations.execute({
+            role: 'relay',
+            key: 'relay/1',
+            inputs: { source: diagnosis.outputs.candidate! },
+          });
+          const written = await operations.execute({
+            ...candidate,
+            inputs: { source: lineage === 'unrelated' ? source : copy.outputs.copied! },
+          });
+          const measured = await operations.execute({
+            ...verification,
+            inputs: { expected: copy.outputs.copied!, candidate: written.outputs.candidate! },
+          });
+          return { passed: measured.outcome === 'pass' };
+        })
+        .addEdge(START, 'transfer')
+        .addEdge('transfer', END);
+    definition.complete = (_values, { archive }) => {
+      const recipientAttempt = archive.committed('diagnose/1', node.runner).attemptId;
+      const note = { candidate, verification, summary: 'Diagnosis', fact: 'Check the identifier.' };
+      return {
+        status: 'completed',
+        feedback: [
+          note,
+          { ...note, recipient: 'diagnose', ...(lineage !== 'missing' && { recipientAttempt }) },
+        ],
+      };
+    };
+    if (lineage !== 'consumed') {
+      await expect(start('lineage')).rejects.toThrow(
+        /Unrelated feedback recipient|explicit recipientAttempt/,
+      );
+      expect(history('lineage')).toStrictEqual([]);
+      expect(history('lineage', 'diagnose')).toStrictEqual([]);
+      return;
+    }
+    await start('lineage');
+    expect(history('lineage')[0]!.document.trial?.outcome).toBe('pass');
+    const upstream = history('lineage', 'diagnose')[0]!.document;
+    expect(upstream.upstream).toMatchObject({
+      outcome: 'pass',
+      recipientAttempt: expect.stringMatching(/^attempt-/),
+    });
+    expect(upstream).not.toHaveProperty('trial');
+  },
+);
+
+it('vetoes a holdout sharing a registered evaluator even after cancellation before completion', async () => {
+  const { definition, owner, invoke, policy, history } = setup();
+  const bind = definition.bind!;
+  const evaluator = (assets: TemplateAssets) => ({
+    kind: 'exec' as const,
+    runner: evaluationRunner,
+    inputs: { candidate: { kind: 'file' as const, required: true } },
+    outputs: { report: { kind: 'eval-report' as const } },
+    outcomes: ['pass', 'reject'],
+    config: {
+      candidatePort: 'candidate',
+      reportOutputPort: 'report',
+      passOutcome: 'pass',
+      failOutcome: 'reject',
+      evalSpecDigest: assets.text(
+        canonicalJson({
+          verifierDigest: assets.text('verify'),
+          testSetDigest: assets.text('test'),
+          referenceOutputDigest: assets.text('expected'),
+          compilerArgs: [],
+          metric: 'checked',
+          direction: 'maximize',
+          aggregation: 'mean',
+          toolchain: { version: 'test', verifierExecutable: process.execPath },
+        }),
+      ),
+    },
+  });
+  const node = evaluator(new TemplateAssets({}));
+  definition.bind = (parameters, assets) => ({
+    ...bind(parameters, assets),
+    evaluate: evaluator(assets),
+  });
+  const updated = JSON.parse(readFileSync(policy, 'utf8'));
+  updated.trustedExecution.push({ runner: node.runner, nodeDigest: digest(node) });
+  writeFileSync(policy, JSON.stringify(updated));
+  expect((await invoke('frozen', 'run')).status).toBe('waiting_approval');
+  expect((await invoke('frozen', 'cancel')).status).toBe('cancelled');
+  expect(history('frozen')).toStrictEqual([]);
+  const project = MemoryHost.view(owner);
+  try {
+    const cases = [
+      { taskDigest: digest('unseen input'), gate: { evalSpecDigest: node.config.evalSpecDigest } },
+    ];
+    expect(
+      project.rsi.preview({} as Parameters<typeof project.rsi.preview>[0], cases),
+    ).toStrictEqual({ eligible: false, reason: 'overlap' });
+  } finally {
+    project.close();
+  }
+});
 
 it('recovers a finished graph before feedback without writing on inspection', async () => {
   const { start, invoke, history, options } = setup();

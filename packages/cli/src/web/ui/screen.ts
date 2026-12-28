@@ -12,7 +12,7 @@ import type { Page } from './shell.js';
 
 type Reader = Pick<ReturnType<typeof client>, 'dashboard' | 'compare' | 'read' | 'artifact'> &
   Partial<Pick<ReturnType<typeof client>, 'learning' | 'analyze' | 'workflows'>>;
-export interface Diagnosis {
+export interface Attachment {
   text: string;
   ready: boolean;
 }
@@ -26,7 +26,7 @@ export interface Screen {
   preview?: string;
   report?: Analysis;
   learning?: Awaited<ReturnType<NonNullable<Reader['learning']>>>;
-  diagnosis?: Diagnosis;
+  artifact?: Attachment;
   canonical?: string;
   fromResults?: boolean;
   back?: string;
@@ -48,18 +48,18 @@ interface Location {
   lastSelection?: string | undefined;
 }
 
-async function readDiagnosis(
+async function readAttachment(
   api: Reader,
   id: string,
   digest: string,
   signal: AbortSignal,
-): Promise<Diagnosis> {
+): Promise<Attachment> {
   try {
     const blob = await api.artifact(id, digest, signal);
     const text = await decode(blob).catch(() => undefined);
     if (text === undefined)
-      return { ready: false, text: '无法预览这份诊断，请在本机核对文件内容。' };
-    if (!text.trim()) return { ready: false, text: '诊断正文为空，请在本机核对后再决定。' };
+      return { ready: false, text: '无法预览这份附件，请在本机核对文件内容。' };
+    if (!text.trim()) return { ready: false, text: '附件正文为空，请在本机核对后再决定。' };
     return { ready: true, text };
   } catch (error) {
     if (signal.aborted || (error instanceof RequestError && error.status === 403)) throw error;
@@ -223,14 +223,14 @@ export async function readScreen(
   if (!writable || !data.grants.decide) delete view.run.review;
   if (!writable || !data.grants.explore) delete view.run.explore;
   const review = view.run.review;
-  if (review && 'diagnosis' in review)
-    view.diagnosis = await readDiagnosis(api, run.id, review.diagnosis, signal);
+  if (review && 'artifact' in review && review.artifact)
+    view.artifact = await readAttachment(api, run.id, review.artifact, signal);
   return view;
 }
 
 /** Refresh the list and detail independently. New activity elsewhere must not interrupt a review. */
 export function screenKeys(view: Screen, developer: boolean, activeView: View = baseView) {
-  const { data, page, run, comparison, diagnosis } = view;
+  const { data, page, run, comparison, artifact } = view;
   const { runs, ...settings } = data;
   const rows = JSON.stringify([runs, run?.id, settings]);
   const canCompare = comparisonAvailable(runs);
@@ -266,7 +266,7 @@ export function screenKeys(view: Screen, developer: boolean, activeView: View = 
         view.report,
         view.learning,
         family,
-        diagnosis,
+        artifact,
         settings,
         runs.length > 1,
       ]) + (includesRows ? rows : ''),

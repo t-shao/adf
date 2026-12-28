@@ -207,9 +207,9 @@ export class Workbench {
   async artifact(id: string, sha: string, limit: number) {
     const binding = this.catalog.binding(id);
     const view = detail(await this.catalog.inspect(binding), this.grants);
-    const diagnosis = view.review && 'diagnosis' in view.review && view.review.diagnosis === sha;
+    const artifact = view.review && 'artifact' in view.review && view.review.artifact === sha;
     if (
-      !(diagnosis && !this.active.has(id) && this.access() === 'write') &&
+      !(artifact && !this.active.has(id) && this.access() === 'write') &&
       !view.outputs.some(item => item.digest === sha) &&
       !publishedRound((await this.catalog.inspect(binding, true)).inspection.history, sha)
     )

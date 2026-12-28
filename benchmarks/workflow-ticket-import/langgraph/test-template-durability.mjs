@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from '@langchain/langgraph';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
-import { createBugTriageGraph } from '../../../packages/runtime/dist/workflow/bug-triage.js';
-import { createCompilerOptGraph } from '../../../packages/runtime/dist/workflow/compiler-opt.js';
+import { createBugTriageGraph } from '../../../examples/bug-triage/graph.mjs';
+import { createCompilerOptGraph } from '../../../examples/compiler-opt/graph.mjs';
 import { ReceiptStore } from '../../../packages/runtime/dist/storage/receipt-store.js';
 
 const [mode, root] = process.argv.slice(2);

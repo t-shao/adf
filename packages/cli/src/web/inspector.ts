@@ -12,7 +12,7 @@ import type { RegisteredWorkflow } from '../workflows/registration.js';
 import { WorkflowRegistry } from '../workflows/registry.js';
 import { Workspace } from '../workspace.js';
 import { attachment, jsonBody, maxDownloadBytes, readChoice, workspaceRequest } from './api.js';
-import { type ExplorationSubmitter, localSubmitter } from './launch.js';
+import type { ExplorationSubmitter } from './launch.js';
 import { availableApproval, inspectorSnapshot } from './projection.js';
 import { exactOrigin, hasOwnerSession, send } from './session.js';
 import { Workbench, type WorkbenchSources } from './workbench.js';
@@ -22,11 +22,13 @@ const stylesheet = readFileSync(new URL('./static/style.css', import.meta.url));
 function asset(path: string) {
   if (path === '/') return { content: page, type: 'text/html; charset=utf-8' };
   if (path === '/style.css') return { content: stylesheet, type: 'text/css; charset=utf-8' };
-  const shared = path === '/analysis/model.js' || path === '/templates/presentation.js';
+  const shared = path === '/analysis/model.js' || path === '/labels.js';
   if (!shared && !/^\/ui\/[a-z-]+\.js$/.test(path)) return;
   try {
     return {
-      content: readFileSync(new URL(shared ? `..${path}` : `.${path}`, import.meta.url)),
+      content: readFileSync(
+        new URL(path === '/analysis/model.js' ? `..${path}` : `.${path}`, import.meta.url),
+      ),
       type: 'text/javascript; charset=utf-8',
     };
   } catch {
@@ -125,7 +127,7 @@ export async function inspectorRequest(
       return send(response, 200, JSON.stringify(snapshot), 'application/json');
     }
     if (
-      (!approval || !('diagnosis' in approval) || approval.diagnosis !== sha) &&
+      (!approval || !('artifact' in approval) || approval.artifact !== sha) &&
       !workflowOutputs(status).some(({ ref }) => ref.digest === sha)
     )
       return send(response, 404, 'Not found');
@@ -218,6 +220,8 @@ export async function serveInspector(
     throw new Error(
       'Select --data-dir and either --policy for one run or --registry for a workspace',
     );
+  if (values['allow-explore'] && !submitter)
+    throw new Error('Exploration requires an owner-supplied ExplorationSubmitter');
   if (values['allow-validate'] && !plans.length)
     throw new Error('Validation requires plans registered by the embedding workflow host');
   const grants = {
@@ -247,10 +251,7 @@ export async function serveInspector(
         dataDir: realpathSync(directory),
         runners: parseRunnerFlags(values['runner-executable']),
       };
-  const launch =
-    values.registry && grants.explore
-      ? (submitter ?? localSubmitter(directory, values.registry))
-      : undefined;
+  const launch = grants.explore ? submitter : undefined;
   const workbench = new Workbench(scope, grants, launch, plans, { previews, histories });
   const legacy: Partial<ReturnType<typeof singleRun>> =
     scope instanceof Workspace ? {} : singleRun(scope, workbench);

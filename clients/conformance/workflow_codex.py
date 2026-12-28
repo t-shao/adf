@@ -28,6 +28,6 @@ with Client.open(command, {"name": "Codex fixture", "version": "1", "language": 
     accepted = client.call("workflow.decide", args)
     assert client.call("workflow.decide", args) == accepted
     approval = accepted["approval"]
-    assert approval["diagnosis"]["digest"]
+    assert approval["artifact"]["digest"]
     assert client.call("workflow.status", {"runId": run_id}) == accepted
     print(json.dumps({"approved": True, "runId": run_id}))

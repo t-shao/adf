@@ -1,6 +1,5 @@
 import type { WorkflowPort } from '../../analysis/workflow-bindings.js';
 import type { WorkflowEdge } from '../../analysis/workflow-map.js';
-import { nodeBudget } from '../../templates/presentation.js';
 import { button, el, fold, icon } from './elements.js';
 import {
   describeNode,
@@ -235,7 +234,6 @@ export function nodeDetails(
   observed?: string,
 ) {
   const node = describeNode(context, id);
-  const note = nodeBudget(context.workflow, id, context.bindings);
   const heading = el(
     'div',
     'inline wf-node-heading',
@@ -243,7 +241,6 @@ export function nodeDetails(
     node.label !== id && el('code', 'muted', id),
     node.step && el('span', 'wf-engine', engineLabel(node)),
     latest,
-    note && !context.trace && el('span', 'wf-budget', note),
   );
   const inactive = node.engine.kind === 'off';
   const description = inactive ? node.engine.detail : observed || node.purpose;
@@ -259,7 +256,6 @@ export function nodeDetails(
     'wf-node-summary',
     heading,
     el('p', observed ? 'wf-observation-text' : 'wf-purpose', description),
-    note && context.trace && el('p', 'wf-budget', note),
     groupDetail(context, id, cursor),
     !inactive && branches,
     !inactive && exchange,

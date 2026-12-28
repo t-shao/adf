@@ -98,14 +98,6 @@ function phase({ status, inspection }: Inspected, active: boolean): Phase {
       if (['not_confirmed', 'needs_recovery'].includes(status.executions.entries[0] ?? ''))
         return 'uncertain';
       return 'interrupted';
-    case 'budget_exhausted':
-    case 'target_met':
-      if (
-        ('delivery' in status && status.delivery?.state === 'running') ||
-        (!status.task && inspection.objective && !('consumed' in status && status.consumed))
-      )
-        return inspection.error || !active ? 'interrupted' : 'publishing';
-      return status.status;
     case 'completed':
     case 'verified':
     case 'no_valid_candidate':
@@ -127,23 +119,14 @@ export function summarize(
   scope: string,
 ): RunSummary {
   const { status, inspection } = run;
-  const { at, next, iteration, limit, objective } = inspection;
+  const { at, iteration, limit, objective } = inspection;
   const current = phase(run, active);
-  const stage = next ?? inspection.history?.events.at(-1)?.stage;
-  // Before task envelopes, a published winner or a verified repair was the delivery receipt.
-  const delivery =
-    'delivery' in status && status.delivery
-      ? status.delivery.state
-      : !status.task && (current === 'verified' || ('consumed' in status && status.consumed))
-        ? 'delivered'
-        : undefined;
+  const delivery = 'delivery' in status ? status.delivery?.state : undefined;
   const metrics = 'delivery' in status ? status.delivery?.metrics : undefined;
-  const score =
-    'winner' in status && Number.isFinite(status.winner?.score)
-      ? status.winner?.score
-      : objective
-        ? metrics?.[objective.metric]
-        : undefined;
+  const score = objective ? metrics?.[objective.metric] : undefined;
+  const strategy =
+    delivery === 'delivered' &&
+    inspection.history?.rounds?.findLast(round => round.selected)?.strategy;
   const comparisonGroup =
     status.task?.reproducible !== false &&
     inspection.metric !== null &&
@@ -163,12 +146,10 @@ export function summarize(
       : undefined;
   return {
     ...base,
-    ...('strategy' in status && status.strategy
-      ? {
-          strategy: Array.from(status.strategy.text).slice(0, 120).join(''),
-          strategySource: status.strategy.source,
-        }
-      : {}),
+    ...(strategy && {
+      strategy: Array.from(strategy.text).slice(0, 120).join(''),
+      strategySource: strategy.source,
+    }),
     ...(status.task
       ? {
           metadata: status.task.metadata,
@@ -190,12 +171,6 @@ export function summarize(
     ...('delivery' in status && status.delivery?.targetMet !== undefined
       ? { targetMet: status.delivery.targetMet }
       : {}),
-    ...('winner' in status &&
-    status.winner?.evaluation?.metrics &&
-    'consumed' in status &&
-    status.consumed
-      ? { metrics: status.winner.evaluation.metrics }
-      : {}),
     ...(metrics && { metrics }),
     ...(inspection.activity && { activity: inspection.activity }),
     workflow: status.workflow,
@@ -204,7 +179,6 @@ export function summarize(
     ...(inspection.decisionRecorded ? { decisionRecorded: true } : {}),
     iteration,
     limit,
-    ...(stage ? { stage } : {}),
     ...(at ? { updated: at } : {}),
     ...(objective ? { objective } : {}),
     ...(score === undefined ? {} : { score }),
@@ -315,8 +289,6 @@ export class RunCatalog {
       if (
         [
           'waiting_approval',
-          'target_met',
-          'budget_exhausted',
           'completed',
           'verified',
           'cancelled',

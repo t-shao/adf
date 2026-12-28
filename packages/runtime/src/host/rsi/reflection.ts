@@ -38,25 +38,16 @@ interface ReflectionState {
  * alternate attempt with equal content or an unbound trajectory export. */
 function developmentTrial(archive: RunArchive, python: string, state: ReflectionState) {
   const { document } = state.selected;
-  const { attemptId, trial, implementation, reportDigest, role, workflow } = document;
-  if (
-    document.kind !== 'fact' ||
-    !document.taskDigest ||
-    !attemptId ||
-    (!trial && (workflow !== 'compiler-opt' || role !== 'generate'))
-  )
+  const { attemptId, trial, implementation, reportDigest, role } = document;
+  if (document.kind !== 'fact' || document.upstream || !document.taskDigest || !attemptId || !trial)
     throw new Error('Expected a measured development trial');
   const verifier = archive.attempt(attemptId);
   const evaluation = archive.context(attemptId);
-  // The compiler fixes the producer's output, but the verifier names its input.
-  const inputs = Object.values(evaluation?.inputs ?? {});
-  const producerId =
-    trial?.producerId ?? (inputs.length === 1 ? inputs[0]!.producerAttemptId : undefined);
-  if (!producerId || !evaluation || (!trial && evaluation.role !== 'evaluate'))
-    throw new Error('Missing development trial inputs');
+  const producerId = trial.producerId;
+  if (!evaluation) throw new Error('Missing development trial inputs');
   const producer = archive.attempt(producerId);
   const source = archive.context(producerId);
-  const port = trial?.port ?? 'candidate';
+  const port = trial.port;
   const ref = producer.ref(port);
   const outcome = verifier.result.outcome;
   if (
@@ -67,10 +58,9 @@ function developmentTrial(archive: RunArchive, python: string, state: Reflection
     digest([state.selected.id, source.manifestDigest]) !== state.proof ||
     evaluation.role === role ||
     (outcome !== 'pass' && outcome !== 'reject') ||
-    (trial &&
-      (source.nodeDigest !== trial.nodeDigest ||
-        ref.digest !== trial.candidateDigest ||
-        outcome !== trial.outcome)) ||
+    source.nodeDigest !== trial.nodeDigest ||
+    ref.digest !== trial.candidateDigest ||
+    outcome !== trial.outcome ||
     (implementation &&
       (ref.digest !== implementation.candidateDigest ||
         producer.envelopeDigest !== implementation.generatorEnvelopeDigest))
@@ -79,7 +69,6 @@ function developmentTrial(archive: RunArchive, python: string, state: Reflection
   const report = archive.verifiedReport(ref, attemptId);
   if (
     report.digest !== reportDigest ||
-    (!report.evalReport && !trial) ||
     (implementation && implementation.evalSpecDigest !== report.evalReport?.evalSpecDigest)
   )
     throw new Error('Development report mismatch');

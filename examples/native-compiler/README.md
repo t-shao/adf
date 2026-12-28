@@ -1,6 +1,6 @@
 # 用 Codex 和 Hindsight 跑真实的编译优化
 
-这个示例在 Apple Silicon 上用 Apple Clang 编译优化前后的 C++17 内核。Python 只提交任务，流程由已有的 `compiler-opt` LangGraph 执行。所有任务共用一个私有工作区和一个新建的 Hindsight 记忆库。每个输入都可以在工作台检查代码、策略、实测、记忆来源和历史分支。
+这个示例在 Apple Silicon 上用 Apple Clang 编译优化前后的 C++17 内核。Python 只提交任务，流程由 [compiler-opt 样例](../compiler-opt/README.md) 的注册宿主执行。所有任务共用一个私有工作区和一个新建的 Hindsight 记忆库。每个输入都可以在工作台检查代码、策略、实测、记忆来源和历史分支。
 
 ## 准备
 

@@ -104,8 +104,8 @@ export function readWorkflow(
 ) {
   const { owner, task, selection, workflows, cache } = options;
   const { raw, maxIterations, template } = parseWorkflowTemplate(sourceText, workflows);
-  if (task?.explore?.includes('state') && !template.state)
-    throw new Error('This workflow cannot export a selection state');
+  if (task?.explore && !workflows?.resolve(raw.template, raw.revision).evidence)
+    throw new Error('Exploration requires a registered round verifier');
   const requested = new Map<string, ReleaseSelector>();
   const assets = new TemplateAssets({
     registerRelease(role, selector) {
@@ -128,11 +128,8 @@ export function readWorkflow(
     if (!asset) throw new Error('Expected evaluator manifest in workflow assets');
     return asset.bytes;
   };
-  const steps =
-    built.kind === 'registered' ? { ...built, ...registeredTools(built, readAsset, cache) } : built;
+  const steps = { ...built, ...registeredTools(built, readAsset, cache) };
   const kind = workflowId(steps);
-  if (steps.kind === 'registered' && task?.explore)
-    throw new Error('Exploration requires a registered round verifier');
   const { roles, bind } = templateBindings(steps);
   const nodes = new Map<string, ExecStepNode>(Object.entries(roles));
   const declared = [
@@ -226,10 +223,9 @@ export function taskDefinition(
   );
   const bindings = bindRunners(runners, cache);
   const { workers: nodes, tools: additionalTools } = templateBindings(descriptor.steps);
-  const tools =
-    descriptor.steps.kind === 'registered' && descriptor.steps.executables
-      ? descriptor.steps.executables
-      : toolIdentities(nodes, additionalTools, cache);
+  const tools = descriptor.steps.executables
+    ? descriptor.steps.executables
+    : toolIdentities(nodes, additionalTools, cache);
   const profileDigest = digest([source, policy.sourceDigest, bindings]);
   const identity = (definition: Descriptor) =>
     digest([
@@ -282,15 +278,8 @@ export function prepareTask(
   request: TaskRequest | ForkInput,
   expectedProfile: string,
 ) {
-  const inherited =
-    'fork' in request && request.fork.mode === 'state'
-      ? request.point.workflow.releases
-      : undefined;
-  const { descriptor, assets, description, profileDigest, revision, scope } = taskDefinition(
-    profile,
-    undefined,
-    inherited,
-  );
+  const { descriptor, assets, description, profileDigest, revision, scope } =
+    taskDefinition(profile);
   if (
     'fork' in request &&
     workflowId(request.point.workflow.steps) !== workflowId(descriptor.steps)
@@ -316,8 +305,7 @@ export function prepareTask(
       origin: undefined,
     };
   }
-  const data =
-    'fork' in request ? forkInputs(request, profile.task, revision, assets) : direct(request);
+  const data = 'fork' in request ? forkInputs(request, profile.task, assets) : direct(request);
   const { inputs, source, metadata } = data;
   const branch = data.origin ? data : undefined;
   const { steps } = descriptor;
@@ -340,7 +328,6 @@ export function prepareTask(
     autonomous,
     metadata,
     ...(branch ? { origin: branch.origin } : {}),
-    ...(branch?.seed ? { seed: branch.seed } : {}),
     ...(profile.task.explore
       ? {
           explore: {
@@ -362,6 +349,5 @@ export function prepareTask(
     assets,
     task,
     ...(branch?.guidance ? { suggestion: branch.guidance } : {}),
-    ...(branch?.inheritedMemory ? { inheritedMemory: branch.inheritedMemory } : {}),
   };
 }

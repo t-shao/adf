@@ -190,9 +190,9 @@ class WorkflowRpcHandler implements RpcMethodHandler {
     const sha = text(params, 'digest');
     if (!/^[0-9a-f]{64}$/.test(sha)) throw new RpcFault('invalid_params');
     const status = await executeWorkflowHost({ action: 'status', ...owner });
-    const diagnosis = 'approval' in status ? status.approval?.diagnosis : undefined;
+    const artifact = 'approval' in status ? status.approval?.artifact : undefined;
     if (
-      diagnosis?.digest !== sha &&
+      artifact?.digest !== sha &&
       !workflowOutputs(status).some(output => output.ref.digest === sha) &&
       !(
         status.task?.evidence &&

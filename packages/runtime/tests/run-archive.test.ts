@@ -2,7 +2,6 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { captureEvaluation } from '@adf/experiment';
 import {
   type ArtifactRef,
   canonicalJson,
@@ -15,23 +14,25 @@ import { isAgentSession } from '../src/execution/session.js';
 import { checkedMaterial } from '../src/host/feedback/materials.js';
 import {
   BlobStore,
+  commandRunner,
   MemoryHost,
   type MemoryPolicy,
   type MemoryProvider,
   MemoryRun,
   ReceiptStore,
   type ReflectionContext,
+  RoundReader,
   RunArchive,
   readMemoryActivity,
   readMemoryCatalog,
   recordMemoryActivity,
   withMemory,
+  workflowWorker,
 } from '../src/host/index.js';
 import { evaluationRunner } from '../src/host/runner-identities.js';
 import * as projection from '../src/host/trajectory.js';
 import { visibleSession } from '../src/plugins/codex-session.js';
 import { pointerKey, taskIdentity } from '../src/worker/identity.js';
-import { evaluationFeedback } from '../src/workflow/feedback.js';
 
 const runId = 'registered-run';
 const runner = { id: 'test', version: 1 };
@@ -107,12 +108,14 @@ async function commit(
     port: string;
     development?: ExecStepNode;
     report?: EvaluationReportPayload;
+    node?: ExecStepNode;
+    verdict?: { outcome: 'pass' | 'reject'; exitCode?: number };
   },
 ) {
   const context = {
     role: operation,
     manifestDigest,
-    nodeDigest: digest(measured?.development ?? operation),
+    nodeDigest: digest(measured?.development ?? measured?.node ?? operation),
     ...(measured?.development && {
       trajectory: { partition: 'development', agentVersion: 'fixture' },
     }),
@@ -150,13 +153,83 @@ async function commit(
   const result = {
     status: 'succeeded' as const,
     outcome: measured?.report ? 'reject' : 'ok',
+    ...measured?.verdict,
     outputs,
   };
   receipts.finishProcess(binding, row, result);
   return { attemptId, envelopeDigest, outputs };
 }
 
-// Verifier feedback for a compiler run without any strategy annotations.
+it('reconstructs a command round only from the pinned inputs and an exact exit verdict', async () => {
+  const project = MemoryHost.open(owner);
+  try {
+    const live = await project.freeze(request, blobs);
+    const memory = new MemoryRun(owner, request, live.manifest, blobs);
+    manifestDigest = digest(memory.manifest);
+    const worker = workflowWorker(undefined, receipts, blobs, runId, manifestDigest);
+    const reader = new RoundReader(runId, worker, receipts, blobs);
+    const producer = {
+      key: role,
+      role,
+      node: { ...node, outputs: { candidate: { kind: 'text' as const } } },
+      inputs: {},
+    };
+    const bound = memory.bind(producer);
+    const generated = await commit(
+      role,
+      { candidate: 'draft' },
+      [bound.inputs.adfMemory!],
+      true,
+      [],
+      {
+        runner: agent.runner,
+        port: 'adfMemory',
+        node: producer.node,
+      },
+    );
+    const candidate = generated.outputs.candidate!;
+    const check = { ...agent, runner: commandRunner, outcomes: ['pass', 'reject'] };
+    const verification = { key: 'check', role: 'check', node: check, inputs: { candidate } };
+    const controls = { manifestDigest, memory };
+    const read = () => reader.commandEvaluation(producer, 'candidate', verification, controls);
+    expect(read).toThrow(/committed evidence/);
+    const verdict = await commit('check', {}, [candidate], true, [], {
+      runner: commandRunner,
+      port: 'candidate',
+      node: check,
+      verdict: { outcome: 'reject', exitCode: 1 },
+    });
+    expect(read()).toMatchObject({
+      candidate: { attemptId: generated.attemptId, memoryDigest: live.manifest.snapshots.author },
+      evaluation: {
+        attemptId: verdict.attemptId,
+        hardPassed: false,
+        candidate: { digest: candidate.digest },
+      },
+    });
+    expect(() =>
+      reader.commandEvaluation(producer, 'candidate', verification, { ...controls, memory: live }),
+    ).toThrow();
+    expect(() =>
+      reader.commandEvaluation(producer, 'candidate', verification, {
+        ...controls,
+        manifestDigest: digest('other'),
+      }),
+    ).toThrow();
+    const legacy = await commit('legacy', {}, [candidate], true, [], {
+      runner: commandRunner,
+      port: 'candidate',
+      node: check,
+      verdict: { outcome: 'reject' },
+    });
+    const source = worker.archive!.committed(role, agent.runner).ref('candidate');
+    expect(() => worker.archive!.verifiedReport(source, legacy.attemptId)).toThrow(/exit code/);
+  } finally {
+    project.close();
+  }
+});
+
+// Registered development trial with a structured verifier report.
 async function measuredFailure(generate: ExecStepNode, memory: MemoryRun) {
   manifestDigest = digest(memory.manifest);
   const request = memory.bind({ key: 'generate', role: 'generate', node: generate, inputs: {} });
@@ -195,22 +268,29 @@ async function measuredFailure(generate: ExecStepNode, memory: MemoryRun) {
     },
   );
   const artifact = verifier.outputs.report!;
-  const evidence = captureEvaluation(
-    {
-      ref: report.candidatePointer,
-      attemptId: generator.attemptId,
-      envelopeDigest: generator.envelopeDigest,
+  const worker = workflowWorker(undefined, receipts, blobs, runId, manifestDigest);
+  const producer = worker.archive!.committed(request.key, request.node.runner);
+  const candidate = producer.ref('candidate');
+  const verified = worker.archive!.verifiedReport(
+    candidate,
+    verifier.attemptId,
+    'compiledArtifact',
+  );
+  expect(verified).toEqual(artifact);
+  const feedback = {
+    attemptId: verifier.attemptId,
+    reportDigest: verified.digest,
+    evalSpecDigest: report.evalSpecDigest,
+    summary: 'Correctness check failed',
+    fact: 'The candidate failed the reference comparison.',
+    trial: {
+      producerId: candidate.attemptId,
+      port: candidate.port,
+      candidateDigest: candidate.digest,
+      nodeDigest: digest(request.node),
+      outcome: 'reject' as const,
     },
-    report.evalSpecDigest,
-    { attemptId: verifier.attemptId, evaluator: report.evaluator },
-    artifact,
-  );
-  const feedback = evaluationFeedback(
-    { metric: 'error', direction: 'minimize', evalSpecDigest: report.evalSpecDigest },
-    evidence,
-    artifact,
-    [],
-  );
+  };
   await memory.observe('generate', feedback);
   return { generator, report, artifact, feedback };
 }
@@ -229,10 +309,21 @@ it('joins structured development feedback to a captured generation and checks it
     { ...agent, config: { trajectory: 'development', promptRef } },
     { topics: scope.topics },
   );
-  const target = { workflow: 'compiler-opt', role: 'generate', node: generate };
-  const selection = { workflow: target.workflow, role: target.role, topics: scope.topics };
+  const target = {
+    workflow: 'custom',
+    role: 'generate',
+    contractDigest: digest('registered workflow'),
+    node: generate,
+  };
+  const selection = {
+    workflow: target.workflow,
+    role: target.role,
+    contractDigest: target.contractDigest,
+    topics: scope.topics,
+  };
   const task = {
     runId: 'compiler',
+    contractDigest: target.contractDigest,
     workflow: target.workflow,
     roles: { generate },
     taskDigest: digest('dev'),

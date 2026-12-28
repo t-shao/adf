@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { computeCanonicalDigest } from '../../packages/kernel/dist/index.js';
-import { createCompilerPromptCohort, createCompilerPromptPair, readCompilerPromptReport } from '../../packages/runtime/dist/workflow/compiler-prompt-pair.js';
+import { createCompilerPromptCohort, createCompilerPromptPair, readCompilerPromptReport } from '../../examples/compiler-opt/prompt-pair.mjs';
 import { baselinePrompt, checkPrompt, metric, minImprovement, sourceDigest } from './workflow.mjs';
 import { digest } from '../digest.mjs';
 

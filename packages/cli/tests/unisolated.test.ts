@@ -26,19 +26,20 @@ import {
   createHostCompiler,
   createLocalWorker,
   pinDeployment,
-  prepareCompilerHoldout,
   ReceiptStore,
   RunArchive,
   workflowWorker,
 } from '@adf/runtime/host';
 import { Annotation, END, MemorySaver, START, StateGraph } from '@langchain/langgraph';
 import { expect, it, onTestFinished } from 'vitest';
+import { prepareCompilerHoldout } from '../../../examples/compiler-opt/validation.mjs';
+import { compilerOptExecution } from '../../../examples/compiler-opt/workflow.mjs';
 import { copyNode, type RegisteredWorkflow } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { executeWorkflowHost, withCliArchive } from '../src/workflow-host.js';
 import { WorkflowRegistry } from '../src/workflows/registry.js';
 import { Workspace } from '../src/workspace.js';
+import { sampleConfig, samples, workflows } from './sample-workflows.js';
 
 const example = fileURLToPath(new URL('../../../examples/registered-workflow/', import.meta.url));
 const standalone = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
@@ -280,7 +281,7 @@ result.write_text(json.dumps({"hardGatePassed":True,"metrics":{"size":len(output
       },
     };
     const config = join(root, 'workflow.yaml');
-    write(config, workflow);
+    write(config, sampleConfig(workflow));
     const assets = new TemplateAssets({});
     const source = assets.entry(workflow.input);
     const nodes = compilerOptExecution(workflow, assets);
@@ -300,7 +301,7 @@ result.write_text(json.dumps({"hardGatePassed":True,"metrics":{"size":len(output
       },
     };
     write(policyPath, policy);
-    const owner = { policyPath, dataDir, runners: { [runner]: { executable } } };
+    const owner = { workflows, policyPath, dataDir, runners: { [runner]: { executable } } };
     if (runner === 'codex') {
       const dir = join(root, 'sdk');
       mkdirSync(dir, { mode: 0o700 });
@@ -368,7 +369,7 @@ result.write_text(json.dumps({"hardGatePassed":True,"metrics":{"size":len(output
     }
     const call = (action: string, ...args: string[]) =>
       command(
-        standalone,
+        fileURLToPath(new URL('../../../examples/compiler-opt/host.mjs', import.meta.url)),
         join(root, 'approved'),
         action,
         '--runner-executable',
@@ -386,13 +387,14 @@ result.write_text(json.dumps({"hardGatePassed":True,"metrics":{"size":len(output
     expect(() => approve(pending.approval.id)).toThrow(/policy changed/);
     writeFileSync(executable, script);
     const done = approve(pending.approval.id);
-    expect(done).toMatchObject({ ...stamp, status: 'budget_exhausted' });
+    expect(done).toMatchObject({ ...stamp, status: 'verified' });
     expect(done.executions.entries).toEqual(Array(4).fill('completed'));
     expect(call('status')).toEqual(done);
     expect(
       await withCliArchive(
         { ...owner, dataDir: join(root, 'approved'), runId: done.runId },
         archive => archive.deployment,
+        samples,
       ),
     ).toBe('unisolated');
   },

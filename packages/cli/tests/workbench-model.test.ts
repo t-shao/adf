@@ -2,18 +2,17 @@ import { taskNode } from '@adf/runtime/host';
 import type { StateSnapshot } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
 import { visitAncestry } from '../src/analysis/checkpoint-history.js';
-import { historyTrend, rounds } from '../src/analysis/trend.js';
-import { WorkflowTrace } from '../src/analysis/workflow-map.js';
+import { recordedTrend } from '../src/analysis/recording.js';
+import { historyTrend } from '../src/analysis/trend.js';
+import { elapsedBetween, WorkflowTrace } from '../src/analysis/workflow-map.js';
 import { inputIdentity } from '../src/task-request.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { compilerOptExecution } from '../src/templates/compiler-opt.js';
-import { inputName, materialName, nodeInfo, roleName } from '../src/templates/presentation.js';
-import { finalGeneration, templateBindings } from '../src/templates/registry.js';
+import { templateBindings } from '../src/templates/registry.js';
 import type { Experience, RunDetail, StepEvidence } from '../src/web/contracts.js';
+import { inputName, materialName, nodeInfo, roleName } from '../src/web/labels.js';
 import { compare, detail, summarize, type ViewedRun } from '../src/web/projection.js';
 import { tickIndexes, tickLabels } from '../src/web/ui/chart.js';
 import { insights, pair } from '../src/web/ui/compare.js';
-import { stepState } from '../src/web/ui/detail.js';
 import { inRoundOrder, primaryInsights, readCount } from '../src/web/ui/experience.js';
 import { decode, downloadName, tableData } from '../src/web/ui/files.js';
 import {
@@ -41,10 +40,9 @@ import {
 } from '../src/web/ui/memory-text.js';
 import { activitySummary } from '../src/web/ui/records.js';
 import { changes, diffContext } from '../src/web/ui/rounds.js';
-import { explanation, groups, initialStep } from '../src/web/ui/timeline.js';
 import { alignTrend, trendScale } from '../src/web/ui/trend-plot.js';
 import { visits } from '../src/web/ui/workflow-path.js';
-import { inspectHistory } from '../src/workflow-inspection.js';
+import { workflows } from './sample-workflows.js';
 
 function snapshot(
   id: string,
@@ -158,43 +156,44 @@ it('follows only the observed checkpoint ancestry and omits failed or missing sc
     evaluation: { hardPassed: true, metrics: { bytes: 211, hidden: 42 } },
   });
   const head = snapshot('head', 'chosen', 'consume', { iteration: 2, incumbent: { score: 211 } });
-  const result = await inspectHistory(
+  const observed: StateSnapshot[] = [];
+  const complete = await visitAncestry(
     head,
     history(head, chosen, second, otherBranch, next, failed, first, begin),
-    'bytes',
+    (_parent, child) => {
+      observed.push(child);
+      return true;
+    },
   );
-  expect(result.partial).toBe(false);
-  expect(result.events).toStrictEqual([
-    { stage: 'generate', round: 1, result: 'completed' },
-    { stage: 'evaluate', round: 1, result: 'failed' },
-    { stage: 'select', round: 1, result: 'completed' },
-    { stage: 'generate', round: 2, result: 'completed' },
-    { stage: 'evaluate', round: 2, result: 'passed', score: 211 },
-    { stage: 'select', round: 2, result: 'completed', best: 211 },
+  expect(complete).toBe(true);
+  expect(observed.map(item => item.next[0])).toEqual([
+    'consume',
+    'select',
+    'evaluate',
+    'generate',
+    'select',
+    'evaluate',
   ]);
-  expect(groups(result)).toStrictEqual([
-    { round: 1, indexes: [0, 1, 2] },
-    { round: 2, indexes: [3, 4, 5] },
+  const points = observed
+    .reverse()
+    .filter(item => item.values.evaluation)
+    .map(({ values }) => ({
+      round: values.iteration,
+      metrics: { bytes: values.evaluation.hardPassed ? values.evaluation.metrics.bytes : null },
+    }));
+  expect(points).toEqual([
+    { round: 1, metrics: { bytes: null } },
+    { round: 2, metrics: { bytes: 211 } },
   ]);
-  expect(rounds(result.events)).toStrictEqual([
-    { index: 1, round: 1, value: undefined },
-    { index: 4, round: 2, value: 211 },
-  ]);
-  expect(initialStep(result.events)).toBe(4);
-  expect(initialStep(result.events, result.events[1])).toBe(1);
-  const partial = await inspectHistory(head, history(head, chosen, second), 'missing');
-  expect(partial.partial).toBe(true);
-  expect(partial.events[0]).toStrictEqual({ stage: 'evaluate', round: 2, result: 'invalid' });
-  expect(initialStep(partial.events, result.events[1])).toBe(0);
+  expect(await visitAncestry(head, history(head, chosen, second), () => true)).toBe(false);
 });
 
 it('reports only known checkpoint intervals, even across a clock reversal', async () => {
   const first = { ...snapshot('a', undefined, 'reproduce'), createdAt: '2026-09-28T10:00:00Z' };
   const second = { ...snapshot('b', 'a', 'diagnose'), createdAt: '2026-09-28T10:00:00.140Z' };
   const last = { ...snapshot('c', 'b', 'review'), createdAt: '2026-09-28T09:59:40Z' };
-  const result = await inspectHistory(last, history(second, first));
-  expect(result.events[0]?.intervalMs).toBe(140);
-  expect(result.events[1]).not.toHaveProperty('intervalMs');
+  expect(elapsedBetween(first, second)).toBe(140);
+  expect(elapsedBetween(second, last)).toBeUndefined();
 });
 
 it('fits every supported round count while retaining first and last axis labels', () => {
@@ -266,10 +265,18 @@ function run(id: string, score: number): ViewedRun {
   const status = {
     runId: id,
     workflow: 'compiler-opt' as const,
-    status: score <= 211 ? 'target_met' : 'budget_exhausted',
+    status: 'verified',
     executions: { truncated: false, entries: [] },
-    winner: { score },
-    consumed: { digest: 'candidate' },
+    delivery: {
+      state: 'delivered' as const,
+      usage: { rounds: 5 },
+      artifact: 'candidate',
+      metrics: { bytes: score },
+      targetMet: score <= 211,
+    },
+    outputs: [
+      { kind: 'candidate' as const, ref: { id: 'candidate', version: 1, digest: 'candidate' } },
+    ],
   };
   const inspection: ViewedRun['inspection'] = {
     source: 'input',
@@ -278,7 +285,7 @@ function run(id: string, score: number): ViewedRun {
     limit: 5,
     iteration: 5,
     objective: { metric: 'bytes', direction: 'minimize', target: 211 },
-    next: undefined,
+    pending: false,
     error: false,
     history: undefined,
     at: undefined,
@@ -296,10 +303,23 @@ it('shares trend projections across runs without overlaying incompatible or inco
         ...view.inspection,
         history: {
           partial: false,
-          events: [
-            { stage: 'evaluate', round: 1, result: 'failed', score: -999 },
-            { stage: 'evaluate', round: 2, result: 'passed', score: value },
-            { stage: 'evaluate', round: 3, result: 'passed', score: Number.NaN },
+          events: [],
+          rounds: [
+            {
+              round: 1,
+              verdict: 'failed',
+              selected: false,
+              candidate: 'failed',
+              metrics: { bytes: -999 },
+            },
+            {
+              round: 2,
+              verdict: 'passed',
+              selected: true,
+              candidate: 'candidate',
+              metrics: { bytes: value },
+            },
+            { round: 3, verdict: 'passed', selected: false, candidate: 'missing' },
           ],
         },
       },
@@ -311,9 +331,9 @@ it('shares trend projections across runs without overlaying incompatible or inco
   expect(paired.trends?.[1]).toMatchObject({
     metrics: [{ unit: '字节', target: 211, direction: 'minimize' }],
     points: [
-      { round: 1, metrics: { value: null } },
-      { round: 2, metrics: { value: 0 }, selected: true },
-      { round: 3, metrics: { value: null } },
+      { round: 1, metrics: { bytes: null } },
+      { round: 2, metrics: { bytes: 0 }, selected: true },
+      { round: 3, metrics: { bytes: null } },
     ],
   });
   const labels = { bytes: { label: '输出大小', unit: 'KiB' } };
@@ -334,9 +354,9 @@ it('shares trend projections across runs without overlaying incompatible or inco
   for (const chart of [
     historyTrend({ ...right.summary, delivery: 'failed' }, complete),
     historyTrend({ ...right.summary, phase: 'cancelled' }, complete),
-    historyTrend(right.summary, { ...complete, rounds: [] }),
   ])
     expect(chart?.points.some(point => point.selected)).toBe(false);
+  expect(historyTrend(right.summary, { ...complete, rounds: [] })).toBeUndefined();
   const scale = trendScale([-Number.MAX_VALUE, 0, Number.MAX_VALUE]);
   expect(scale.ticks.every(value => Number.isFinite(scale.y(value)))).toBe(true);
   expect(scale.y(0)).toBeCloseTo(98.5);
@@ -364,72 +384,61 @@ it('marks a published winner only when the evidence agrees, even with tied score
   expect(points('different')?.some(point => point.selected)).toBe(false);
   const inherited = {
     ...summary,
-    origin: { mode: 'state' as const, parent: 'old', offset: 3, round: 3 },
+    origin: { mode: 'artifact' as const, parent: 'old', offset: 0, round: 3 },
   };
-  expect(
-    historyTrend(inherited, { events, partial: false })?.points.some(point => point.selected),
-  ).toBe(false);
+  expect(historyTrend(inherited, { events, partial: false })).toBeUndefined();
 });
 
 it('keeps repair timing and shared node names specific to the workflow', () => {
-  expect(nodeInfo('bug-triage', 'review').label).toBe('确认诊断');
+  expect(nodeInfo('bug-triage', 'review').label).toBe('review');
   expect(nodeInfo('unregistered', 'review').label).toBe('review');
-  const repair = { id: 'case', title: '修复', workflow: 'bug-triage', phase: 'verified' as const };
-  const chart = historyTrend(repair, {
-    partial: false,
-    events: [
-      { stage: 'fix', result: 'completed', round: 1, intervalMs: 0 },
-      { stage: 'verify', result: 'failed', round: 1 },
-      { stage: 'fix', result: 'completed', round: 2, intervalMs: 43 },
-      { stage: 'verify', result: 'passed', round: 2, intervalMs: 37 },
+  const series = {
+    metrics: [{ key: 'passed', label: '验证通过', node: 'verify' }],
+    points: [
+      { round: 1, metrics: { passed: 0 } },
+      { round: 2, metrics: { passed: 1 } },
     ],
-  });
-  expect(chart?.metrics.map(metric => metric.node)).toEqual(['fix', 'verify']);
-  expect(chart?.points).toEqual([
-    { round: 1, metrics: { fix: 0, verify: null }, note: '验证未通过' },
-    { round: 2, metrics: { fix: 43, verify: 37 }, note: '验证通过' },
-  ]);
-  expect(
-    historyTrend(repair, {
-      partial: false,
-      events: [{ stage: 'verify', result: 'passed', round: 1 }],
-    }),
-  ).toBeUndefined();
+  };
+  const flow = {
+    nodes: ['verify'],
+    edges: [],
+    steps: [
+      { nodes: ['verify'], round: 1 },
+      { nodes: ['verify'], round: 2 },
+    ],
+    next: [],
+    partial: false,
+  };
+  expect(recordedTrend(series, flow).points).toEqual(series.points);
 });
 
 it('keeps prior rounds separate from the active step and handles a declined retry', () => {
-  const events: StepEvidence[] = [
-    { stage: 'prepare', result: 'completed' },
-    { stage: 'generate', round: 1, result: 'completed' },
-    { stage: 'evaluate', round: 1, result: 'passed', score: 332 },
-    { stage: 'select', round: 1, result: 'completed', best: 332 },
-  ];
   const current: RunDetail = {
     ...run('id', 332).summary,
     phase: 'waiting_approval',
-    stage: 'generate',
-    iteration: 1,
+    activity: 'generate',
+    iteration: 2,
     canCancel: true,
     canResume: false,
     outputs: [],
-    history: { partial: false, events },
+    flow: {
+      nodes: ['prepare', 'generate', 'evaluate', 'select'],
+      edges: [],
+      steps: [
+        { nodes: ['prepare'] },
+        { nodes: ['generate'], round: 1 },
+        { nodes: ['evaluate'], round: 1 },
+        { nodes: ['select'], round: 1 },
+      ],
+      next: ['generate'],
+      partial: false,
+    },
   };
   expect(roundLabel(current)).toBe('轮次 2 / 5');
-  expect(stepState(current, 'prepare')).toBe('done');
-  expect(stepState(current, 'generate')).toBe('current');
-  expect(stepState(current, 'evaluate')).toBe('future');
-  expect(stepState(current, 'select')).toBe('future');
-  events.push({ stage: 'generate', round: 2, result: 'declined' });
-  expect(initialStep(events)).toBe(4);
-  const declined = { ...current, phase: 'rejected' as const };
-  expect(stepState(declined, 'generate')).toBe('failed');
-  expect(stepState(declined, 'evaluate')).toBe('future');
-  expect(
-    explanation(current, { stage: 'evaluate', round: 2, result: 'passed', score: 292 }),
-  ).toContain('减少 40 字节');
-  expect(
-    explanation(current, { stage: 'evaluate', round: 3, result: 'passed', score: 292 }),
-  ).not.toContain('上一轮');
+  expect(visits(current.flow!, 4).nodes.get('generate')).toBe(1);
+  expect(current.flow!.next).toEqual(['generate']);
+  current.flow!.steps.push({ nodes: ['generate'], round: 2, result: 'declined' });
+  expect(visits(current.flow!, 5).nodes.get('generate')).toBe(2);
   expect(interval(87746)).toBe('1 分 27 秒');
   expect(interval(144)).toBe('144 毫秒');
 });
@@ -450,19 +459,34 @@ it('only compares like-for-like delivered scores and preserves an explicit selec
     objective: { metric: '得分', direction: 'maximize' as const, target: 400 },
   };
   expect(description(maximized)).toContain('还需增加 68');
-  const events: StepEvidence[] = [{ stage: 'evaluate', round: 1, result: 'passed', score: 412 }];
-  expect(description({ ...right.summary, history: { events, partial: false } })).toContain(
+  const events: StepEvidence[] = [];
+  const rounds = [
+    {
+      round: 1,
+      candidate: 'first',
+      selected: false,
+      verdict: 'passed' as 'passed' | 'failed',
+      metrics: { bytes: 412 },
+    },
+  ];
+  expect(description({ ...right.summary, history: { events, rounds, partial: false } })).toContain(
     '减少 201 字节（48.8%）',
   );
-  expect(description({ ...right.summary, history: { events, partial: true } })).not.toContain(
-    '相比',
-  );
-  events[0]!.result = 'failed';
-  expect(description({ ...right.summary, history: { events, partial: false } })).not.toContain(
-    '相比',
-  );
+  expect(
+    description({ ...right.summary, history: { events, rounds, partial: true } }),
+  ).not.toContain('相比');
+  rounds[0]!.verdict = 'failed';
+  expect(
+    description({ ...right.summary, history: { events, rounds, partial: false } }),
+  ).not.toContain('相比');
   const { comparisonGroup, ...unscored } = left.summary;
-  const waiting = { ...unscored, id: 'waiting', phase: 'waiting_approval' as const };
+  const waiting = {
+    ...unscored,
+    id: 'waiting',
+    phase: 'waiting_approval' as const,
+    delivery: 'running' as const,
+    targetMet: true,
+  };
   expect(comparisonGroup).toBe(right.summary.comparisonGroup);
   expect(result.same).toMatchObject({ memory: null, releases: null });
   const runs = [waiting, right.summary, left.summary];
@@ -508,7 +532,7 @@ it('only compares like-for-like delivered scores and preserves an explicit selec
   expect(compare(left, { ...right, summary: reversed })).not.toHaveProperty('delta');
 });
 
-it('distinguishes interrupted publishing, unconfirmed receipts, and running work', () => {
+it('distinguishes interrupted work, unconfirmed receipts, and running work', () => {
   const inspected = run('full', 211);
   const grants = { run: true, decide: true, resume: true, cancel: true };
   const pending = {
@@ -516,14 +540,14 @@ it('distinguishes interrupted publishing, unconfirmed receipts, and running work
     status: {
       workflow: 'compiler-opt' as const,
       runId: 'private',
-      status: 'target_met',
+      status: 'pending',
       executions: { truncated: false, entries: [] },
     },
-    inspection: { ...inspected.inspection, next: 'consume' as const },
+    inspection: { ...inspected.inspection, pending: true, activity: 'consume' },
   };
   const summary = summarize(pending, inspected.summary, false, 'session');
   expect(summary.phase).toBe('interrupted');
-  expect(summarize(pending, inspected.summary, true, 'session').phase).toBe('publishing');
+  expect(summarize(pending, inspected.summary, true, 'session').phase).toBe('pending');
   expect(detail({ ...pending, summary }, grants)).toMatchObject({ outputs: [], canResume: true });
   const uncertain = {
     ...pending,
@@ -586,7 +610,6 @@ it('keeps custom identifiers and metrics without guessing a repair workflow or a
   expect(title(summary)).toBe('asset-validation');
   expect(workflowInfo(summary.workflow)).toEqual({
     name: summary.workflow,
-    stages: [],
     icon: 'file',
   });
   expect(
@@ -596,8 +619,8 @@ it('keeps custom identifiers and metrics without guessing a repair workflow or a
   expect(inputName('previous', summary.workflow)).toBe('previous');
   expect(materialName('candidate', summary.workflow)).toBe('candidate');
   expect(inputName('constructor', 'compiler-opt')).toBe('constructor');
-  expect(roleName('diagnose', 'bug-triage')).toBe('分析原因');
-  expect(materialName('report', 'compiler-opt')).toBe('评测原文');
+  expect(roleName('diagnose', 'bug-triage')).toBe('diagnose');
+  expect(materialName('report', 'compiler-opt')).toBe('report');
   expect(workflowInfo('toString').name).toBe('toString');
   expect(description(summary)).toContain('图集占用减少 50 KiB（100%）');
   expect(filterRuns([summary], { query: 'asset-validation', status: 'all' })).toEqual([summary]);
@@ -608,7 +631,7 @@ it('requires a published candidate and complete evidence before naming the deliv
   const second = { ...first, round: 2, candidate: 'second' };
   const current: RunDetail = {
     ...run('id', 0).summary,
-    phase: 'target_met',
+    phase: 'verified',
     canCancel: false,
     canResume: false,
     history: { partial: false, events: [], rounds: [first, second] },
@@ -628,30 +651,10 @@ it('requires a published candidate and complete evidence before naming the deliv
   expect(
     selectedRound({
       ...current,
-      origin: { mode: 'state', parent: 'root', round: 1, offset: 1 },
+      origin: { mode: 'artifact', parent: 'root', round: 1, offset: 0 },
       history: { partial: false, events: [], rounds: [{ ...second, selected: false }] },
     }),
   ).toBeUndefined();
-});
-
-it('keeps advice available to other roles and suppresses only a prepared final generation', () => {
-  const current: RunDetail = {
-    ...run('id', 1).summary,
-    workflow: 'compiler-opt',
-    phase: 'waiting_approval',
-    stage: 'generate',
-    iteration: 1,
-    limit: 2,
-    guidance: { roles: ['generate'], closed: false, messages: [] },
-    outputs: [],
-    canCancel: false,
-    canResume: false,
-  };
-  const roles = current.guidance!.roles;
-  expect(finalGeneration(current, roles)).toBe(true);
-  expect(finalGeneration({ ...current, limit: 3 }, roles)).toBe(false);
-  expect(finalGeneration({ ...current, workflow: 'custom' }, roles)).toBe(false);
-  expect(finalGeneration(current, ['generate', 'review'])).toBe(false);
 });
 
 it('pairs only explicit readings in one report and preserves a measured zero', () => {
@@ -700,15 +703,15 @@ it('keeps owner text intact while making standard assessment summaries and multi
   const compiler = { workflow: 'compiler-opt', labels };
   const summary = 'passed. rate=0 (maximize). tiling';
   expect(feedbackSummary(summary, { workflow: 'other', labels })).toBe(summary);
-  expect(feedbackSummary(summary, compiler)).toBe('验证通过 · 吞吐量 0次 · 分块');
+  expect(feedbackSummary(summary, compiler)).toBe(summary);
   expect(
     feedbackSummary('Repair 0123456789ab verification result was reject.', {
       workflow: 'bug-triage',
     }),
-  ).toBe('修复未通过验证');
+  ).toBe('Repair 0123456789ab verification result was reject.');
   expect(
     feedbackSummary('Candidate abcdef012345 passed. rate=3.142857 (maximize).', compiler),
-  ).toBe('验证通过 · 吞吐量 3.14次');
+  ).toBe('Candidate abcdef012345 passed. rate=3.142857 (maximize).');
   for (const text of [
     'Trial passed. Keep all checks.',
     'passed. custom',
@@ -816,7 +819,10 @@ it('separates evaluator bindings in rankings and overlays even when input bytes 
     testSet: { text: 'sample' },
     referenceOutput: { text: 'expected' },
   };
-  const initial = compilerOptExecution({ generator, evalSpec }, new TemplateAssets({}));
+  const steps = workflows
+    .template('compiler-opt', 'v1')
+    .build({ parameters: { generator, evalSpec } }, new TemplateAssets({}));
+  const initial = steps.nodes;
   function bound(id: string, role: 'generate' | 'evaluate') {
     const file = {
       roles: [role],
@@ -829,14 +835,27 @@ it('separates evaluator bindings in rankings and overlays even when input bytes 
     } as const;
     const source = inputIdentity('source', [file]);
     const { evaluator } = templateBindings({
-      kind: 'compiler-opt',
-      ...initial,
-      generate: taskNode(initial.generate, 'generate', { table: file }),
-      evaluate: taskNode(initial.evaluate, 'evaluate', { table: file }),
+      ...steps,
+      nodes: {
+        ...initial,
+        generate: taskNode(initial.generate!, 'generate', { table: file }),
+        evaluate: taskNode(initial.evaluate!, 'evaluate', { table: file }),
+      },
     });
     const { status, inspection: base } = run(id, 200);
-    const event = { stage: 'evaluate', round: 1, result: 'passed', score: 200 } as const;
-    const inspection = { ...base, source, evaluator, history: { partial: false, events: [event] } };
+    const round = {
+      round: 1,
+      verdict: 'passed',
+      selected: true,
+      candidate: 'candidate',
+      metrics: { bytes: 200 },
+    } as const;
+    const inspection = {
+      ...base,
+      source,
+      evaluator,
+      history: { partial: false, events: [], rounds: [round] },
+    };
     const summary = summarize({ status, inspection }, { id, title: 'run' }, false, 'test-session');
     return { status, inspection, summary };
   }

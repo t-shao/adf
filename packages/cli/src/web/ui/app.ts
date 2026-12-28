@@ -299,7 +299,7 @@ function screen(view: Screen, family?: Family) {
       return comparePage(data, view.comparison, view.back);
     case 'run':
       return run
-        ? runPage(run, data, developer, ops, view.diagnosis, view.fromResults, family)
+        ? runPage(run, data, developer, ops, view.artifact, view.fromResults, family)
         : empty('未找到这次运行', '它可能已被移出工作区。', link('', 'button', '返回任务列表'));
     default:
       return queue.panel;

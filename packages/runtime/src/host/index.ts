@@ -2,16 +2,22 @@
 
 export { Compiler } from '../compiler.js';
 export { isAgyProfileId } from '../execution/agy-toolchain.js';
-export { parseEvalManifest } from '../execution/eval-manifest.js';
+export { parseEvalManifest, verifyEvalManifest } from '../execution/eval-manifest.js';
 export type { AgentSession, SessionEvent } from '../execution/session.js';
 export { executableFingerprint, type Fingerprints } from '../execution/trusted-executables.js';
 export { withWorkflowOtel } from '../observability/otel.js';
 export { linkWorkflowRun } from '../observability/trace-run.js';
-export { traceApproval, traceDevelopment, traceOperation } from '../observability/tracing.js';
+export {
+  traceApproval,
+  traceDevelopment,
+  traceNode,
+  traceOperation,
+} from '../observability/tracing.js';
 export type { MemoryLimits } from '../plugins/agent-memory.js';
 export { PluginRegistry } from '../plugins/registry.js';
 export {
   deploymentOf,
+  deploymentRecord,
   type HostPolicy,
   loadHostPolicy,
   pinDeployment,
@@ -23,6 +29,7 @@ export type { GuidanceState, GuidanceStore, Suggestion } from '../storage/guidan
 export { FileLock } from '../storage/owner-lock.js';
 export { ReceiptStore, TaskBindingConflict } from '../storage/receipt-store.js';
 export type { ArchivedContext } from '../worker/identity.js';
+export { samePointer } from '../worker/identity.js';
 export { createLocalWorker } from '../worker/local-backend.js';
 export { TaskWorker } from '../worker/task-worker.js';
 export type {
@@ -39,29 +46,10 @@ export type {
   TaskStatus,
   WorkerPort,
 } from '../worker/worker-port.js';
-export { createBugTriageGraph, previewBugTriage } from '../workflow/bug-triage.js';
-export { prepareCompilerHoldout } from '../workflow/compiler-holdout.js';
-export {
-  type CompilerOptSpec,
-  createCompilerOptGraph,
-  previewCompilerOpt,
-} from '../workflow/compiler-opt.js';
 export { type StepMetadata, stepMetadata } from '../workflow/inspection.js';
-export {
-  bugTriageWorkerOperations,
-  compilerOptWorkerOperations,
-  evaluationOperation,
-  type WorkflowWorker,
-} from '../workflow/worker-operations.js';
 export { approvedMemory, declaredTopics, withMemory } from './agent-inputs.js';
 export { type ArchivedAttempt, type ArchiveRef, RunArchive } from './archive.js';
-export {
-  type BoundRun,
-  type BoundWorkflow,
-  compilerSpec,
-  executeBoundWorkflow,
-  verifyWorkflowDelivery,
-} from './bound-run.js';
+export type { BoundRun } from './bound-run.js';
 export type {
   AttemptContext,
   DevelopmentEvidence,
@@ -94,7 +82,7 @@ export type {
 export { type MemoryManifest, MemoryRun, type MemoryRunRequest } from './memory/run.js';
 export { MemoryHost, type ProjectMemory } from './project.js';
 export { ExecutionDeclined } from './review.js';
-export { type CompilerSeed, type RoundEvidence, RoundReader, type RoundSource } from './rounds.js';
+export { type RoundEvidence, RoundReader, type RoundSource } from './rounds.js';
 export type { AssetChange, Revision, RevisionAsset, RsiTarget } from './rsi/assets.js';
 export { evaluationNode, originalAsset } from './rsi/assets.js';
 export type { FrozenHoldout, Holdout, HoldoutPair, HoldoutSource } from './rsi/gate.js';
@@ -136,4 +124,4 @@ export {
   taskNode,
 } from './task-inputs.js';
 export { readDevelopmentTrajectory } from './trajectory.js';
-export { withGuidance, workflowWorker } from './workflow-worker.js';
+export { type WorkflowWorker, withGuidance, workflowWorker } from './workflow-worker.js';

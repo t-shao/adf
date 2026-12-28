@@ -1,6 +1,5 @@
 import type { Experience, RunDetail } from '../contracts.js';
 import { el, fold, icon, link } from './elements.js';
-import { steps } from './language.js';
 import { fromHere } from './routes.js';
 
 type Activity = Experience['roles'][number];
@@ -27,7 +26,7 @@ const labels = {
 };
 
 function activityReport(activity: Activity, developer: boolean) {
-  const stage = steps[activity.role as keyof typeof steps] ?? activity.role;
+  const stage = activity.role;
   const detail = el(
     'div',
     'activity',
@@ -117,9 +116,7 @@ export function records(run: RunDetail) {
     const pins = fold('本次固定的版本', 'versions');
     pins.append(el('p', 'muted', '指令按启动时的版本执行，新增经验不会直接改写已发布的指令。'));
     for (const [role, version] of Object.entries(run.releases))
-      pins.append(
-        el('p', '', steps[role as keyof typeof steps] ?? role, ' · ', el('code', '', version)),
-      );
+      pins.append(el('p', '', role, ' · ', el('code', '', version)));
     section.append(pins);
   }
   if (run.executions?.entries.length) {

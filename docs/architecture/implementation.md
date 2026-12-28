@@ -1,6 +1,6 @@
 # ADF 实现参考
 
-[架构设计](overview.md) · [模块依赖](#模块依赖) · [代码导航](#代码导航) · [内置模板](#内置模板) · [恢复语义](#检查点回执与原始产物) · [扩展指南](#四个扩展维度) · [演进规划](#goal-与-hyperagent)
+[架构设计](overview.md) · [外部工作流指南](../guides/external-workflows.md) · [模块依赖](#模块依赖) · [代码导航](#代码导航) · [官方工作流样例](#官方工作流样例) · [恢复语义](#检查点回执与原始产物) · [扩展指南](#四个扩展维度) · [演进规划](#goal-与-hyperagent)
 
 ## 模块依赖
 
@@ -23,12 +23,12 @@
 |---|---|---|
 | 请求从哪里进入 | [CLI 分流](../../packages/cli/src/entry.ts) · [stdio](../../packages/cli/src/stdio.ts) · [工作台](../../packages/cli/src/web/workbench.ts) · [工作流预览](../../packages/cli/src/web/workflows.ts) · [Inspector](../../packages/cli/src/web/inspector.ts) | CLI 启动模板或外部图，Python 经 [stdio 协议](../../packages/protocol/src/index.ts)选择登记的 profile，工作台与 Inspector 提供图预览、路径回放、逐轮对比与受控操作 |
 | 谁能授予权限 | [Workflow Host](../../packages/cli/src/workflow-host.ts) · [外部图登记](../../packages/cli/src/workflows/registration.ts) · [HostPolicy](../../packages/runtime/src/policy.ts) | 固定输入、程序与已登记工作流版本，核对节点摘要、审批、取消和恢复 |
-| 哪个节点启动任务 | [工作流操作](../../packages/runtime/src/workflow/worker-operations.ts) · [TaskWorker](../../packages/runtime/src/worker/task-worker.ts) | 将业务端口映射到任务，校验身份、信封与返回产物 |
+| 哪个节点启动任务 | [工作流操作端口](../../packages/runtime/src/host/workflow-worker.ts) · [TaskWorker](../../packages/runtime/src/worker/task-worker.ts) | 将业务端口映射到任务，校验身份、信封与返回产物 |
 | 命令如何执行 | [Compiler](../../packages/runtime/src/compiler.ts) · [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) · [本机后端](../../packages/runtime/src/worker/local-backend.ts) | 编译执行描述，适配工具，监管进程和工作区 |
 | 经验与 RSI 如何闭环 | [项目宿主](../../packages/runtime/src/host/project.ts) · [开发反思](../../packages/runtime/src/host/rsi/reflection.ts) · [假设与分区](../../packages/runtime/src/host/rsi/hypothesis.ts) | 按角色冻结 Memory 快照、消费开发轨迹提出单假设提案、按三分区组织留出对照并管理 `stable` 版本账本 |
 | 证据如何复核 | [Kernel](../../packages/kernel/src/types.ts) · [Experiment](../../packages/experiment/src/evidence.ts) | Kernel 提供零运行时依赖的数据和摘要契约，Experiment 核验归因并应用验收规则 |
 
-**还有两条入口。** [工单导入](../../benchmarks/workflow-ticket-import/langgraph/run.mjs)由 CLI 启动独立脚本，使用专用[任务适配器](../../benchmarks/workflow-ticket-import/langgraph/task-adapter.mjs)和固定夹具。嵌入式 JS/TS 程序可直接组合 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 导出的图工厂与执行组件，自行承担授权、审批和持久化责任。下文的目录结构和命令针对本机模板。
+**还有两条入口。** [工单导入](../../examples/ticket-import/host.mjs)通过独立启动程序运行，使用专用[任务适配器](../../benchmarks/workflow-ticket-import/langgraph/task-adapter.mjs)和固定夹具。嵌入式 JS/TS 程序可直接组合 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) 导出的图工厂与执行组件，自行承担授权、审批和持久化责任。下文的目录结构和命令针对本机模板。
 
 ## 一次运行如何推进
 
@@ -39,9 +39,9 @@
 3. **核对执行内容。** 宿主补上运行身份和清单摘要。Compiler 将节点与输入编译为执行信封（`CompiledEnvelope`）。Codex 和 AGY 按角色核对执行授权。默认暂停并展示信封供审批，AGY 单次浏览器登录即使有预授权也会暂停。复用[专用登录](../design/agent-trajectories.md#复用本机专用登录)时，审批显示登录标识，仍按现有规则核对角色预授权。获批后，TaskWorker 重新编译，比对已批准的摘要，任何变化都会阻止执行。
 4. **执行并回传。** TaskWorker 查询原任务。新任务由本机后端登记并调用插件，已有任务按回执处理。后端提交前校验结果，TaskWorker 读回后再校验输出。操作层记录产物身份、核对来源，并把引用或评测证据返回图。
 
-## 内置模板
+## 官方工作流样例
 
-模板只描述参数和工具。下图为[编译优化](../../packages/runtime/src/workflow/compiler-opt.ts)和[缺陷修复](../../packages/runtime/src/workflow/bug-triage.ts)的实际节点与循环条件。两者都受 `budget.maxIterations` 限制，CLI 接受 1 至 64 的整数。
+核心包 `@adf/runtime` 与 `@adf/cli` 不再内置具体业务工作流。原先内置的[编译优化](../../examples/compiler-opt/README.md)与[缺陷修复](../../examples/bug-triage/README.md)已抽离到 `examples/` 作为独立的 `RegisteredWorkflow` 样例存在（与最小样例 [registered-workflow](../../examples/registered-workflow/README.md) 及 [ticket-import](../../examples/ticket-import/README.md) 同级）。两者均受 `budget.maxIterations` 限制，CLI 接受 1 至 64 的整数。
 
 ![编译优化从 prepare 到 generate、evaluate、select，可继续生成或复制胜者。缺陷修复从 reproduce 到 diagnose、review，批准后循环 fix 和 verify。](adf-overview.svg)
 
@@ -98,7 +98,7 @@
 | 01 Workflow | 原生 `StateGraph`、条件路由、中断、并行汇合 | 图调用业务操作。可通过[外部工作流登记](../../packages/cli/src/workflows/registration.ts)（见[示例](../../examples/registered-workflow/README.md)）或[本机适配表](../../packages/cli/src/templates/registry.ts)接入工作台预览、回放与评测；[宿主执行入口](../../packages/runtime/src/host/graph-session.ts)供内置适配器与[自定义图](../../packages/runtime/tests/graph-session.test.ts)共用。最小独立流程可参考[工单示例](../../benchmarks/workflow-ticket-import/langgraph/workflow.mjs) |
 | 02 Runner | [RunnerPlugin](../../packages/plugin-sdk/src/types.ts) 按 `id@version` 注册。模板支持 `shell-exec@1`、`shell-evaluator@1` 和显式授权的 `codex@1`、`agy@1` | AGY 仅支持文件输出（`standard` 下位于沙箱内；动态 Memory、人工建议与 RSI 文本资产目前限 Codex）。内置 Router 未获工作流宿主准入，路由由图处理 |
 | 03 Execution Backend | [WorkerPort](../../packages/runtime/src/worker/worker-port.ts) 提供执行、查询、恢复和整次运行取消。[本机后端](../../packages/runtime/src/worker/local-backend.ts) 监管进程与隔离 | 测试队列只验证契约。生产环境只接入本机，容器、远程节点和设备队列仍在规划中 |
-| 04 Evaluation | [Evaluator](../../packages/plugin-sdk/src/types.ts) 测量，宿主发布 EvaluationReport，[EvalGate](../../packages/experiment/src/gate.ts) 作出采纳决定 | 普通流程与[编译器 Prompt 对照](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)共用证据契约。当前生产适配器为 Shell 验证器，通用历史图分叉仍未开放 |
+| 04 Evaluation | [Evaluator](../../packages/plugin-sdk/src/types.ts) 测量，宿主发布 EvaluationReport，[EvalGate](../../packages/experiment/src/gate.ts) 作出采纳决定 | 普通流程与[编译器 Prompt 对照样例](../../examples/compiler-opt/prompt-pair.mjs)共用证据契约。当前生产适配器为 Shell 验证器，通用历史图分叉仍未开放 |
 
 图并行度只控制流程推进。设备配额、排队与独占由执行后端负责。LangGraph JS 1.8.1 的动态 `Send` 在 `maxConcurrency: 1` 下可能漏派，[工单并行示例](../../benchmarks/workflow-ticket-import/langgraph/README.md#concurrency-limit)拒绝该组合。
 
@@ -118,7 +118,7 @@
 
 ### Execution Backend 扩展指南
 
-[工作流操作](../../packages/runtime/src/workflow/worker-operations.ts)只得到执行步骤和读写产物身份的能力。宿主持有 [WorkerPort](../../packages/runtime/src/worker/worker-port.ts)，负责审批和绑定运行清单。[TaskWorker](../../packages/runtime/src/worker/task-worker.ts) 校验授权、编译信封、核对任务身份与候选来源、验证产物。后端持有实际资源和执行证据。
+[工作流操作端口](../../packages/runtime/src/host/workflow-worker.ts)只得到执行步骤和读写产物身份的能力。宿主持有 [WorkerPort](../../packages/runtime/src/worker/worker-port.ts)，负责审批和绑定运行清单。[TaskWorker](../../packages/runtime/src/worker/task-worker.ts) 校验授权、编译信封、核对任务身份与候选来源、验证产物。后端持有实际资源和执行证据。
 
 | 宿主操作 | 语义 |
 |---|---|
@@ -134,7 +134,7 @@
 
 ### Evaluation 扩展指南
 
-普通运行使用 [evaluationOperation](../../packages/runtime/src/workflow/worker-operations.ts)。传入候选、操作键和评测目标（清单摘要、主指标、方向），即可取得结构化证据。编译优化图根据硬验证与主指标选出本次运行的最佳候选。采纳一项策略变更需要独立的受控对照。
+普通运行在样例操作层（如 [compiler-opt/operations.mjs](../../examples/compiler-opt/operations.mjs)）调用已绑定的评测角色。传入候选、操作键和评测目标（清单摘要、主指标、方向），即可取得结构化证据。编译优化图根据硬验证与主指标选出本次运行的最佳候选。采纳一项策略变更需要独立的受控对照。
 
 | 边界 | 输入和职责 | 验证方式 |
 |---|---|---|
@@ -160,7 +160,7 @@ Python 和 CLI 按配置名提交输入、元数据与预算。首次初始化�
 
 ### 工作台与工作流的边界
 
-浏览器通过[工作台契约](../../packages/cli/src/web/contracts.ts)和[经验与版本视图](../../packages/cli/src/improvement/model.ts)读取宿主投影。共用的[分析计算](../../packages/cli/src/analysis/model.ts)和[模板展示信息](../../packages/cli/src/templates/presentation.ts)只处理数据。具体工作流的阶段说明、端口名称和历史摘要格式集中在模板侧，未识别的工作流保留原始名称和正文。宿主判断当前调用是否还能收到指导，实际执行始终重新核验授权。
+浏览器通过[工作台契约](../../packages/cli/src/web/contracts.ts)和[经验与版本视图](../../packages/cli/src/improvement/model.ts)读取宿主投影。共用的[分析计算](../../packages/cli/src/analysis/model.ts)与[通用标签映射](../../packages/cli/src/web/labels.ts)只处理数据；具体工作流的节点名称、条件分支与趋势由已登记工作流自行通过 `nodeLabels`、`publicRoutes`、`stepMetadata` 与 `trend()` 声明。宿主判断当前调用是否还能收到指导，实际执行始终重新核验授权。
 
 新增本机模板还需注册受信节点及图适配。展示信息不会创建执行入口，也不会修改已冻结的运行清单。
 
@@ -180,7 +180,7 @@ Python 和 CLI 按配置名提交输入、元数据与预算。首次初始化�
 
 ### 从编译优化开始验证
 
-[编译优化图](../../packages/runtime/src/workflow/compiler-opt.ts)已经能按正确性筛选候选、保留最优结果、达标早停和限制轮数。[生成步骤](../../packages/runtime/src/workflow/worker-operations.ts)接收基线与当前最优产物，尚无跨工作流的选择机制。[GEPA 实验](../../benchmarks/gepa-compiler-prompt/experiment.mjs)已演示开发反馈、预算预留与留出对照，预算记录仍由该实验单独管理。
+[编译优化样例](../../examples/compiler-opt/graph.mjs)已经能按正确性筛选候选、保留最优结果、达标早停和限制轮数。[生成操作](../../examples/compiler-opt/operations.mjs)接收基线与当前最优产物，尚无跨工作流的选择机制。[GEPA 实验](../../benchmarks/gepa-compiler-prompt/experiment.mjs)已演示开发反馈、预算预留与留出对照，预算记录仍由该实验单独管理。
 
 1. **Phase 5A · 绑定一个工作流。** 用同一份输入、评测条件和总预算，对比固定策略与按开发结果选择两套预授权生成配置的规则策略。每轮生成前预留一次尝试（Trial），生成失败也计入预算，重试同一已提交请求不重复扣减，复用现有图的迭代控制，避免内外层重复循环。先验证按次数计量，记录候选、策略版本、评测和停止原因。预算耗尽时可以返回最优候选，但必须单列是否达标。
 2. **Phase 5B · 选择和组合工作流。** 当同一目标确实需要不同流程时，再引入受信目录和 HyperAgent。例如先分析性能瓶颈，再选择代码优化或编译参数调优。由宿主管理父目标与子运行的关联、预算、取消和恢复。先验证串行委派，再考虑并行。

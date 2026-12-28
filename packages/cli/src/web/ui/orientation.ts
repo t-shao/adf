@@ -1,7 +1,7 @@
 import { baseView, inView, outcome, query, type View } from '../../analysis/model.js';
 import type { Dashboard, RunSummary } from '../contracts.js';
 import { el, icon, link } from './elements.js';
-import { measure, metricName, phaseName, steps, time } from './language.js';
+import { measure, metricName, phaseName, time } from './language.js';
 
 import { fromHere } from './routes.js';
 
@@ -16,11 +16,10 @@ function canAct(run: RunSummary, data: Dashboard) {
 
 function nextStep(run: RunSummary, data: Dashboard) {
   const write = data.access === 'write';
-  const stage = run.activity ?? (run.stage && steps[run.stage]);
+  const stage = run.activity;
   const state = outcome(run);
   if (run.phase === 'waiting_approval') {
-    const reason =
-      run.stage === 'review' ? '诊断已完成，等待确认后修复' : `${stage ?? '下一步'}前需要确认`;
+    const reason = `${stage ?? '下一步'}前需要确认`;
     return { reason, action: write && data.grants.decide ? '查看请求' : '查看详情' };
   }
   if (run.phase === 'interrupted' && write && data.grants.resume)

@@ -11,7 +11,7 @@ const waiting: RunSummary = {
   id: 'second',
   title: '待处理',
   phase: 'waiting_approval',
-  stage: 'review',
+  activity: '审核',
 };
 const target = { hash: '#/', wide: true, filter: { status: 'all', query: '' } };
 const signal = new AbortController().signal;
@@ -26,7 +26,11 @@ function reader() {
   const run: RunDetail = {
     ...waiting,
     outputs: [],
-    review: { approval: 'request', diagnosis: 'digest' },
+    review: {
+      approval: 'request',
+      request: { title: '审核', detail: '核对附件' },
+      artifact: 'digest',
+    },
     canCancel: true,
     canResume: false,
   };
@@ -115,7 +119,7 @@ it('opens the queue on mobile and resolves the desktop priority task without fol
   expect(api.read).not.toHaveBeenCalled();
   const work = await readScreen(api, signal, target);
   expect(work.canonical).toBe('#/run/second');
-  expect(work.diagnosis).toStrictEqual({ ready: true, text: '诊断原文' });
+  expect(work.artifact).toStrictEqual({ ready: true, text: '诊断原文' });
   expect(api.artifact).toHaveBeenCalledWith('second', 'digest', signal);
   api.data.single = true;
   api.data.runs = [{ ...waiting, id: 'current' }];
@@ -253,8 +257,8 @@ it('never approves empty, unreadable or missing diagnoses and lets a session fai
     .mockRejectedValueOnce(new RequestError(403));
   for (const message of ['为空', '无法预览', '不可用']) {
     const view = await readScreen(api, signal, target);
-    expect(view.diagnosis?.ready).toBe(false);
-    expect(view.diagnosis?.text).toContain(message);
+    expect(view.artifact?.ready).toBe(false);
+    expect(view.artifact?.text).toContain(message);
   }
   await expect(readScreen(api, signal, target)).rejects.toMatchObject({ status: 403 });
 });
@@ -270,7 +274,7 @@ it('opens results without fetching history or an approval and keeps the queue av
 
 it('distinguishes a focused result from the run queue and rechecks grants on a deep link', async () => {
   const api = reader();
-  api.run.explore = { modes: ['state'], maxRounds: 2 };
+  api.run.explore = { modes: ['artifact'], maxRounds: 2 };
   api.run.history = {
     partial: false,
     events: [],

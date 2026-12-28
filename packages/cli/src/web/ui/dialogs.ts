@@ -1,7 +1,7 @@
 import type { Dashboard, Preset, RunDetail } from '../contracts.js';
 import { button, el, fact, fold, iconButton } from './elements.js';
 import { fileContents } from './files.js';
-import { goal, inheritedWinner, measure, metricName, phaseName, workflowInfo } from './language.js';
+import { goal, measure, metricName, phaseName, workflowInfo } from './language.js';
 import { presetList } from './lists.js';
 
 type Guard = (data: Dashboard, run?: RunDetail) => boolean;
@@ -136,12 +136,7 @@ export function choosePreset(
     preset.memory && fact('经验', '启动时选取，运行中保持不变'),
     preset.pinned && fact('指令版本', '使用预设指定的已发布版本'),
     preset.agent && fact('助手执行', '预授权范围内可直接执行，其他调用需逐次确认'),
-    workflow.diagnosis && fact('诊断确认', '修复前需确认诊断'),
-    !workflow.stages.length && fact('所需确认', '工作流提出请求时需在运行详情中确认'),
-    Boolean(workflow.stages.length) &&
-      !preset.agent &&
-      !workflow.diagnosis &&
-      fact('所需确认', '无需额外确认'),
+    fact('所需确认', '工作流提出请求时需在运行详情中确认'),
     el(
       'p',
       'muted',
@@ -163,13 +158,7 @@ export function confirmAction(
   act: () => void,
 ) {
   const copy = {
-    reject: [
-      '拒绝本次请求？',
-      workflowInfo(run.workflow).stages.length
-        ? '拒绝后将结束本次运行，当前请求不会执行。'
-        : '工作流会收到拒绝决定，并按流程定义继续或结束。',
-      '确认拒绝',
-    ],
+    reject: ['拒绝本次请求？', '工作流会收到拒绝决定，并按流程定义继续或结束。', '确认拒绝'],
     cancel: run.phase.startsWith('cancel_')
       ? [
           '继续停止任务？',
@@ -215,10 +204,9 @@ export function confirmAction(
 }
 
 function reportPreview(run: RunDetail, text: string) {
-  const best =
-    run.history?.partial || inheritedWinner(run)
-      ? undefined
-      : run.history?.events.find(event => event.stage === 'evaluate' && event.score === run.score);
+  const best = run.history?.partial
+    ? undefined
+    : run.history?.rounds?.findLast(round => round.selected);
   const details = el(
     'div',
     'report',
@@ -241,9 +229,7 @@ export function previewFile(
 ) {
   const panel = show(
     label,
-    report && text && workflowInfo(report.workflow).stages.length
-      ? reportPreview(report, text)
-      : fileContents(text, size),
+    report && text && report.objective ? reportPreview(report, text) : fileContents(text, size),
     el('div', 'dialog-actions', button('下载文件', save, 'button primary', 'download')),
   );
   panel.classList.add('wide');

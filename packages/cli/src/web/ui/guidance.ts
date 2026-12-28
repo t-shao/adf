@@ -1,5 +1,5 @@
-import { roleName as recipient } from '../../templates/presentation.js';
 import type { Guidance } from '../contracts.js';
+import { roleName as recipient } from '../labels.js';
 import { RequestError } from './client.js';
 import { dismiss, show } from './dialogs.js';
 import { button, el, fold } from './elements.js';

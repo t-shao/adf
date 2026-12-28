@@ -18,7 +18,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "clients/python"))
 import adf_client as adf
 
-CLI = [shutil.which("node") or "node", str(REPO / "packages/cli/dist/bin.js")]
+CLI = [shutil.which("node") or "node", str(HERE / "host.mjs")]
 TASKS = [
     ("offset", "x 0 + 3 4 + + 1 *", 3),
     ("scale", "x 1 * 2 4 * *", 2),
@@ -31,7 +31,8 @@ def configure(root, compare=False):
     policy = root / "policy.json"
     python = str(Path(sys.executable).resolve())
     write(root / "opt.json", {
-        "template": "compiler-opt", "budget": {"maxIterations": 4},
+        "template": "compiler-opt", "revision": "v1", "budget": {"maxIterations": 4},
+        "parameters": {
         "generator": {"runner": "shell-exec", "strategy": True, "command": {
             "executable": python, "args": ["-I", "-c", (HERE / "optimize.py").read_text()],
         }},
@@ -41,11 +42,12 @@ def configure(root, compare=False):
             "compilerArgs": [], "verifier": {"text": (HERE / "verify.py").read_text()},
             "testSet": {"text": "256"}, "referenceOutput": {"text": "task/source"},
         },
+        },
     })
     write(registry, {"bytecode": {
         "config": "opt.json", "policy": "policy.json", "title": "8 位指令优化",
         "task": {
-            "evidence": True, "explore": ["artifact", "state"],
+            "evidence": True, "explore": ["artifact"],
             "inputs": {"source": {"kind": "text", "entry": True, "roles": ["evaluate"]}},
             "metrics": {
                 "instructions": {"label": "指令数", "unit": "条", "direction": "minimize",
@@ -58,7 +60,7 @@ def configure(root, compare=False):
     profiles = json.loads(registry.read_text())
     if compare:
         baseline = json.loads((root / "opt.json").read_text())
-        baseline["generator"]["command"]["args"].append("--identity-only")
+        baseline["parameters"]["generator"]["command"]["args"].append("--identity-only")
         write(root / "identity.json", baseline)
         profiles["identity"] = dict(profiles["bytecode"], config="identity.json")
         write(registry, profiles)
@@ -82,30 +84,30 @@ def run(root, task, wave="v1"):
                             metadata={"suite": "u8", "wave": wave, "case_id": name},
                             budget={"rounds": rounds}, idempotency_key=f"u8.{wave}.{name}")
         status = result["status"]
-        if "consumed" not in status:
+        if status["delivery"]["state"] != "delivered":
             raise RuntimeError(f"{name} did not deliver a verified artifact: {status['status']}")
         history = client.rounds(result["runId"])
         if history["partial"] or len(history["rounds"]) != rounds:
             raise RuntimeError(f"{name} has incomplete evidence")
         selected = next(row for row in reversed(history["rounds"]) if row["selected"])
-        if selected["candidate"] != status["consumed"]["digest"]:
+        if selected["candidate"] != status["delivery"]["artifact"]:
             raise RuntimeError(f"{name} delivery differs from the selected candidate")
         if client.artifact(result["runId"], selected["baseline"]).decode() != source:
             raise RuntimeError(f"{name} baseline mismatch")
         if b"256/256" not in client.artifact(result["runId"], selected["attachment"]):
             raise RuntimeError(f"{name} missing verifier detail")
-        output = client.artifact(result["runId"], status["consumed"]["digest"]).decode().strip()
+        output = client.artifact(result["runId"], status["delivery"]["artifact"]).decode().strip()
         return {"case": name, "runId": result["runId"], "result": output,
-                "metrics": status["winner"]["evaluation"]["metrics"], "status": status["status"]}
+                "metrics": status["delivery"]["metrics"], "status": status["status"]}
 
 
 def explore(root, run_id):
-    """Compare two new one-round budgets from the same historical point."""
+    """Start a new one-round budget from the selected artifact."""
     children = []
     with adf.Client.local(workspace=root / "state", executable=CLI) as client:
         before = client.status(run_id)
         start = client.rounds(run_id)["rounds"][0]
-        for mode in ("artifact", "state"):
+        for mode in ("artifact",):
             args = dict(round=1, mode=mode, budget={"rounds": 1},
                         idempotency_key=f"u8.offset.round1.{mode}")
             child = client.fork(run_id, **args)
@@ -113,7 +115,7 @@ def explore(root, run_id):
                 raise RuntimeError("Replay changed an existing exploration")
             history = client.rounds(child["runId"])
             row, = history["rounds"]
-            expected = start["candidate"] if mode == "artifact" else start["baseline"]
+            expected = start["candidate"]
             if history["partial"] or row["baseline"] != expected:
                 raise RuntimeError("Incorrect branch input")
             children.append({"runId": child["runId"], "mode": mode,
@@ -130,7 +132,7 @@ def repair(root):
                             metadata={"component": "lexer", "issue": "ID-42"},
                             budget={"rounds": 2}, idempotency_key="lexer.ID-42")
         approval = result["status"]["approval"]
-        diagnosis = client.artifact(result["runId"], approval["diagnosis"]["digest"])
+        diagnosis = client.artifact(result["runId"], approval["artifact"]["digest"])
         view = client.save_view(adf.View(
             title="解析器修复", group_by=["metadata.component", "metadata.issue"],
             columns=["outcome", "usage.rounds", "strategy"], filters={"profile": "repair"}))
@@ -206,7 +208,7 @@ def main():
                         help="start the complete interactive example or reopen it in --directory")
     parser.add_argument("--open", action="store_true", help="open --demo in your browser")
     parser.add_argument("--explore", action="store_true",
-                        help="also compare artifact and state branches after the first round")
+                        help="also fork from the first round candidate")
     parser.add_argument("--compare", action="store_true",
                         help="also run both tasks without constant folding at the same budgets")
     parser.add_argument("--repair", action="store_true",

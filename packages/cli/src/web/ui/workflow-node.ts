@@ -1,12 +1,6 @@
 import type { WorkerBinding, WorkflowBindings } from '../../analysis/workflow-bindings.js';
 import type { WorkflowDefinition, WorkflowEdge, WorkflowMap } from '../../analysis/workflow-map.js';
-import {
-  type Contract,
-  nodeInfo,
-  templateRoute,
-  workerContract,
-  workflowInfo,
-} from '../../templates/presentation.js';
+import { nodeInfo } from '../labels.js';
 
 export interface MapContext {
   workflow: string;
@@ -35,12 +29,7 @@ interface Engine {
   detail: string;
 }
 
-function engineFor(
-  context: MapContext,
-  id: string,
-  contract?: Contract,
-  worker?: WorkerBinding,
-): Engine {
+function engineFor(context: MapContext, id: string, worker?: WorkerBinding): Engine {
   const step = context.definition.annotations?.[id];
   if (step?.kind === 'disabled')
     return { kind: 'off', label: '未启用', detail: '此版本未启用该节点。' };
@@ -66,14 +55,8 @@ function engineFor(
   if (step?.kind === 'state' || id === '__start__' || id === '__end__')
     return { kind: 'frame', label: '框架逻辑', detail: '由 LangGraph 处理流程状态。' };
 
-  const runner = worker?.runner ?? contract?.runner;
+  const runner = worker?.runner;
   if (!runner) {
-    if (contract)
-      return {
-        kind: 'choice',
-        label: 'Agent / 命令',
-        detail: `角色 ${step?.role} · 由任务预设指定 Agent 或受信命令。`,
-      };
     return {
       kind: 'unknown',
       label: '未声明',
@@ -107,23 +90,17 @@ export function describeNode(context: MapContext, id: string) {
       ? definition.annotations[id]
       : undefined;
   const role = step?.kind === 'worker' ? step.role : undefined;
-  const contract = workerContract(workflow, role);
   const worker =
     role && bindings && Object.hasOwn(bindings.workers, role) ? bindings.workers[role] : undefined;
-  const engine = engineFor(context, id, contract, worker);
-  const inputs = worker?.inputs ?? [...(contract?.inputs ?? [])];
-  const outputs = worker?.outputs ?? [...(contract?.outputs ?? [])];
-  if (!worker?.inputs && worker?.memory) inputs.push({ name: 'adfMemory', kind: 'json' });
-  if (!worker?.outputs) {
-    if (worker?.strategy) outputs.push({ name: 'strategy', kind: 'text' });
-    if (worker?.regression) outputs.push({ name: 'regression', kind: 'file' });
-  }
+  const engine = engineFor(context, id, worker);
+  const inputs = worker?.inputs ?? [];
+  const outputs = worker?.outputs ?? [];
   const branches = definition.edges.filter(
     edge => edge.source === id && edge.conditional && !inactiveRoute(context, edge),
   );
-  const info = nodeInfo(workflow, id, outputs);
+  const info = nodeInfo(workflow, id);
   if (definition.nodeLabels) info.label = nodeLabel(context, id);
-  if (!workflowInfo(workflow).stages.length && step) {
+  if (step) {
     info.input = inputs.map(port => port.name).join('、') || step.reads.join('、') || '未声明';
     info.output = outputs.map(port => port.name).join('、') || step.writes.join('、') || '未声明';
   }
@@ -134,7 +111,7 @@ export function describeNode(context: MapContext, id: string) {
     outputs,
     worker,
     step,
-    runner: worker?.runner ?? contract?.runner,
+    runner: worker?.runner,
     branches: branches.length,
   };
 }
@@ -152,8 +129,6 @@ export function routeInfo(
   edge: WorkflowEdge,
 ): readonly [string, string, 'implicit'?] {
   if (inactiveRoute(context, edge)) return ['未启用', '此分支在当前版本未启用'];
-  const label = templateRoute(context.workflow, edge);
-  if (label) return label;
   if (edge.conditional) return ['按条件', edge.route ?? '由工作流状态决定'];
   if (context.definition.annotations?.[edge.source]?.kind === 'parallel')
     return ['汇合', '本步任务完成后进入下一步', 'implicit'];

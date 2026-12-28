@@ -8,13 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { computeCanonicalDigest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
-
 import { expect, it } from 'vitest';
+import { bugTriageExecutionNodes } from '../../../examples/bug-triage/workflow.mjs';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
+import { sampleConfig } from './sample-workflows.js';
 
 const execute = promisify(execFile);
-const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+const cli = fileURLToPath(new URL('../../../examples/bug-triage/host.mjs', import.meta.url));
 const sourceName = 'identifier-not-for-telemetry';
 const privateInput = 'local input not for telemetry';
 
@@ -88,8 +88,8 @@ it('correlates CLI restarts without exporting inputs or changing receipts', asyn
     const config = join(workspace, 'config.yaml');
     const failureConfig = join(workspace, 'fail.yaml');
     const policy = join(workspace, 'policy.json');
-    writeFileSync(config, JSON.stringify(template));
-    writeFileSync(failureConfig, JSON.stringify(failureTemplate));
+    writeFileSync(config, JSON.stringify(sampleConfig(template)));
+    writeFileSync(failureConfig, JSON.stringify(sampleConfig(failureTemplate)));
     writeFileSync(
       policy,
       JSON.stringify({

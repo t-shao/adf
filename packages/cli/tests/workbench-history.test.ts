@@ -195,7 +195,6 @@ it('rejects ambiguous keys, unknown nodes, positional samples and invalid metric
   const item = sample('one');
   expect(() => new RecordedRuns([item, item])).toThrow(/Duplicate/);
   const invalid: Partial<WorkflowHistory>[] = [
-    { workflow: 'bug-triage' },
     { workflow: '../path' },
     { next: ['unknown'] },
     { steps: [{ nodes: ['unknown'] }] },

@@ -12,6 +12,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { handle } from '../src/analysis/catalog.js';
 import {
   copyNode,
+  executeCli,
   generatorNode,
   type RegisteredWorkflow,
   type WorkflowOperations,
@@ -131,6 +132,147 @@ function fixture(definition = example) {
   return { root, open, start, workspace, policy, config, registry, directory };
 }
 
+it.each(['bug-triage', 'compiler-opt'])(
+  'rejects a legacy v1 %s manifest before reopening or dispatching',
+  async kind => {
+    const { config, policy, root } = fixture();
+    const owner = {
+      dataDir: join(root, 'legacy'),
+      policyPath: policy,
+      workflows: new WorkflowRegistry([example]),
+    };
+    await executeWorkflowHost({ ...owner, action: 'run', config });
+    const marker = join(owner.dataDir, 'workflow-manifest.json');
+    const manifest = JSON.parse(readFileSync(marker, 'utf8'));
+    expect(manifest.version).toBe('adf.workflow-manifest/v1');
+    manifest.workflow.steps = { kind };
+    writeFileSync(marker, JSON.stringify(manifest));
+    const files = [
+      marker,
+      join(owner.dataDir, 'receipts.sqlite'),
+      join(owner.dataDir, 'graph.sqlite'),
+    ];
+    const before = files.map(file => readFileSync(file));
+    for (const action of ['status', 'resume'] as const) {
+      await expect(executeWorkflowHost({ ...owner, action })).rejects.toThrow(
+        /Unsupported legacy built-in workflow manifest/,
+      );
+      expect(files.map(file => readFileSync(file))).toEqual(before);
+    }
+  },
+);
+
+it('pins the parameter objective once and derives the score from the delivered metrics', async () => {
+  const objective = vi.fn((parameters: Readonly<Record<string, unknown>>) => ({
+    metric: 'checked',
+    direction: 'maximize' as const,
+    target: Number(parameters.limit),
+  }));
+  const definition: RegisteredWorkflow = {
+    ...example,
+    objective,
+    complete: () => ({
+      status: 'verified',
+      outputs: [{ key: 'save/1', role: 'publish', port: 'exported' }],
+      metrics: { checked: 2, 'elapsed.ms': 0, 'bytes-out': 14 },
+    }),
+  };
+  const { root, config, policy } = fixture(definition);
+  const raw = JSON.parse(readFileSync(config, 'utf8'));
+  writeFileSync(config, JSON.stringify({ ...raw, parameters: { limit: 2 } }));
+  const owner = {
+    dataDir: join(root, 'state'),
+    policyPath: policy,
+    workflows: new WorkflowRegistry([definition]),
+  };
+  const initial = await executeWorkflowHost({ ...owner, action: 'run', config });
+  const manifest = JSON.parse(readFileSync(join(owner.dataDir, 'workflow-manifest.json'), 'utf8'));
+  expect(manifest.workflow.steps.objective).toStrictEqual({
+    metric: 'checked',
+    direction: 'maximize',
+    target: 2,
+  });
+  const done = await executeWorkflowHost({
+    ...owner,
+    action: 'decide',
+    approval: initial.approval!.id!,
+    decision: 'approve',
+  });
+  expect(done).toMatchObject({
+    delivery: { metrics: { checked: 2, 'elapsed.ms': 0, 'bytes-out': 14 }, targetMet: true },
+  });
+  expect(await executeWorkflowHost({ ...owner, action: 'status' })).toMatchObject({
+    delivery: { targetMet: true },
+  });
+  expect(objective).toHaveBeenCalledExactlyOnceWith({ limit: 2 });
+});
+
+it('validates the resolved objective and permits an absent objective', () => {
+  const template = new WorkflowRegistry([
+    {
+      ...example,
+      objective: parameters =>
+        parameters.enabled ? { metric: 'bad key', direction: 'minimize' } : undefined,
+    },
+  ]).template(example.id, example.revision);
+  const assets = new TemplateAssets({});
+  expect(template.build({}, assets)).not.toHaveProperty('objective');
+  expect(() => template.build({ parameters: { enabled: true } }, assets)).toThrow(
+    /Invalid workflow objective/,
+  );
+});
+
+it.each([
+  { metrics: { checked: 3 }, score: 2, error: /does not match/ },
+  { metrics: { '1invalid': 1 }, error: /metric key/ },
+  { metrics: { ['x'.repeat(65)]: 1 }, error: /metric key/ },
+  { metrics: { checked: NaN }, error: /metrics/ },
+  { metrics: { checked: Infinity }, error: /metrics/ },
+  { metrics: { checked: -Infinity }, error: /metrics/ },
+])('rejects invalid delivery metrics $metrics', async ({ error, ...measurements }) => {
+  const { start, workspace } = fixture({
+    ...example,
+    complete: () => ({
+      status: 'verified',
+      outputs: [{ key: 'save/1', role: 'publish', port: 'exported' }],
+      ...measurements,
+    }),
+  });
+  const { runId, status } = await start('invalid');
+  await expect(
+    workspace.write(writer => writer.decide(runId, status.approval!.id!, 'approve', 'confirm')),
+  ).rejects.toThrow(error);
+});
+
+it('merges an explicit score with secondary metrics', async () => {
+  const { start, workspace } = fixture({
+    ...example,
+    complete: () => ({
+      status: 'verified',
+      outputs: [{ key: 'save/1', role: 'publish', port: 'exported' }],
+      score: 0,
+      metrics: { size: 14 },
+    }),
+  });
+  const { runId, status } = await start('merge');
+  const result = await workspace.write(writer =>
+    writer.decide(runId, status.approval!.id!, 'approve', 'confirm'),
+  );
+  expect(result).toMatchObject({
+    delivery: { metrics: { checked: 0, size: 14 }, targetMet: false },
+  });
+});
+
+it('runs ticket help only through the standalone launcher', async () => {
+  const host = fileURLToPath(new URL('../../../examples/ticket-import/host.mjs', import.meta.url));
+  expect(execFileSync(process.execPath, [host, '--help'], { encoding: 'utf8' })).toContain(
+    '--parallel-validation',
+  );
+  await expect(executeCli(['run', 'ticket-import', '--data-dir', 'unused'])).rejects.toThrow(
+    /one workflow host operation/,
+  );
+});
+
 it('uses the same external StateGraph for preview, parallel replay, decision, evidence and delivery', async () => {
   const { open, workspace, start } = fixture();
   const app = new Workbench(workspace, grants);
@@ -148,7 +290,7 @@ it('uses the same external StateGraph for preview, parallel replay, decision, ev
   expect(first.status.approval?.value).toEqual({ kind: 'workflow_review', ...request });
   const paused = await app.read(id, true);
   expect(paused.review).toEqual({ approval: first.status.approval?.id, request });
-  expect(paused.stage).toBeUndefined();
+  expect(paused).not.toHaveProperty('stage');
   expect(paused.flow?.steps.map(event => event.nodes)).toContainEqual(['check', 'check']);
   expect(paused.flow?.partial).toBe(false);
   expect(paused.flow?.nodeLabels).toEqual(preview.definition?.nodeLabels);
@@ -225,7 +367,11 @@ it('pins the owner registration and keeps decision and cancellation fences acros
 
 it('fails closed on mismatched registration, policy, manifest or output receipt', async () => {
   expect(() => new WorkflowRegistry([example, example])).toThrow(/Duplicate/);
-  for (const id of ['compiler-opt', 'registered', '../path']) {
+  for (const id of ['compiler-opt', 'bug-triage']) {
+    const registration = { ...example, id };
+    expect(new WorkflowRegistry([registration]).resolve(id, example.revision).id).toBe(id);
+  }
+  for (const id of ['registered', '../path']) {
     expect(() => new WorkflowRegistry([{ ...example, id }])).toThrow();
   }
   const { policy, start } = fixture();

@@ -5,17 +5,14 @@ import {
   type BoundRun,
   createHostCompiler,
   createLocalWorker,
-  executeBoundWorkflow,
   type GraphAction,
   ReceiptStore,
-  RoundReader,
   RunArchive,
   readMemoryActivity,
   readMemoryCatalog,
   type Suggestion,
   unisolatedFacts,
   unisolatedNotice,
-  verifyWorkflowDelivery,
   workflowWorker,
 } from '@adf/runtime/host';
 import { openCheckpoints } from './checkpoints.js';
@@ -128,7 +125,6 @@ export async function historicalPoint(
       fingerprints: new Map(),
       capture: {
         round: request.round,
-        state: request.mode === 'state',
         record: match => {
           point = match;
         },
@@ -144,23 +140,15 @@ async function executeGraph(
   manifest: WorkflowManifest,
   run: BoundRun,
   request: GraphAction,
-  rounds: RoundReader,
   workflows: WorkflowRegistry | undefined,
   cancelled: boolean,
 ) {
-  const { workflow, task, runId } = manifest;
+  const { workflow, runId } = manifest;
   const { steps, source, maxIterations } = workflow;
-  if (steps.kind === 'registered') {
-    if (!workflows) throw new Error('Missing workflow registration');
-    const definition = workflows.resolve(steps.id, steps.revision);
-    const input = { runId, source, maxIterations, parameters: steps.parameters };
-    return executeRegistered(definition, steps, input, run, request, cancelled);
-  }
-  const bound = { source, maxIterations, steps };
-  const state = await executeBoundWorkflow(bound, run, request);
-  const verified =
-    task && !cancelled ? await verifyWorkflowDelivery(bound, state, rounds) : undefined;
-  return { ...state, verified, registration: undefined, ratioMetric: undefined };
+  if (!workflows) throw new Error('Missing workflow registration');
+  const definition = workflows.resolve(steps.id, steps.revision);
+  const input = { runId, source, maxIterations, parameters: steps.parameters };
+  return executeRegistered(definition, steps, input, run, request, cancelled);
 }
 
 async function performWorkflow(request: WorkflowHostRequest, inspect?: InspectionOptions) {
@@ -196,12 +184,10 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
       ...(memory
         ? {
             memory: { runId: memory.manifest.runId, roles: memory.status() },
-            memoryActivity: readMemoryActivity(
-              dir,
-              memory.manifest,
-              task?.origin?.mode === 'state' ? 'inherited' : 'selected',
-              { blobs, archive: archive ?? new RunArchive(runId, receipts, blobs, manifestDigest) },
-            ),
+            memoryActivity: readMemoryActivity(dir, memory.manifest, 'selected', {
+              blobs,
+              archive: archive ?? new RunArchive(runId, receipts, blobs, manifestDigest),
+            }),
           }
         : {}),
     });
@@ -254,22 +240,12 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
         runId,
         manifestDigest,
         memory,
-        task || workflow.steps.kind === 'registered'
-          ? {
-              inputs: task?.inputs ?? [],
-              autonomous: task?.autonomous ?? [],
-              check: checkTask,
-              ...(guidance ? { guidance } : {}),
-            }
-          : undefined,
-      );
-      const rounds = new RoundReader(
-        runId,
-        port,
-        receipts,
-        blobs,
-        task?.inputs.find(input => input.entry)?.sha256,
-        task?.seed,
+        {
+          inputs: task?.inputs ?? [],
+          autonomous: task?.autonomous ?? [],
+          check: checkTask,
+          ...(guidance ? { guidance } : {}),
+        },
       );
       const state = await executeGraph(
         manifest,
@@ -281,10 +257,8 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
           runId,
           manifestDigest,
           ...(memory ? { memory } : {}),
-          ...(task?.seed ? { seed: task.seed } : {}),
         },
         action === 'cancel' ? { action: 'status' } : { ...request, action },
-        rounds,
         request.workflows,
         Boolean(cancellation),
       );
@@ -303,14 +277,12 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
           ...(fence ?? result),
           ...runMetadata(terminal, port.archive),
           ...(verified ? { delivery: verified.delivery } : {}),
-          ...(expose && verified?.strategy ? { strategy: verified.strategy } : {}),
           executions: finalEvidence.executions,
         },
         inspection: inspect
           ? await inspectRun(
               manifest,
               receipts,
-              rounds,
               snapshot,
               history,
               !fence && decisionRecorded,
@@ -318,7 +290,8 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
                 ...inspect,
                 expose,
                 ...(!inspect.analysis && !inspect.capture && { compiled: state }),
-                ...(state.registration && { registration: state.registration }),
+                registration: state.registration,
+                ...(state.round && { round: state.round }),
                 ...(!fence && state.ratioMetric !== undefined && { metric: state.ratioMetric }),
               },
               policy.memory,
@@ -359,16 +332,5 @@ type PublishedOutput = {
 export function workflowOutputs(status: WorkflowHostStatus): PublishedOutput[] {
   if (status.task && (!('delivery' in status) || status.delivery?.state !== 'delivered')) return [];
   if ('outputs' in status && status.outputs) return status.outputs;
-  if ('candidate' in status && status.candidate)
-    return [{ kind: 'candidate', ref: status.candidate }];
-  if (!('winner' in status) || !status.winner) return [];
-  const outputs: PublishedOutput[] = [
-    { kind: 'candidate', ref: status.winner.candidate.ref },
-    { kind: 'report', ref: status.winner.evaluation.ref },
-  ];
-  if ('consumed' in status && status.consumed)
-    outputs.push({ kind: 'result', ref: status.consumed });
-  return outputs.filter(
-    (item, index) => outputs.findIndex(other => other.ref.digest === item.ref.digest) === index,
-  );
+  return [];
 }

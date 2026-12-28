@@ -45,22 +45,21 @@ Expected experiment outcomes: with legacy support 2→3 (accept), absent
 legacy 2→2 (reject), forbidden import (hard reject). No graph topology
 changes are allowed through this pilot's downstream policy fork boundary.
 
-## ADF CLI entry
+## Standalone launcher
 
 From the repository root after the setup above:
 
 ```sh
 state="$(mktemp -d)/state"
-node packages/cli/dist/bin.js run ticket-import --data-dir "$state"
-node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
+node examples/ticket-import/host.mjs --data-dir "$state"
+node examples/ticket-import/host.mjs --data-dir "$state" --resume
 node benchmarks/workflow-ticket-import/langgraph/test-cli.mjs
 ```
 
 The default run delivers A and B, quarantines two records and passes the hard
 gate. Check `report.json` for the metrics and report receipt.
 
-The only named CLI workflow here is `ticket-import`. It does not load
-arbitrary JavaScript or convert YAML. A resume uses the same private state
+The [launcher](../../../examples/ticket-import/README.md) invokes the fixed ticket workflow. A resume uses the same private state
 directory and the same parallel setting; it reuses the persisted LangGraph
 checkpoint and import receipt. `--resume` rejects non-workflow state without
 opening it as a LangGraph workflow. Template YAML and stdio use the workflow host.

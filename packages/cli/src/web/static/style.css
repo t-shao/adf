@@ -45,7 +45,7 @@ h3 { font-size: 1.07rem; line-height: 1.5; }
 small { font-size: .91rem; }
 code, pre { font: .94rem/1.75 ui-monospace, "SFMono-Regular", Consolas, monospace; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 290px; overflow: auto; padding: 16px; background: var(--rail); border-radius: var(--radius); }
-code, p, h1, h2, h3, strong, .task-name, .diagnosis, td, th { overflow-wrap: anywhere; }
+code, p, h1, h2, h3, strong, .task-name, .artifact, td, th { overflow-wrap: anywhere; }
 ::selection { background: #dbe4ff; color: #1b2b74; }
 :focus-visible { outline: 3px solid #526ce1; outline-offset: 3px; }
 #content:focus { outline: none; }
@@ -228,8 +228,8 @@ select { max-width: 100%; font-size: .94rem; }
 .failed .step-dot, .node.warning { background: var(--warning-fill); color: var(--warning); }
 .future .step-dot { border: 2px solid #e1e6ee; background: white; }
 .review, .outcome { max-width: 880px; margin-bottom: 25px; }
-.diagnosis, .agent { font-size: 1.03rem; margin: 12px 0 18px; }
-.diagnosis { white-space: pre-wrap; line-height: 1.85; max-height: 34vh; overflow: auto; padding: 17px 20px; background: var(--rail); border-radius: var(--radius); }
+.artifact, .agent { font-size: 1.03rem; margin: 12px 0 18px; }
+.artifact { white-space: pre-wrap; line-height: 1.85; max-height: 34vh; overflow: auto; padding: 17px 20px; background: var(--rail); border-radius: var(--radius); }
 .agent p, .records p, .help-text p { margin: 7px 0; }
 .agent .fold { margin: 0; }
 .agent-permissions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; overflow-wrap:anywhere; }
@@ -456,7 +456,7 @@ dialog .preview-file, .export-rows { max-height: 50dvh; overflow: auto; }
   .progress { margin-inline: -8px; padding-block: 16px; }
   .progress li { font-size: .83rem; }
   .step-dot { width: 19px; height: 19px; }
-  .diagnosis { padding: 14px; }
+  .artifact { padding: 14px; }
   .timeline-layout { grid-template-columns: minmax(0,1fr); }
   .insights { position: static; border: 0; padding-left: 0; order: -1; }
   .score-bars { gap:8px; }

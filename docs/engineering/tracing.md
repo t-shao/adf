@@ -6,7 +6,7 @@ Jaeger with its receiver and UI bound to loopback, then run your existing templa
 
 ```sh
 ADF_OTEL_ENDPOINT=http://127.0.0.1:4318/v1/traces \
-  node packages/cli/dist/bin.js run --config adf.yaml \
+  node examples/registered-workflow/host.mjs run --config preset.yaml \
   --data-dir ./private-run --policy owner-policy.json
 ```
 

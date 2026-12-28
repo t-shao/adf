@@ -1,5 +1,5 @@
-import { inputName } from '../../templates/presentation.js';
 import type { AgentPreview, RunSummary } from '../contracts.js';
+import { inputName } from '../labels.js';
 import { el, fold, icon } from './elements.js';
 import {
   type Context,

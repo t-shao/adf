@@ -1,18 +1,12 @@
 import { type ArtifactRef, computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import {
-  BlobStore,
-  type CompilerSeed,
-  type MemoryManifest,
-  type RoundEvidence,
-  taskArtifact,
-} from '@adf/runtime/host';
+import { BlobStore, type RoundEvidence, taskArtifact } from '@adf/runtime/host';
 import type { TaskManifest, TaskProfile } from './task-request.js';
 import type { TemplateAssets } from './templates/assets.js';
 import { choice, object, positiveInteger, string } from './templates/validation.js';
 import type { Descriptor } from './workflow-definition.js';
 
-export const modes = ['artifact', 'state'] as const;
+export const modes = ['artifact'] as const;
 export type ForkMode = (typeof modes)[number];
 
 export interface ForkRequest {
@@ -39,8 +33,6 @@ export interface ForkPoint {
   readonly task: TaskManifest;
   readonly round: RoundEvidence;
   readonly checkpoint: string;
-  readonly seed?: CompilerSeed;
-  readonly memory?: MemoryManifest;
 }
 
 export function forkRequest(raw: unknown): ForkRequest {
@@ -98,12 +90,7 @@ export interface ForkInput {
 
 /** Materialize only reachable immutable content. The new run receives no
  * parent database, credentials, pending decisions, tool sessions or request keys. */
-export function forkInputs(
-  input: ForkInput,
-  profile: TaskProfile,
-  revision: string,
-  assets: TemplateAssets,
-) {
+export function forkInputs(input: ForkInput, profile: TaskProfile, assets: TemplateAssets) {
   const { fork, point, directory } = input;
   const { mode, round, runId, guidance } = fork;
   const parent = point.task;
@@ -120,9 +107,6 @@ export function forkInputs(
     (!profile.guidance?.length || (guidance.role && !profile.guidance.includes(guidance.role)))
   )
     throw new RpcFault('invalid_params', 'Unknown guidance recipient');
-  const state = mode === 'state';
-  if (state && (!point.seed || parent.revision !== revision))
-    throw new RpcFault('stale_conflict', 'Checkpoint requires the original workflow revision');
   const blobs = new BlobStore(directory, [], true);
   const copied = new Set<string>();
   function copy(sha: string) {
@@ -132,23 +116,19 @@ export function forkInputs(
   }
   // Auxiliary roles (in particular the verifier) keep receiving the original
   // task. Only the preparation node receives the selected implementation.
-  const inputs = parent.inputs.map(port =>
-    !state && port.entry ? { ...port, entry: false } : port,
-  );
+  const inputs = parent.inputs.map(port => (port.entry ? { ...port, entry: false } : port));
   for (const port of inputs) {
     copy(taskArtifact(port).digest);
     if (!port.resource) for (const file of port.files ?? []) copy(file.sha256);
   }
-  const source: ArtifactRef = state
-    ? point.workflow.source
-    : {
-        id: 'entry-source',
-        version: 1,
-        digest: point.round.candidate,
-        kind: 'file',
-        parents: [],
-        producerAttemptId: null,
-      };
+  const source: ArtifactRef = {
+    id: 'entry-source',
+    version: 1,
+    digest: point.round.candidate,
+    kind: 'file',
+    parents: [],
+    producerAttemptId: null,
+  };
   copy(source.digest);
   const origin: Origin = {
     runId,
@@ -157,26 +137,13 @@ export function forkInputs(
     checkpoint: point.checkpoint,
     candidate: point.round.candidate,
     verdict: point.round.verdict,
-    offset: state ? (parent.origin?.offset ?? 0) + round : 0,
+    offset: 0,
   };
-  const seed = state ? point.seed : undefined;
-  if (seed) {
-    copy(seed.baseline.digest);
-    if (seed.incumbent) {
-      copy(seed.incumbent.candidate.ref.digest);
-      if (!seed.report) throw new Error('Missing inherited report');
-      copy(seed.report.digest);
-      if (seed.report.evalReport?.diagnosticsRef)
-        copy(seed.report.evalReport.diagnosticsRef.digest);
-    }
-  }
   return {
     source,
     inputs,
     origin,
     metadata: parent.metadata,
-    ...(seed ? { seed } : {}),
-    ...(state && point.memory ? { inheritedMemory: point.memory } : {}),
     ...(guidance ? { guidance } : {}),
   };
 }

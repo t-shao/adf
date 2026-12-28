@@ -11,7 +11,8 @@ import { BlobStore, MemoryHost, withMemory } from '../../packages/runtime/dist/h
 
 // Only --live contacts a provider. Every mode uses synthetic feedback and the public host API.
 const topics = ['arm64', 'counting'];
-const selection = { workflow: 'compiler-opt', role: 'generate', topics };
+import { compilerOptWorkflow } from '../../examples/compiler-opt/workflow.mjs';
+const selection = { workflow: compilerOptWorkflow.id, role: 'generate', topics };
 const taskCount = 31;
 const sameTask = 9;
 const generator = {
@@ -29,6 +30,7 @@ function policy(root) {
   return {
     project: 'synthetic-operations',
     directory: join(root, 'project'),
+    sources: [{ workflow: selection.workflow, role: selection.role, ports: ['report'], includeEvaluation: true }],
     strategyMetrics: ['multi-bank-counters'],
     topics,
   };

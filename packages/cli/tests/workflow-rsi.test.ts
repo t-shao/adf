@@ -13,21 +13,24 @@ import {
   loadHostPolicy,
   MemoryHost,
   MemoryRun,
-  prepareCompilerHoldout,
   ReceiptStore,
   readDevelopmentTrajectory,
   workflowWorker,
 } from '@adf/runtime/host';
 import { MemorySaver } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
-import { compilerValidation } from '../src/improvement/compiler.js';
+import {
+  compilerValidation,
+  prepareCompilerHoldout,
+} from '../../../examples/compiler-opt/validation.mjs';
+import { compilerOptExecution } from '../../../examples/compiler-opt/workflow.mjs';
 import { withCliArchive } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
 import { Workspace } from '../src/workspace.js';
 import { agyTranscript } from './agy-fixture.js';
+import { sampleConfig, sampleScope, sampleSplit, samples, workflows } from './sample-workflows.js';
 
 function createWorkflow(executable: string, topics: string[]) {
   writeFileSync(
@@ -85,6 +88,14 @@ function setup(root: string) {
     directory: join(root, 'project'),
     topics,
     strategyMetrics: ['trim'],
+    sources: [
+      {
+        workflow: 'compiler-opt',
+        role: 'generate',
+        ports: ['candidate', 'report'],
+        includeEvaluation: true as const,
+      },
+    ],
   };
   const runners = { codex: { executable } };
   const workflow = createWorkflow(executable, topics);
@@ -126,8 +137,8 @@ function setup(root: string) {
     debugCredentials: { codex: { OPENAI_API_KEY: 'synthetic-noncredential' } },
   };
   writeFileSync(policyPath, JSON.stringify(policy));
-  writeFileSync(config, JSON.stringify(workflow));
-  const options = { policyPath, runners, dataDir: join(root, 'development') };
+  writeFileSync(config, JSON.stringify(sampleConfig(workflow)));
+  const options = { workflows, policyPath, runners, dataDir: join(root, 'development') };
 
   return {
     owner,
@@ -149,7 +160,7 @@ it('describes only the stable authorization scope before the first release, with
   try {
     const { owner, options, workflow, config } = setup(root);
     const registry = join(root, 'registry.json');
-    const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+    const cli = fileURLToPath(new URL('../../../examples/compiler-opt/host.mjs', import.meta.url));
     const describe = (...args: string[]) =>
       JSON.parse(
         execFileSync(
@@ -172,7 +183,9 @@ it('describes only the stable authorization scope before the first release, with
     expect(() => describe('--scope')).toThrow(/following stable/);
     writeFileSync(
       config,
-      JSON.stringify({ ...workflow, generator: { ...workflow.generator, release: 'stable' } }),
+      JSON.stringify(
+        sampleConfig({ ...workflow, generator: { ...workflow.generator, release: 'stable' } }),
+      ),
     );
     const scope = describe('--scope');
     expect(scope).toMatchObject({
@@ -208,15 +221,18 @@ it('describes a strict compiler study with a capture-free node and the registere
     );
     writeFileSync(
       config,
-      JSON.stringify({
-        ...workflow,
-        generator: { ...workflow.generator, trajectory: 'development' },
-      }),
+      JSON.stringify(
+        sampleConfig({
+          ...workflow,
+          generator: { ...workflow.generator, trajectory: 'development' },
+        }),
+      ),
     );
-    writeFileSync(validation, JSON.stringify(held));
+    writeFileSync(validation, JSON.stringify(sampleConfig(held)));
     const development = digest('development');
     const id = await project.observe({
       workflow: workflow.template,
+      ...sampleScope(config, options),
       role: 'generate',
       topics,
       partition: 'development',
@@ -361,7 +377,7 @@ ${agyTranscript}
       } = compilerOptExecution(traced, new TemplateAssets({}));
       const credentials =
         runner === 'codex' ? { OPENAI_API_KEY: 'synthetic' } : { GEMINI_API_KEY: 'synthetic' };
-      writeFileSync(config, JSON.stringify(traced));
+      writeFileSync(config, JSON.stringify(sampleConfig(traced)));
       writeFileSync(
         options.policyPath,
         JSON.stringify({
@@ -383,44 +399,50 @@ ${agyTranscript}
         approval: start.approval.id,
         decision: 'approve',
       });
-      await withCliArchive(owner, archive => {
-        const attempts = archive.attempts();
-        const producer = attempts[1]!.attemptId;
-        const evaluator = attempts[2]!.attemptId;
-        const python = process.env.ADF_ATIF_PYTHON ?? join(root, 'missing-python');
-        expect(() =>
-          readDevelopmentTrajectory(archive, producer, {
+      await withCliArchive(
+        owner,
+        archive => {
+          const attempts = archive.attempts();
+          const producer = attempts[1]!.attemptId;
+          const evaluator = attempts[2]!.attemptId;
+          const python = process.env.ADF_ATIF_PYTHON ?? join(root, 'missing-python');
+          expect(() =>
+            readDevelopmentTrajectory(archive, producer, {
+              python,
+              evaluationAttemptId: attempts[3]!.attemptId,
+            }),
+          ).toThrow();
+          const view = readDevelopmentTrajectory(archive, producer, {
             python,
-            evaluationAttemptId: attempts[3]!.attemptId,
-          }),
-        ).toThrow();
-        const view = readDevelopmentTrajectory(archive, producer, {
-          python,
-          evaluationAttemptId: evaluator,
-        });
-        if (!process.env.ADF_ATIF_PYTHON) {
-          expect(view.status).toBe('sdk_unavailable');
-          return;
-        }
-        if (view.status !== 'available') throw new Error(view.status);
-        expect(view.report).toEqual(archive.attempt(evaluator).output('report'));
-        expect(view.report?.evalReport?.generatorEnvelopeDigest).toBe(view.evidence.envelopeDigest);
-        expect(view.report?.evalReport?.metrics.size).toBe(3);
-        expect(view.atif.toString()).not.toContain('private output');
-        const gepa = process.env.ADF_GEPA_PYTHON;
-        if (gepa) {
-          const consumer = fileURLToPath(new URL('./consume_atif.py', import.meta.url));
-          const received = execFileSync(gepa, ['-I', '-B', consumer], {
-            env: {},
-            cwd: root,
-            input: Buffer.concat([Buffer.from(`${JSON.stringify(view.report)}\n`), view.atif]),
-            encoding: 'utf8',
-            timeout: 15000,
-            stdio: ['pipe', 'pipe', 'ignore'],
+            evaluationAttemptId: evaluator,
           });
-          expect(received.trim()).toBe(createHash('sha256').update(view.atif).digest('hex'));
-        }
-      });
+          if (!process.env.ADF_ATIF_PYTHON) {
+            expect(view.status).toBe('sdk_unavailable');
+            return;
+          }
+          if (view.status !== 'available') throw new Error(view.status);
+          expect(view.report).toEqual(archive.attempt(evaluator).output('report'));
+          expect(view.report?.evalReport?.generatorEnvelopeDigest).toBe(
+            view.evidence.envelopeDigest,
+          );
+          expect(view.report?.evalReport?.metrics.size).toBe(3);
+          expect(view.atif.toString()).not.toContain('private output');
+          const gepa = process.env.ADF_GEPA_PYTHON;
+          if (gepa) {
+            const consumer = fileURLToPath(new URL('./consume_atif.py', import.meta.url));
+            const received = execFileSync(gepa, ['-I', '-B', consumer], {
+              env: {},
+              cwd: root,
+              input: Buffer.concat([Buffer.from(`${JSON.stringify(view.report)}\n`), view.atif]),
+              encoding: 'utf8',
+              timeout: 15000,
+              stdio: ['pipe', 'pipe', 'ignore'],
+            });
+            expect(received.trim()).toBe(createHash('sha256').update(view.atif).digest('hex'));
+          }
+        },
+        samples,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -445,7 +467,12 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
       decision: 'approve',
     });
     expect(done.memoryActivity?.roles.generate?.feedback).toBe(1);
-    const scope = { workflow: workflow.template, role: 'generate', topics };
+    const scope = {
+      workflow: workflow.template,
+      role: 'generate',
+      topics,
+      ...sampleScope(config, options),
+    };
     const before = project.exportDevelopment(scope);
     expect(before.documents[0]?.document.implementation?.strategies).toEqual(['trim']);
 
@@ -453,6 +480,7 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     const request = {
       runId: 'controlled',
       workflow: scope.workflow,
+      ...sampleScope(config, options),
       roles: { generate: nodes.generate },
     };
     const writable = await project.freeze(request, blobs);
@@ -479,9 +507,14 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
         },
       }),
     ).rejects.toThrow(/generators differ/);
-    const comparison = await prepareCompilerHoldout(input);
     const { rsi } = project;
-    const target = { workflow: scope.workflow, role: scope.role, node: nodes.generate };
+    const target = {
+      workflow: scope.workflow,
+      role: scope.role,
+      node: nodes.generate,
+      ...sampleScope(config, options),
+    };
+    const comparison = await prepareCompilerHoldout({ ...input, target });
     const proposal = rsi.propose({
       target,
       topics,
@@ -497,12 +530,23 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
       },
       change: { kind: 'prompt', text },
       summary: 'Avoid a redundant byte',
+      hypothesis: {
+        mechanism: 'Avoid postamble',
+        prediction: 'One fewer byte',
+        guard: 'Preserve token',
+        evidence: [before.documents[0]!.id],
+        asset: { kind: 'prompt', id: 'generate-prompt' },
+      },
+      split: sampleSplit(before.documents[0]!.document.taskDigest!, comparison.holdout.taskDigest),
+      original: workflow.generator.prompt,
       holdouts: [comparison.holdout],
     });
     const beforeDispatch = receipts.launches('controlled');
     await expect(comparison.recover(proposal.id, rsi)).rejects.toThrow(/terminal evidence/);
     expect(receipts.launches('controlled')).toEqual(beforeDispatch);
-    const pair = await comparison.run(rsi, proposal.id);
+    const pair = await rsi.runTrial(proposal.id, comparison.holdout.taskDigest, () =>
+      comparison.run(rsi, proposal.id),
+    );
     expect(pair.baseline.evaluation.metrics.size).toBe(7);
     expect(pair.proposed.evaluation.metrics.size).toBe(6);
     for (const arm of [pair.baseline, pair.proposed]) {
@@ -510,7 +554,7 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     }
     const launches = receipts.launches('controlled');
     expect(launches).toContainEqual(expect.objectContaining({ id: 'codex', count: 2 }));
-    const replay = await prepareCompilerHoldout(input);
+    const replay = await prepareCompilerHoldout({ ...input, target });
     expect(await replay.recover(proposal.id, rsi)).toEqual(pair);
     expect(await replay.run(rsi, proposal.id)).toEqual(pair);
     expect(receipts.launches('controlled')).toEqual(launches);
@@ -520,7 +564,9 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     const release = rsi.publish(review.id, { owner: 'test-owner', reason: 'Fixture acceptance' });
     writeFileSync(
       config,
-      JSON.stringify({ ...workflow, generator: { ...workflow.generator, release: release.id } }),
+      JSON.stringify(
+        sampleConfig({ ...workflow, generator: { ...workflow.generator, release: release.id } }),
+      ),
     );
     const released = await executeWorkflowHost({
       ...options,
@@ -534,7 +580,9 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
     const registry = join(root, 'registry.json');
     writeFileSync(
       config,
-      JSON.stringify({ ...workflow, generator: { ...workflow.generator, release: 'stable' } }),
+      JSON.stringify(
+        sampleConfig({ ...workflow, generator: { ...workflow.generator, release: 'stable' } }),
+      ),
     );
     writeFileSync(
       registry,
@@ -543,18 +591,18 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
           config,
           policy: options.policyPath,
           runners: options.runners,
-          task: { evidence: true, explore: ['state', 'artifact'] },
+          task: { evidence: true, explore: ['artifact'] },
         },
       }),
     );
-    const workspace = new Workspace(join(root, 'workspace'), registry, true);
+    const workspace = new Workspace(join(root, 'workspace'), registry, true, workflows);
     const parent = await workspace.write(writer => writer.submit('compile', 'parent'));
     const doneParent = await workspace.write(writer =>
       writer.decide(parent.runId, parent.status.approval!.id!, 'approve', 'approval'),
     );
-    expect(doneParent).toMatchObject({ status: 'budget_exhausted' });
+    expect(doneParent).toMatchObject({ status: 'verified' });
     const rollback = rsi.rollback(release.id, { owner: 'test-owner', reason: 'restore original' });
-    const fork = (mode: 'state' | 'artifact', key: string) =>
+    const fork = (mode: 'artifact', key: string) =>
       workspace.write(writer =>
         writer.fork({
           runId: parent.runId,
@@ -563,11 +611,8 @@ it('[os-agent] [os-candidate] gates a Prompt with real compiler receipts, then i
           idempotencyKey: key,
         }),
       );
-    const state = await fork('state', 'state');
-    expect(state.status.releases).toEqual({ generate: release.id });
-    expect(state.status.memory?.roles).toEqual(parent.status.memory?.roles);
     rsi.revoke(release.id, { owner: 'test-owner', reason: 'withdraw version' });
-    await expect(fork('state', 'state-blocked')).rejects.toThrow(/Revoked/);
+
     const artifact = await fork('artifact', 'artifact');
     expect(artifact.status.releases).toEqual({ generate: rollback.id });
     expect(artifact.status.approval?.value).toMatchObject({ prompt: workflow.generator.prompt });
@@ -601,7 +646,7 @@ async function replayCompilerPlan(capture: boolean) {
         generator: { ...workflow.generator, trajectory: 'development' },
       };
       const { generate } = compilerOptExecution(traced, new TemplateAssets({}));
-      writeFileSync(config, JSON.stringify(traced));
+      writeFileSync(config, JSON.stringify(sampleConfig(traced)));
       writeFileSync(
         options.policyPath,
         JSON.stringify({
@@ -615,39 +660,42 @@ async function replayCompilerPlan(capture: boolean) {
       );
     }
     writeFileSync(authority, JSON.stringify({ ...policy, trustedExecution: [] }));
-    writeFileSync(validation, JSON.stringify(held));
-    const workspace = new Workspace(join(root, 'workspace'), registry, true);
+    writeFileSync(validation, JSON.stringify(sampleConfig(held)));
+    const workspace = new Workspace(join(root, 'workspace'), registry, true, workflows);
     const parent = await workspace.write(writer => writer.submit('compile', 'develop'));
     await workspace.write(writer =>
       writer.decide(parent.runId, parent.status.approval!.id!, 'approve', 'review'),
     );
-    const scope = { workflow: workflow.template, role: 'generate', topics };
+    const scope = {
+      workflow: workflow.template,
+      role: 'generate',
+      topics,
+      ...sampleScope(config, options),
+    };
     const before = project.exportDevelopment(scope);
     expect(before.documents).toHaveLength(1);
     const document = before.documents[0]!;
     const task = document.document.taskDigest!;
     const register = () =>
       compilerValidation({
-        ...(capture && {
-          hypothesis: {
-            asset: { kind: 'prompt' as const, id: 'generate-prompt' },
-            mechanism: 'Drop the trailing newline',
-            prediction: 'Save a byte',
-            guard: 'Preserve the token',
-            evidence: [document.id],
-          },
-          split: {
-            development: [
-              {
-                family: 'training',
-                taskDigest: task,
-                sourceDigest: new TemplateAssets({}).entry(workflow.input).digest,
-              },
-            ],
-            selection: [],
-            final: [{ family: 'sealed', taskDigest: source.digest, sourceDigest: source.digest }],
-          },
-        }),
+        hypothesis: {
+          asset: { kind: 'prompt' as const, id: 'generate-prompt' },
+          mechanism: 'Drop the trailing newline',
+          prediction: 'Save a byte',
+          guard: 'Preserve the token',
+          evidence: [document.id],
+        },
+        split: {
+          development: [
+            {
+              family: 'training',
+              taskDigest: task,
+              sourceDigest: new TemplateAssets({}).entry(workflow.input).digest,
+            },
+          ],
+          selection: [],
+          final: [{ family: 'sealed', taskDigest: source.digest, sourceDigest: source.digest }],
+        },
         registry,
         profile: 'compile',
         policyPath: authority,
@@ -687,13 +735,18 @@ async function replayCompilerPlan(capture: boolean) {
     const request = { scope: current.scope, id: candidate.id };
     writeFileSync(
       validation,
-      JSON.stringify({ ...held, generator: { ...held.generator, release: 'stable' } }),
+      JSON.stringify(
+        sampleConfig({ ...held, generator: { ...held.generator, release: 'stable' } }),
+      ),
     );
     expect(register).toThrow(/release/);
-    writeFileSync(validation, JSON.stringify({ ...held, input: { text: 'different' } }));
+    writeFileSync(
+      validation,
+      JSON.stringify(sampleConfig({ ...held, input: { text: 'different' } })),
+    );
     await expect(app.validate(request)).rejects.toThrow(/changed/);
     expect((await page()).proposals).toEqual([]);
-    writeFileSync(validation, JSON.stringify(held));
+    writeFileSync(validation, JSON.stringify(sampleConfig(held)));
     // Simulate losing the host after both arms have finished but before recording the review.
     const interrupted = new Workbench(workspace, app.grants, undefined, [
       {

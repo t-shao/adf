@@ -19,7 +19,7 @@
 
 ## 单假设和独立终测
 
-注册工作流以宿主派生的 `target.contractDigest` 固定评测条件，在 `ValidationPlan` 和 `RsiRequest` 中同时给出 `hypothesis` 与 `split`。内置模板兼容已有调用，提供其中一项即启用两项校验。未启用时仍执行项目级输入去重和工作台派发预留，无法推断任务族。建议所有新计划启用完整契约。见[外部工作流端到端测试](../../packages/cli/tests/registered-memory.test.ts)与[跨会话恢复测试](../../packages/runtime/tests/rsi-study.test.ts)。
+注册工作流以宿主派生的 `target.contractDigest` 固定评测条件，在 `ValidationPlan` 和 `RsiRequest` 中同时给出 `hypothesis` 与 `split`。所有新计划应启用完整契约。见[外部工作流端到端测试](../../packages/cli/tests/registered-memory.test.ts)与[跨会话恢复测试](../../packages/runtime/tests/rsi-study.test.ts)。
 
 ```ts
 const hypothesis = {

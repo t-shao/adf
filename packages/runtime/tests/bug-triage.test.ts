@@ -1,6 +1,43 @@
+import { fileURLToPath } from 'node:url';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
-import { type BugTriageOperations, createBugTriageGraph } from '../src/workflow/bug-triage.js';
+
+interface BugTriageOperations {
+  reproduce(input: { key: string; source: string }): Promise<string>;
+  diagnose(input: { key: string; reproduction: string }): Promise<string>;
+  fix(input: {
+    key: string;
+    diagnosis: string;
+    reproduction: string;
+    iteration: number;
+    previous?: string;
+  }): Promise<string>;
+  verify(input: {
+    key: string;
+    candidate: string;
+    iteration: number;
+  }): Promise<'pass' | 'reject' | 'abort'>;
+}
+
+// The external JS sample has no declaration file. Type the port used by this fixture.
+const sample = fileURLToPath(new URL('../../../examples/bug-triage/graph.mjs', import.meta.url));
+const {
+  createBugTriageGraph,
+}: {
+  createBugTriageGraph(
+    ops: BugTriageOperations,
+    saver: MemorySaver,
+  ): {
+    invoke(
+      input: { runId: string; source: string; maxIterations: number } | Command | null,
+      config: { configurable: { thread_id: string } },
+    ): Promise<{ diagnosis: string; outcome?: string }>;
+    getState(config: { configurable: { thread_id: string } }): Promise<{
+      next: readonly string[];
+      values: { outcome?: string };
+    }>;
+  };
+} = await import(sample);
 
 function fixture(results: readonly ('pass' | 'reject' | 'abort')[]) {
   const carried: (string | undefined)[] = [];

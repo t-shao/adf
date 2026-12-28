@@ -26,13 +26,13 @@
 | 模块交互 | 传递什么 | 接收方做什么 |
 |---|---|---|
 | CLI / Python → [Workflow Host](../../packages/cli/src/workflow-host.ts) | CLI 传模板与策略路径；Python 经 stdio 传已登记的 `profile` 和幂等键 | 读取输入与轮数上限，按 [HostPolicy](../../packages/runtime/src/policy.ts) 核对节点摘要，把原始算子代码和运行清单固定到私有目录 |
-| [流程图](../../packages/runtime/src/workflow/compiler-opt.ts) → [操作层](../../packages/runtime/src/workflow/worker-operations.ts) | 原始代码、当前最优代码、步骤去重编号（运行 ID + 阶段 + 轮次） | 解析产物引用，组装待跑节点与输入；使用 Codex 或 AGY 时核验逐次审批或预授权范围，Codex 的可选人工建议固定进本轮输入 |
+| [流程图](../../examples/compiler-opt/graph.mjs) → [操作层](../../examples/compiler-opt/operations.mjs) | 原始代码、当前最优代码、步骤去重编号（运行 ID + 阶段 + 轮次） | 解析产物引用，组装待跑节点与输入；使用 Codex 或 AGY 时核验逐次审批或预授权范围，Codex 的可选人工建议固定进本轮输入 |
 | [TaskWorker](../../packages/runtime/src/worker/task-worker.ts) → [本机后端](../../packages/runtime/src/worker/local-backend.ts) | 运行身份、去重编号与待执行内容摘要（信封） | 核对批准摘要是否一致，登记新任务或复用已有回执；本机后端在 OS 沙箱内拉起并监管 Codex、AGY 或评测器，完成后写回执 |
 | 评测器 → 操作层 → 流程图 | 带来源绑定的 `EvaluationReport`、正确性结果与加速比 | 核对报告确实对应这份候选代码与固定评测规格；按“先过正确性，再按 `speedup` 严格更优”更新最优候选，最后经 `consume` 节点输出最终胜出代码 |
 
 例如优化直方图算子时，第 1 轮通过数值等价且加速 `1.2×`，第 2 轮虽跑出 `1.5×` 但在热点桶分布上算错。若预算为两轮且未早停，流程最终仍输出第 1 轮代码，结束状态为 `budget_exhausted`。判断本次结果时应同时查看 `status`、`winner` 和 `consumed`（最终交付产物）。
 
-[查看两张内置模板的节点与循环](implementation.md#内置模板) · [模板与策略配置规则](../design/workflow-host.md#模板和策略如何对应)
+[查看官方样例的节点与循环](implementation.md#官方工作流样例) · [外部工作流开发指南](../guides/external-workflows.md) · [配置与策略规则](../design/workflow-host.md#模板和策略如何对应)
 
 ## 多任务探索与工作台
 
@@ -42,7 +42,7 @@
 |---|---|---|
 | **按任务绑定动态输入** | CLI `adf submit` / Python `workflow.submit` → [工作区](../../packages/cli/src/workspace.ts) + [任务输入绑定](../../packages/runtime/src/host/task-inputs.ts) | 同一 `profile` 可传入不同 `text` / `json` / `file` / `directory` / `git`（支持 `snapshot` 快照或只读 `reference` 引用）、业务元数据与轮次预算；多进程共享工作区登记，各运行独占写锁 |
 | **运行中注入人工建议** | Python `workflow.suggest` / 工作台（`--allow-guidance`）→ [建议存储](../../packages/runtime/src/storage/guidance.ts) → 下一轮 `adfGuidance` 输入 | 不中断重来，按角色顺序在回执事务内领取并固定到下一次调用输入；不修改长期资产、Memory 或执行权限 |
-| **历史轮次探索分支** | `adf fork` / `workflow.fork` / 工作台（`--allow-explore`）→ [探索模块](../../packages/cli/src/exploration.ts) | 支持两种起点：`artifact` 模式取指定轮次候选作为新输入、允许换配置重跑；`state` 模式在原配置下继承当轮基线与历史最佳继续迭代；父运行数据只读不改写 |
+| **历史轮次探索分支** | `adf fork` / `workflow.fork` / 工作台（`--allow-explore`）→ [探索模块](../../packages/cli/src/exploration.ts) | 采用通用的 `artifact` 产物派生模式：取指定轮次经宿主核验的候选作为新运行输入、允许换配置重跑，父运行数据只读不改写 |
 | **工作流预览、回放与成果工作台** | `adf web --registry ...` → [工作台](../../packages/cli/src/web/workbench.ts) + [工作流预览](../../packages/cli/src/web/workflows.ts) + [运行目录查询](../../packages/cli/src/analysis/catalog.ts) + [Run Archive](../design/run-archive.md) | 默认只读，提供 [LangGraph 图预览、实际执行路径回放与逐轮指标对比](../design/workflow-host.md#工作流预览与运行回放)、成果视图（`adf.view/v1`）、自主表现配对分析（`adf.analysis/v1`）与运行关系图；启动、继续、分支、建议、记忆与 RSI 分别按开关授权 |
 
 ## 工作流调试
@@ -76,7 +76,7 @@ node "$cli" web --data-dir "$state" --policy "$policy"
 
 | 阶段 | 参与模块 | 关键规则 |
 |---|---|---|
-| **1. 记下事实** | [操作层](../../packages/runtime/src/workflow/worker-operations.ts) → [MemoryRun](../../packages/runtime/src/host/memory/run.ts) → [FeedbackLedger](../../packages/runtime/src/host/feedback/ledger.ts) | 核对报告来源后记入加速比、验证结果及受信验证器标出的 `adf.strategy.<name>`；报错、拒批、原始源码和独立测试集数据不记入 |
+| **1. 记下事实** | `complete.feedback` → [MemoryRun](../../packages/runtime/src/host/memory/run.ts) → [FeedbackLedger](../../packages/runtime/src/host/feedback/ledger.ts) | 按每条验证回执独立核对来源后记入结果及受信验证器标出的 `adf.strategy.<name>`；报错、拒批、原始源码和独立测试集数据不记入 |
 | **2. 筛选并冻结** | [MemoryHost](../../packages/runtime/src/host/project.ts)（可选 [Hindsight](../design/workflow-memory.md#可选-hindsight)）+ [Run Archive](../design/run-archive.md) → 运行 CAS 与清单 | 新运行启动时按项目、流程、角色、主题和字节上限筛选；外部检索或归纳结果必须逐条核对本地有效来源；选中的目录、详情及获授权的[归档原件](../design/workflow-memory.md#按需查阅归档原件)冻结到本次 CAS，摘要写入清单 |
 | **3. 审批、调取与追溯** | 宿主审批视图 + [本机只读 MCP](../../packages/runtime/src/host/memory/tool.ts) → `Codex` 会话 | 审批人看到全部可查详情；Codex 启动只拿紧凑目录，会话内按编号调用只读 `recall({"id":"M1"})` 读取详情或归档原件，每次读取写入 `memory-recall.jsonl`；工作台开启 `--allow-memory` 可按轮追溯，追加 `--allow-feedback` 后可纠正或撤回 |
 | **4. 恢复不变** | `MemoryRun` 只读已冻结快照 | 后续轮次、审批和崩溃恢复始终沿用同一份快照，不重新查库或请求远端 |
@@ -99,8 +99,8 @@ RSI 的两条提案路径共用独立对照和发布审批；用于验收的两�
 | 阶段 | 参与模块 | 不能越过的红线 |
 |---|---|---|
 | **提名** | [ProjectRsi](../../packages/runtime/src/host/rsi/project.ts)（[开发反思](../../packages/runtime/src/host/rsi/reflection.ts)或外部优化器如 [GEPA](../../benchmarks/gepa-compiler-prompt/README.md)） | 只基于开发记录提出改动，每次只改工作流中某一个 Agent 角色的一份纯文本 Prompt 或 Skill（含 `references/`）；严格模式须声明单假设（机制/证据/预测/保护条件）并遵守 2048 字节改动预算；开发高分和 Hindsight 建议不能替代独立测试 |
-| **冻结** | [prepareCompilerHoldout](../../packages/runtime/src/workflow/compiler-holdout.ts) / [prepareLocalTrials](../../packages/cli/src/improvement/local.ts) → `ProjectRsi.propose` | 固定原节点、候选文本、环境配置 `controlsDigest` 与 `development / selection / final` 样本三分区，在项目事务内统一预留终测且严禁与开发记录重叠；若开记忆，旧版与新版共用同一只读快照 |
-| **对照** | `ProjectRsi.runTrial` → [compiler-prompt-pair](../../packages/runtime/src/workflow/compiler-prompt-pair.ts)（或注册工作流本机对照）→ 复用 `StateGraph` + `TaskWorker` + OS 沙箱 | 严格计划经 `runTrial` 按样本至多派发一次；旧版（`baseline`）与新版（`proposed`）在独立验证目录分线程从同一起点生成候选并沙箱评测，验证侧关闭轨迹采集；测试集原始报告留在评测宿主，严禁回流反思或开发反馈 |
+| **冻结** | [prepareCompilerHoldout](../../examples/compiler-opt/validation.mjs) / [prepareLocalTrials](../../packages/cli/src/improvement/local.ts) → `ProjectRsi.propose` | 固定原节点、候选文本、环境配置 `controlsDigest` 与 `development / selection / final` 样本三分区，在项目事务内统一预留终测且严禁与开发记录重叠；若开记忆，旧版与新版共用同一只读快照 |
+| **对照** | `ProjectRsi.runTrial` → [compiler-prompt-pair](../../examples/compiler-opt/prompt-pair.mjs)（或注册工作流本机对照）→ 复用 `StateGraph` + `TaskWorker` + OS 沙箱 | 严格计划经 `runTrial` 按样本至多派发一次；旧版（`baseline`）与新版（`proposed`）在独立验证目录分线程从同一起点生成候选并沙箱评测，验证侧关闭轨迹采集；测试集原始报告留在评测宿主，严禁回流反思或开发反馈 |
 | **评审** | [RSI 评审](../../packages/runtime/src/host/rsi/gate.ts) + [EvalGate](../../packages/experiment/src/gate.ts) / [工作流规则](../design/workflow-rsi.md#由工作流定义验收规则) | 核对报告来源、同一起点和评测器一致；数值门禁（正确性 + 限制 + 提升幅度）或已登记的确定性工作流规则（`rsi.registerRule`）全部通过才进入待负责人审核，任一项不通过即拒绝 |
 | **发布、回滚与撤销** | 受信宿主或授权工作台 → `publish` / `rollback` / `revoke`；新运行通过 `select` 加载 | 支持跟随 `stable` 稳定指向或锁定指定历史版本（发布摘要），加载后仍须重新核验节点授权；`rollback` 生成指回上一有效版本的新记录，`revoke` 永久撤销问题版本，均不影响正在运行的任务 |
 
@@ -112,7 +112,7 @@ RSI 的两条提案路径共用独立对照和发布审批；用于验收的两�
 
 | 接入方式 | 适合谁用 | 模块调用链 | 权限与边界 |
 |---|---|---|---|
-| **本机 CLI / 工作台** | 开发者 / CI / 跨任务复盘 | `packages/cli` → 内置宿主 `Workflow Host` → `StateGraph` → `TaskWorker` | 开箱即用，支持内置模板运行、任务提交、历史探索、图预览与回放、成果视图、工作台审批与受控 RSI 验证发布 |
+| **本机 CLI / 工作台** | 开发者 / CI / 跨任务复盘 | 样例或自有宿主入口 → `Workflow Host (@adf/cli)` → `StateGraph` → `TaskWorker` | 支持已登记工作流的运行、任务提交、历史探索、图预览与回放、成果视图、工作台审批与受控 RSI 验证发布 |
 | **Python / 外部系统 stdio RPC** | 上层调度系统 / Python 工程 | [Python 客户端](../../clients/README.md) → [stdio RPC (`adf.rpc/v1`)](../../packages/cli/src/stdio.ts) → `profiles.json` + `stdio-receipts.sqlite` → `Workflow Host` | 客户端只能选宿主提前登记好的 `profile` 并带幂等键，支持 `submit` / `suggest` / `fork` / `analyze`，无权指定任意程序、凭据或策略；响应丢失时用原幂等键对账 |
 | **登记外部 LangGraph 图** | 自有业务流程团队 | 自有 JS/TS 启动入口 → `executeCli` / `serveWorkbench` 登记 [RegisteredWorkflow](../../packages/cli/src/workflows/registration.ts) → `Workflow Host` → 自有 `StateGraph` → `TaskWorker` | 业务代码只负责图路由与结果核验，复用 ADF 授权、OS 沙箱、回执恢复、工作台预览/路径回放、开发反馈与 RSI 验收；客户端不能上传可执行图（见[外部工作流示例](../../examples/registered-workflow/README.md)） |
 | **JS / TS 嵌入自有程序** | 自定义宿主 / RSI 控制器 / 基准框架 | 调用方 → 宿主基础库 [`@adf/runtime/host`](../../packages/runtime/src/host/index.ts) → 自定义图（`advanceGraph`） / `RunArchive` / `MemoryHost` / `ProjectRsi` → `TaskWorker` | 跳过 CLI，直接组合自定义流程图、新后端与自定义 RSI 规则，同时由调用方自己承担授权校验、负责人认证和持久化责任 |

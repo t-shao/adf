@@ -57,7 +57,7 @@ it('keeps familiar node names and routes local to their own workflow', () => {
   expect(known.input).toBe('query');
 });
 
-it('reserves approval and verification semantics for the matching template', () => {
+it('uses registered metadata even for familiar node names', () => {
   const definition: WorkflowDefinition = {
     nodes: ['review', 'verify'],
     edges: [],
@@ -67,16 +67,16 @@ it('reserves approval and verification semantics for the matching template', () 
     },
   };
   const repair = { workflow: 'bug-triage', definition };
-  expect(describeNode(repair, 'review').engine.kind).toBe('human');
+  expect(describeNode(repair, 'review').engine.kind).toBe('interrupt');
   expect(describeNode({ ...repair, workflow: 'external' }, 'review').engine.kind).toBe('interrupt');
   expect(describeNode(repair, 'verify').output).not.toContain('回归记录');
-  const verify = { runner: 'shell-exec', regression: true };
+  const verify = { runner: 'shell-exec', outputs: [{ name: 'regression', kind: 'file' }] };
   expect(
     describeNode(
       { ...repair, bindings: { source: 'preset', workers: { verify }, limit: 1 } },
       'verify',
     ).output,
-  ).toContain('回归记录');
+  ).toBe('regression');
 });
 
 it('uses actual agent and port information before template defaults', () => {

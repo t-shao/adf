@@ -21,7 +21,7 @@ def review(client, name):
                             metadata={"component": "lexer", "issue": name}, budget={"rounds": 1})
         run_id = result["runId"]
     request = client.status(run_id)["approval"]
-    diagnosis = client.artifact(run_id, request["diagnosis"]["digest"]).decode()
+    diagnosis = client.artifact(run_id, request["artifact"]["digest"]).decode()
     if "A 到 z 的连续区间包含标点" not in diagnosis:
         raise ValueError("Unexpected tokenizer diagnosis")
     if name == "guided":

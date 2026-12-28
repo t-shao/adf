@@ -2,14 +2,16 @@ import { stepMetadata } from '@adf/runtime/host';
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import { expect, it, vi } from 'vitest';
 import { topology, type WorkflowMap } from '../src/analysis/workflow-map.js';
-import { displayLabel, presetBindings } from '../src/templates/inspection.js';
+import { TemplateAssets } from '../src/templates/assets.js';
+import { displayLabel, runBindings } from '../src/templates/inspection.js';
 import { connector, positions, project } from '../src/web/ui/workflow-layout.js';
 import { describeNode, inactiveRoute, routeInfo } from '../src/web/ui/workflow-node.js';
 import { mermaid, previewBranches, previewFocus, visits } from '../src/web/ui/workflow-path.js';
 import { previewCatalog } from '../src/web/workflows.js';
+import { workflows } from './sample-workflows.js';
 
 async function workflowPreviews() {
-  const catalog = await previewCatalog()();
+  const catalog = await previewCatalog(workflows.previews())();
   return catalog.map(({ id, definition }) => {
     if (!definition) throw new Error(`Missing graph for ${id}`);
     return { workflow: id, id, definition };
@@ -58,6 +60,7 @@ it('separates retry and next captions when a node can also loop to itself', () =
 });
 
 it('gets worker roles, named routes and public state fields from all compiled definitions', async () => {
+  expect(await previewCatalog()()).toEqual([]);
   const catalog = await workflowPreviews();
   const expected = new Map([
     ['bug-triage', 8],
@@ -75,17 +78,19 @@ it('gets worker roles, named routes and public state fields from all compiled de
     for (const edge of conditional) {
       expect(edge.route).toBeTruthy();
       expect(mermaid(definition)).toContain(edge.route!);
-      expect(routeInfo(preview, edge)[0]).not.toBe('按条件');
+      expect(routeInfo(preview, edge)[1]).toBe(edge.route);
     }
     for (const node of nodes) {
-      expect(describeNode(preview, node).engine.label).not.toBe('未声明');
+      if (annotations![node]?.kind === 'worker')
+        expect(describeNode(preview, node).engine.label).toBe('未声明');
+      else expect(describeNode(preview, node).engine.label).not.toBe('未声明');
     }
   }
   const repair = catalog.find(entry => entry.id === 'bug-triage')!;
-  expect(describeNode(repair, 'review').engine.kind).toBe('human');
+  expect(describeNode(repair, 'review').engine.kind).toBe('interrupt');
   expect(describeNode(repair, 'verify')).toMatchObject({
     step: { reads: ['candidate', 'diagnosis', 'iteration', 'maxIterations'] },
-    inputs: [{ name: 'candidate' }],
+    inputs: [],
     outputs: [],
   });
   expect(repair.definition.edges.find(edge => edge.route === 'retry_fix')).toMatchObject({
@@ -94,8 +99,8 @@ it('gets worker roles, named routes and public state fields from all compiled de
   });
   const compiler = catalog.find(entry => entry.id === 'compiler-opt')!;
   expect(describeNode(compiler, 'evaluate')).toMatchObject({
-    runner: 'shell-evaluator',
-    outputs: [{ name: 'report', kind: 'eval-report' }],
+    step: { role: 'evaluate' },
+    outputs: [],
   });
   expect(describeNode(compiler, 'select').branches).toBe(3);
 });
@@ -145,13 +150,30 @@ it('keeps preset metadata separate from the admitted worker and omits private fi
       executable: '/private/agent',
       memory: { topics: ['private'] },
     },
-    evalSpec: { metric: 'latency_ms', direction: 'minimize', verifier: '/private/check' },
+    evalSpec: {
+      metric: 'latency_ms',
+      direction: 'minimize',
+      verifier: { text: 'private' },
+      testSet: { text: 'private' },
+      referenceOutput: { text: 'private' },
+      aggregation: 'exact',
+      toolchainVersion: 'fixture',
+      compilerArgs: [],
+      verifierExecutable: '/private/check',
+    },
     routerThreshold: 0,
   };
-  const bindings = presetBindings('compiler-opt', profile, 4);
+  const bind = () =>
+    runBindings({
+      maxIterations: 4,
+      steps: workflows
+        .template('compiler-opt', 'v1')
+        .build({ parameters: profile }, new TemplateAssets({})),
+    });
+  const bindings = bind();
   const compiler = (await workflowPreviews()).find(entry => entry.id === 'compiler-opt')!;
   expect(bindings).toMatchObject({
-    source: 'preset',
+    source: 'run',
     limit: 4,
     objective: { metric: 'latency_ms', direction: 'minimize', target: 0 },
   });
@@ -162,9 +184,7 @@ it('keeps preset metadata separate from the admitted worker and omits private fi
   expect(JSON.stringify(bindings)).not.toMatch(/private|disclose|executable|prompt|topics/);
   profile.generator.model = '/private/model';
   profile.evalSpec.metric = 'credentials=value';
-  expect(JSON.stringify(presetBindings('compiler-opt', profile, 4))).not.toMatch(
-    /private|credentials/,
-  );
+  expect(() => bind()).toThrow();
   expect(displayLabel('/private/scene', '场景 1')).toBe('场景 1');
   expect(displayLabel('场景-A.1', 'unknown')).toBe('场景-A.1');
 });
@@ -283,16 +303,16 @@ it('projects a third compiled graph only on request, without executing it or exp
   expect(run).not.toHaveBeenCalled();
 });
 
-it('rejects id collisions and retries a failed provider without blocking the built-ins', async () => {
+it('rejects id collisions and retries a failed provider without blocking registered previews', async () => {
   const graph = { nodes: { ready: {} }, edges: [] };
   const getGraphAsync = vi
     .fn(async () => graph)
     .mockRejectedValueOnce(new Error('private failure'));
   const source = { id: 'other', getGraphAsync };
   for (const id of ['compiler-opt', 'bug-triage', 'other', 'a'.repeat(64), '../file']) {
-    expect(() => previewCatalog([source, { ...source, id }])).toThrow();
+    expect(() => previewCatalog([...workflows.previews(), source, { ...source, id }])).toThrow();
   }
-  const entries = previewCatalog([source]);
+  const entries = previewCatalog([...workflows.previews(), source]);
   const first = await entries();
   expect(first.find(item => item.id === source.id)).toEqual({ id: source.id });
   expect(first.find(item => item.id === 'bug-triage')?.definition).toBeDefined();
@@ -316,7 +336,7 @@ it('bounds the wait for a slow preview without starting duplicate work on refres
       await slow;
       return { nodes: { done: {} }, edges: [] };
     });
-    const entries = previewCatalog([{ id: 'slow', getGraphAsync }]);
+    const entries = previewCatalog([...workflows.previews(), { id: 'slow', getGraphAsync }]);
     const first = entries();
     await vi.advanceTimersByTimeAsync(2000);
     expect((await first).map(item => item.id)).toContain('compiler-opt');

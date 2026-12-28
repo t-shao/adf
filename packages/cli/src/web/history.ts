@@ -10,7 +10,6 @@ import {
 } from '../analysis/recording.js';
 import type { TrendSeries } from '../analysis/trend.js';
 import type { WorkflowMap } from '../analysis/workflow-map.js';
-import { isTemplateKind } from '../templates/registry.js';
 import type { Comparison, RunDetail, RunSummary } from './contracts.js';
 import { matchedObservations } from './observations.js';
 
@@ -37,7 +36,7 @@ function state(flow: WorkflowMap) {
 
 function snapshot(item: WorkflowHistory, scope: string) {
   const { workflow, note, updated, limit, match } = item;
-  if (!/^[a-z][a-z0-9_-]{0,62}$/.test(publicText(workflow)) || isTemplateKind(workflow))
+  if (!/^[a-z][a-z0-9_-]{0,62}$/.test(publicText(workflow)))
     throw new Error('Expected an external workflow id');
   const id = `h${digest(['workbench/history/v1', workflow, publicText(item.key)]).slice(0, 23)}`;
   const flow = recordedPath(item);

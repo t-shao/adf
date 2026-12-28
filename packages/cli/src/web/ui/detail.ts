@@ -1,20 +1,17 @@
 import { outcome as deliveryOutcome } from '../../analysis/model.js';
-import type { Dashboard, Output, RoundEvidence, RunDetail, Stage } from '../contracts.js';
+import type { Dashboard, Output, RoundEvidence, RunDetail } from '../contracts.js';
 import { agentPreview } from './approval.js';
 import { badge, button, el, fold, icon, link, writeButton } from './elements.js';
 import { type SendSuggestion, suggest, suggestionHistory } from './guidance.js';
 import {
   baselineComparison,
   comparisonAvailable,
-  currentRound,
   description,
   goal,
-  inProgress,
   measure,
   metricName,
   roundLabel,
   selectedRound,
-  steps,
   time,
   title,
   workflowInfo,
@@ -24,8 +21,7 @@ import type { OpenPreset } from './lists.js';
 import { experience, experienceLink, records } from './records.js';
 import { roundHistory, strategyNote } from './rounds.js';
 import { fromHere } from './routes.js';
-import type { Diagnosis } from './screen.js';
-import { timeline } from './timeline.js';
+import type { Attachment } from './screen.js';
 import { relations } from './tree.js';
 import { runVisuals } from './visuals.js';
 
@@ -39,63 +35,14 @@ export interface Operations {
   preview: (output: Output, name: string) => void;
 }
 
-export function stepState(run: RunDetail, stage: Stage) {
-  if (inProgress(run) && run.stage === stage) return 'current';
-  const events = run.history?.events;
-  if (!events?.length) return 'future';
-  const round = inProgress(run) ? currentRound(run) : (events.at(-1)?.round ?? run.iteration);
-  const event = events.findLast(
-    item => item.stage === stage && (!item.round || item.round === round),
-  );
-  if (!event) return 'future';
-  if (stage === 'select' && run.phase === 'no_valid_candidate') return 'failed';
-  // A delivered winner may come from an earlier round.
-  if (
-    stage === 'evaluate' &&
-    run.outputs.length &&
-    run.score !== undefined &&
-    events.some(
-      item => item.stage === stage && item.score === run.score && item.result === 'passed',
-    )
-  )
-    return 'done';
-  return ['failed', 'invalid', 'declined', 'aborted'].includes(event.result) ? 'failed' : 'done';
-}
-
-function progress(run: RunDetail) {
-  const order = workflowInfo(run.workflow).stages;
-  if (!order.length) return;
-  const track = el('ol', 'progress');
-  track.setAttribute('aria-label', '执行进展');
-  for (const stage of order) {
-    const state = stepState(run, stage);
-    const name = stage === 'prepare' && run.origin?.mode === 'state' ? '沿用基线' : steps[stage];
-    const node = el(
-      'li',
-      state,
-      el(
-        'span',
-        'step-dot',
-        state === 'done' ? icon('check', 13) : state === 'failed' ? icon('close', 13) : undefined,
-      ),
-      name,
-    );
-    const labels = { done: '已完成', current: '当前步骤', failed: '未通过', future: '未完成' };
-    node.setAttribute('aria-label', `${name}，${labels[state]}`);
-    if (state === 'current') node.setAttribute('aria-current', 'step');
-    track.append(node);
-  }
-  return track;
-}
-
-function review(run: RunDetail, operations: Operations, data: Dashboard, preview?: Diagnosis) {
+function review(run: RunDetail, operations: Operations, data: Dashboard, preview?: Attachment) {
   const item = run.review;
-  const diagnosis = item && 'diagnosis' in item;
+  const artifact = item && 'artifact' in item && item.artifact;
   const request = item && 'request' in item ? item.request : undefined;
-  const stage = run.stage && steps[run.stage];
+  const stage = run.activity;
   const caption =
     request?.title ??
-    (!item ? '等待确认' : diagnosis ? '确认诊断结果' : `允许助手${stage ?? '执行下一步'}吗？`);
+    (!item ? '等待确认' : artifact ? '确认附件' : `允许助手${stage ?? '执行下一步'}吗？`);
   const panel = el('section', 'review', el('h2', '', caption));
   if (!item) {
     const blocked = data.access === 'busy' && data.grants.decide;
@@ -108,16 +55,17 @@ function review(run: RunDetail, operations: Operations, data: Dashboard, preview
     return panel;
   }
   const accept = writeButton(
-    diagnosis ? '确认并修复' : request ? '确认继续' : '允许本次操作',
+    request ? '确认继续' : '允许本次操作',
     () => operations.act('approve'),
     'button primary',
     'check',
   );
-  accept.disabled = Boolean(diagnosis && !preview?.ready);
-  if (diagnosis) {
-    panel.append(el('div', 'diagnosis', preview?.text ?? '正在读取诊断内容…'));
+  accept.disabled = Boolean(artifact && !preview?.ready);
+  if (artifact && 'request' in item) {
+    panel.append(el('div', 'artifact', item.request.detail));
+    panel.append(el('div', 'artifact', preview?.text ?? '正在读取附件…'));
   } else if ('request' in item) {
-    panel.append(el('div', 'diagnosis', item.request.detail));
+    panel.append(el('div', 'artifact', item.request.detail));
   } else {
     panel.append(agentPreview(item.agent, run));
     if (run.guidance?.finalCall) {
@@ -137,8 +85,8 @@ function review(run: RunDetail, operations: Operations, data: Dashboard, preview
     'actions',
     accept,
     writeButton('拒绝', () => operations.act('reject')),
-    diagnosis &&
-      button('下载诊断', () => operations.download(item.diagnosis, '诊断'), 'plain', 'download'),
+    artifact &&
+      button('下载附件', () => operations.download(artifact, '附件'), 'plain', 'download'),
   );
   panel.append(actions);
   return panel;
@@ -155,13 +103,7 @@ function delivery(run: RunDetail, operations: Operations, collapsed: boolean) {
       );
   for (const output of run.outputs) {
     const report = output.kind === 'report';
-    const candidate = unverified
-      ? '未通过验证的候选文件'
-      : run.objective && workflowInfo(run.workflow).stages.length
-        ? '最佳方案'
-        : workflowInfo(run.workflow).diagnosis
-          ? '修复文件'
-          : '候选文件';
+    const candidate = unverified ? '未通过验证的候选文件' : '候选文件';
     const label =
       output.name ?? (report ? '评测报告' : output.kind === 'result' ? '最终结果' : candidate);
     const preview = button('预览', () => operations.preview(output, label), 'plain', 'preview');
@@ -183,7 +125,7 @@ function delivery(run: RunDetail, operations: Operations, collapsed: boolean) {
 function highlight(run: RunDetail, winner: RoundEvidence, ops: Operations) {
   const { baseline, candidate, round } = winner;
   const readings = baselineComparison(run);
-  const missed = run.phase === 'budget_exhausted' && run.objective?.target !== undefined;
+  const missed = run.targetMet === false;
   const compare = baseline
     ? button(
         '对比基线',
@@ -227,11 +169,7 @@ function result(run: RunDetail, ops: Operations) {
       el(
         'div',
         'measure',
-        el(
-          'span',
-          'muted',
-          workflowInfo(run.workflow).stages.length ? `最佳${metricName(run)}` : metricName(run),
-        ),
+        el('span', 'muted', metricName(run)),
         el('strong', '', measure(run)),
         el('span', 'muted', run.objective.target === undefined ? goal(run) : `目标${goal(run)}`),
       ),
@@ -252,7 +190,7 @@ export function runPage(
   data: Dashboard,
   dev: boolean,
   ops: Operations,
-  diagnosis?: Diagnosis,
+  artifact?: Attachment,
   fromResults = false,
   family?: Family,
 ) {
@@ -291,8 +229,7 @@ export function runPage(
     data.access === 'write' &&
     data.grants.guidance
   ) {
-    const label =
-      run.phase === 'waiting_approval' && run.stage !== 'review' ? '给后续调用建议' : '提供建议';
+    const label = run.phase === 'waiting_approval' ? '给后续调用建议' : '提供建议';
     menu.append(
       writeButton(label, () => suggest(inbox, run.workflow, ops.suggest), 'button small', 'plus'),
     );
@@ -342,7 +279,7 @@ export function runPage(
       : undefined;
   const decision =
     run.phase === 'waiting_approval'
-      ? review(run, ops, data, diagnosis)
+      ? review(run, ops, data, artifact)
       : winner
         ? highlight(run, winner, ops)
         : result(run, ops);
@@ -351,15 +288,12 @@ export function runPage(
   const history = roundHistory(run, ops, Boolean(winner), chart?.selectRound);
   if (dev) {
     page.append(decision);
-    if (run.history) page.append(timeline(run));
+    const visuals = runVisuals(run);
+    if (visuals) page.append(visuals.panel);
     if (files) page.append(files);
     if (history) page.append(history);
     page.append(records(run));
   } else {
-    if (run.history && inProgress(run)) {
-      const steps = progress(run);
-      if (steps) page.append(steps);
-    }
     if (run.history?.partial) page.append(el('p', 'warning', '进展仅显示有记录的步骤。'));
     const summary = el('div', '', decision, !winner && files);
     page.append(summary);

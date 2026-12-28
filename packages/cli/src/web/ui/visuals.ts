@@ -24,10 +24,6 @@ function createPanel(scope: string) {
   return { panel, selection };
 }
 
-interface Interactions {
-  onEvent?(index: number): void;
-}
-
 function openEvidence(round: number) {
   const detail = document.getElementById(`evidence-${round}`);
   if (!(detail instanceof HTMLDetailsElement)) return;
@@ -37,7 +33,7 @@ function openEvidence(round: number) {
   });
 }
 
-export function runVisuals(run: RunDetail, actions: Interactions = {}) {
+export function runVisuals(run: RunDetail) {
   const { panel: section, selection } = createPanel(run.id);
   const flow =
     run.flow && flowPanel(run.workflow ?? 'workflow', run.flow, { selection: selection.flow });
@@ -47,13 +43,8 @@ export function runVisuals(run: RunDetail, actions: Interactions = {}) {
       [run.trend],
       {
         links,
-        activate(point, node) {
-          const index = run.history?.events.findIndex(
-            event => event.round === point.round && event.stage === node,
-          );
-          if (index === undefined || index < 0) return;
-          if (actions.onEvent) actions.onEvent(index);
-          else openEvidence(point.round);
+        activate(point) {
+          openEvidence(point.round);
         },
       },
       selection.trend,

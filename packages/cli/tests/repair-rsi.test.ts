@@ -1,12 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { computeCanonicalDigest as digest } from '@adf/kernel';
+import { type ArtifactRef, computeCanonicalDigest as digest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
 import {
-  bugTriageWorkerOperations,
-  createBugTriageGraph,
-  executeBoundWorkflow,
   loadHostPolicy,
   MemoryHost,
   type ProjectMemory,
@@ -14,14 +11,21 @@ import {
   RoundReader,
 } from '@adf/runtime/host';
 import { expect, it } from 'vitest';
+import {
+  bugTriageExecutionNodes,
+  bugTriageWorkflow,
+} from '../../../examples/bug-triage/workflow.mjs';
 import { type LocalTrial, prepareLocalTrials } from '../src/improvement/local.js';
 import type { PreparedTrial, ValidationPlan } from '../src/improvement/validation.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import { Workbench } from '../src/web/workbench.js';
+import { readWorkflow } from '../src/workflow-definition.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
+import { executeRegistered } from '../src/workflows/execution.js';
+import type { RegisteredSteps } from '../src/workflows/registration.js';
 import { Workspace } from '../src/workspace.js';
 import { fixture, topics } from './memory-fixture.js';
+import { sampleConfig, sampleSplit, workflows } from './sample-workflows.js';
 
 function setup(root: string) {
   const data = fixture(root, {
@@ -55,12 +59,12 @@ fi
   );
   const registry = join(root, 'registry.json');
   const { options, config, workflow } = data;
-  writeFileSync(config, JSON.stringify({ ...workflow, input: { text: ' dev \n' } }));
+  writeFileSync(config, JSON.stringify(sampleConfig({ ...workflow, input: { text: ' dev \n' } })));
   writeFileSync(
     registry,
     JSON.stringify({ repair: { config, policy: options.policyPath, runners: options.runners } }),
   );
-  const workspace = new Workspace(join(root, 'state'), registry, true);
+  const workspace = new Workspace(join(root, 'state'), registry, true, workflows);
   return { ...data, workspace };
 }
 
@@ -71,7 +75,7 @@ async function development(workspace: Workspace) {
   for (const role of ['diagnose', 'review', 'fix']) {
     const { approval } = status;
     if (!approval?.id) throw new Error('Missing owner review');
-    if (role === 'review') expect(approval.diagnosis).toBeDefined();
+    if (role === 'review') expect(approval.artifact).toBeDefined();
     else expect(approval.value).toMatchObject({ step: role });
     status = await executeWorkflowHost({
       ...owner,
@@ -80,56 +84,80 @@ async function development(workspace: Workspace) {
       decision: 'approve',
     });
   }
-  expect(status.status).toBe('budget_exhausted');
+  expect(status.status).toBe('rejected');
 }
 
 async function measure(
   run: LocalTrial,
-  definition: {
-    source: ReturnType<TemplateAssets['entry']>;
-    maxIterations: number;
-    steps: { kind: 'bug-triage'; nodes: ReturnType<typeof bugTriageExecutionNodes> };
-  },
-  origin: {
-    diagnosis: string;
-    source: string;
-    reproduction: string;
-    iteration: number;
-    maxIterations: number;
-  },
+  definition: { source: ArtifactRef; maxIterations: number; steps: RegisteredSteps },
+  origin: { diagnosis: ArtifactRef; reproduction: ArtifactRef },
   revision: Revision,
 ) {
-  const { blobs, receipts, worker, memory, checkpointer, runId } = run;
+  const { blobs, receipts, worker, runId } = run;
   for (const text of revision.texts) await blobs.putBytes(Buffer.from(text));
   const nodes = { ...definition.steps.nodes, fix: revision.node };
-  const graph = createBugTriageGraph(
-    bugTriageWorkerOperations(worker, nodes, { memory }),
-    checkpointer,
+  const steps = { ...definition.steps, nodes };
+  const input = {
+    runId,
+    source: definition.source,
+    maxIterations: definition.maxIterations,
+    parameters: steps.parameters,
+  };
+  const execute = (action: Parameters<typeof executeRegistered>[4]) =>
+    executeRegistered(bugTriageWorkflow, steps, input, run, action, false);
+  const pending = await execute({ action: 'run' });
+  const { diagnosis, reproduction } = pending.snapshot.values;
+  expect(diagnosis.digest).toBe(origin.diagnosis.digest);
+  expect(reproduction.digest).toBe(origin.reproduction.digest);
+  expect(await execute({ action: 'resume' }).then(result => result.result.approval)).toEqual(
+    pending.result.approval,
   );
-  await graph.updateState({ configurable: { thread_id: runId } }, { ...origin, runId }, 'diagnose');
-  const control = { ...definition, steps: { ...definition.steps, nodes } };
-  const pending = await executeBoundWorkflow(control, run, { action: 'resume' });
   expect(pending.snapshot.next).toEqual(['review']);
-  expect(receipts.launches(runId)).toStrictEqual([]);
-  const analysis = await worker.resolveIdentity(pending.snapshot.values.diagnosis);
+  expect(
+    worker.archive!.attempts().map(attempt => worker.archive!.context(attempt.attemptId)?.role),
+  ).toEqual(['reproduce', 'diagnose']);
+  const analysis = pending.result.approval!.artifact!;
   expect(blobs.read(analysis.digest, 1024).toString()).toBe('The token includes extra whitespace.');
   if (!pending.gate?.id) throw new Error('No diagnosis approval');
-  const finished = await executeBoundWorkflow(control, run, {
+  const finished = await execute({
     action: 'decide',
     approval: pending.gate.id,
     decision: 'approve',
   });
   const rounds = new RoundReader(runId, worker, receipts, blobs);
-  const values = finished.snapshot.values;
-  const replaced = {
-    ...nodes,
-    verify: { ...nodes.verify, config: { ...nodes.verify.config, args: ['-s', 'changed'] } },
+  const selection = bugTriageWorkflow.evidence!(finished.snapshot.values, {
+    ...input,
+    nodes,
+    archive: worker.archive!,
+    manifestDigest: run.manifestDigest,
+    read: blobs.read.bind(blobs),
+  });
+  if (!selection?.verification) throw new Error('Missing repair evidence');
+  const producer = {
+    role: 'fix',
+    key: selection.candidate.key,
+    node: revision.node,
+    inputs: { diagnosis, reproduction },
   };
-  await expect(rounds.repairEvaluation(values, replaced, run)).rejects.toThrow(/binding/);
-  await expect(
-    rounds.repairEvaluation(values, nodes, { ...run, manifestDigest: digest('other') }),
-  ).rejects.toThrow(/binding/);
-  return rounds.repairEvaluation(values, nodes, run);
+  const check = {
+    ...selection.verification,
+    node: definition.steps.nodes.verify!,
+    inputs: {
+      candidate: worker.archive!.committed(producer.key, producer.node.runner).output('candidate'),
+    },
+  };
+
+  const changed = { ...check.node, config: { ...check.node.config, args: ['-s', 'changed'] } };
+  expect(() =>
+    rounds.commandEvaluation(producer, 'candidate', { ...check, node: changed }, run),
+  ).toThrow(/committed evidence/);
+  expect(() =>
+    rounds.commandEvaluation(producer, 'candidate', check, {
+      ...run,
+      manifestDigest: digest('other'),
+    }),
+  ).toThrow(/committed evidence/);
+  return rounds.commandEvaluation(producer, 'candidate', check, run);
 }
 
 function validation(
@@ -142,7 +170,14 @@ function validation(
   const source = assets.entry({ text: ' retainedToken \n' });
   const nodes = bugTriageExecutionNodes(workflow, assets);
 
-  const target = { workflow: workflow.template, role: 'fix', node: nodes.fix };
+  const { steps } = readWorkflow(
+    data.config,
+    JSON.stringify(sampleConfig(workflow)),
+    options.runners,
+    { workflows },
+  ).original;
+  const scope = data.scope;
+  const target = { workflow: workflow.template, role: 'fix', node: nodes.fix, ...scope };
   const hypothesis = {
     basis: 'observations' as const,
     summary: 'Check the token without surrounding spaces',
@@ -151,7 +186,29 @@ function validation(
       text: 'Trim surrounding spaces when repairing the token.',
     },
   };
-  const nomination = project.rsi.preview({ ...hypothesis, topics, target });
+  const evidence = project.exportDevelopment({
+    ...scope,
+    workflow: workflow.template,
+    role: 'fix',
+    topics,
+  }).documents[0]!;
+  const study = {
+    hypothesis: {
+      mechanism: 'Trim whitespace',
+      prediction: 'Pass the token check',
+      guard: 'Preserve token letters',
+      evidence: [evidence.id],
+      asset: { kind: 'prompt' as const, id: 'fix-prompt' },
+    },
+    split: sampleSplit(evidence.document.taskDigest!, source.digest),
+  };
+  const nomination = project.rsi.preview({
+    ...hypothesis,
+    ...study,
+    original: workflow.fix.prompt,
+    topics,
+    target,
+  });
   if (!nomination.eligible) throw new Error('Missing development evidence');
   const heldPolicy = join(root, 'held.json');
   const grant = { runner: nodes.fix.runner, nodeDigest: nomination.variants.proposed };
@@ -163,6 +220,7 @@ function validation(
   const evalSpecDigest = digest(nodes.verify);
   const plan: ValidationPlan = {
     ...hypothesis,
+    ...study,
     profile: 'repair',
     role: 'fix',
     revision: digest([owner.sourceDigest, source, nodes]),
@@ -186,6 +244,7 @@ function validation(
         runners: options.runners,
         workflow: workflow.template,
         roles: nodes,
+        ...scope,
         autonomous: ['diagnose', 'fix'],
         check,
       };
@@ -196,12 +255,19 @@ function validation(
         const definition = {
           source,
           maxIterations: 1,
-          steps: { kind: 'bug-triage' as const, nodes },
+          steps,
         };
-        const preparation = await executeBoundWorkflow(definition, anchor, { action: 'run' });
+        const preparation = await executeRegistered(
+          bugTriageWorkflow,
+          steps,
+          { runId: anchor.runId, source, maxIterations: 1, parameters: steps.parameters },
+          anchor,
+          { action: 'run' },
+          false,
+        );
         expect(preparation.snapshot.next).toEqual(['review']);
-        const { diagnosis, reproduction, source: entry } = preparation.snapshot.values;
-        const origin = { diagnosis, reproduction, source: entry, iteration: 0, maxIterations: 1 };
+        const { diagnosis, reproduction } = preparation.snapshot.values;
+        const origin = { diagnosis, reproduction };
         const sourceCheckpoint = preparation.snapshot.config.configurable?.checkpoint_id;
         if (typeof sourceCheckpoint !== 'string') throw new Error('Missing review checkpoint');
         const holdout = {
@@ -240,7 +306,7 @@ it('[os-agent] validates a fix on a held-out token using two reviewed branches, 
   const project = MemoryHost.open(policy.memory);
   try {
     await development(workspace);
-    const scope = { workflow: workflow.template, role: 'fix', topics };
+    const scope = { workflow: workflow.template, role: 'fix', topics, ...data.scope };
     const before = project.exportDevelopment(scope);
     expect(before.documents).toHaveLength(1);
     const plan = validation(root, data, project);

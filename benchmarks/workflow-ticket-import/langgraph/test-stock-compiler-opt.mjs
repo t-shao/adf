@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
-import { TemplateAssets } from '../../../packages/cli/dist/templates/assets.js';
-import { compilerOptExecution } from '../../../packages/cli/dist/templates/compiler-opt.js';
+import { TemplateAssets } from '../../../packages/cli/dist/index.js';
+import { compilerOptExecution } from '../../../examples/compiler-opt/workflow.mjs';
 import {
   canonicalJson,
   computeCanonicalDigest as digest,
@@ -21,10 +21,10 @@ import {
   loadHostPolicy,
   PluginRegistry,
 } from '../../../packages/runtime/dist/index.js';
-import { createCompilerOptGraph } from '../../../packages/runtime/dist/workflow/compiler-opt.js';
+import { createCompilerOptGraph } from '../../../examples/compiler-opt/graph.mjs';
 import { ReceiptStore } from '../../../packages/runtime/dist/storage/receipt-store.js';
 import { createLocalWorker } from '../../../packages/runtime/dist/worker/local-backend.js';
-import { compilerOptWorkerOperations } from '../../../packages/runtime/dist/workflow/worker-operations.js';
+import { compilerOptWorkerOperations } from '../../../examples/compiler-opt/operations.mjs';
 
 // Real isolated C++ compilation and execution, with deterministic scores. Not a performance benchmark.
 const verifier = `import json,os,subprocess,sys
@@ -245,7 +245,7 @@ Path(sys.argv[1]).write_text('#include <cstdio>' + chr(10) + 'int main(){std::pr
         stockAttempts: 6,
       }),
     );
-    const cli = fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url));
+    const cli = fileURLToPath(new URL('../../../examples/compiler-opt/host.mjs', import.meta.url));
     const configPath = join(dir, 'cli-config.yaml');
     const cliPolicy = join(dir, 'cli-policy.json');
     const template = {
@@ -270,7 +270,8 @@ Path(sys.argv[1]).write_text('#include <cstdio>' + chr(10) + 'int main(){std::pr
       },
     };
     const cliNodes = compilerOptExecution(template, new TemplateAssets({}));
-    writeFileSync(configPath, JSON.stringify(template), { flag: 'wx' });
+    const { template: id, input, budget, ...parameters } = template;
+    writeFileSync(configPath, JSON.stringify({ template: id, revision: 'v1', input, budget, parameters }), { flag: 'wx' });
     writeFileSync(
       cliPolicy,
       JSON.stringify({
@@ -294,14 +295,15 @@ Path(sys.argv[1]).write_text('#include <cstdio>' + chr(10) + 'int main(){std::pr
       return JSON.parse(result.stdout);
     }
     const caller = cliCall('run', '--config', configPath);
-    assert.equal(caller.status, 'target_met');
-    assert.equal(caller.winner.score, 13);
-    assert.equal(caller.consumed.digest, caller.winner.candidate.ref.digest);
+    assert.equal(caller.status, 'verified');
+    assert.equal(caller.delivery.targetMet, true);
+    assert.equal(caller.delivery.metrics.score, 13);
+    assert.equal(caller.delivery.artifact, caller.outputs.find(output => output.kind === 'candidate').ref.digest);
     assert.deepEqual(cliCall('resume'), caller);
     console.log(
       JSON.stringify({
         workflowHostCli: 'compiler-opt',
-        winner: caller.winner.score,
+        winner: caller.delivery.metrics.score,
         resumeUnchanged: true,
       }),
     );
