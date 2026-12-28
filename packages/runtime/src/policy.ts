@@ -104,7 +104,8 @@ export const unisolatedFacts = Object.freeze({
 } as const);
 
 export const unisolatedNotice =
-  'ADF unisolated: Agent and Candidate commands run with the Driver OS user and no OS isolation. Every credential, file and service reachable by that user is exposed to model output, and results are never isolation evidence. Use a dedicated non-root account and an exclusive data directory.';
+  'ADF unisolated: Agent and Candidate commands run with the Driver OS user and no OS isolation. Every credential, file and service reachable by that user is exposed to model output, and results are never isolation evidence. Use a dedicated non-root account and an exclusive data directory. ' +
+  'Use private development materials only in a dedicated trusted environment. For your own materials, confirm you hold the rights for the intended use. For organizational or third-party materials, obtain the required authorization. This consent grants no data access or transfer rights. Obtain separate permission for executors, models, endpoints, devices, data transfers, archiving and retention.';
 
 /** Digest of the consent text above; a consent file must name this exact version. */
 export function unisolatedRiskTextVersion(): string {

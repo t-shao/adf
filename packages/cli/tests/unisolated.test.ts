@@ -87,13 +87,15 @@ it('requires private owner files, current risk, host, bounded consent and explic
     { scope: [] },
     { scope: ['shell'] },
     { scope: ['agent', 'agent'] },
-    { riskTextVersion: 'old' },
+    // The prior deployment notice did not address authorization of private materials.
+    { riskTextVersion: 'c8e128b371d5af149012b9d38dbdc7b7c1272f225be717ec07e6e470e25bb283' },
     { hostFingerprint: 'elsewhere' },
     { expiresAt: undefined },
     { expiresAt: new Date(Date.now() - 1000).toISOString() },
     { acceptedAt: consent.expiresAt },
     { acceptedAt: new Date(Date.now() + 30000).toISOString() },
     { autoApprove: true },
+    { dataApproved: true },
   ]) {
     write(consentPath, { ...consent, ...wrong });
     expect(grant).toThrow(/consent/i);
@@ -160,13 +162,28 @@ it.each(['pending', 'unknown', 'completed'])(
 it('keeps external LangGraph approvals, cancellation and run identity across standalone CLI restarts', () => {
   const { root, policyPath, dataDir, consentPath, consent, write, command, policy } = fixture();
   const cli = join(example, 'host.mjs');
-  const run = (dir: string) => command(cli, dir, 'run', '--config', join(example, 'preset.yaml'));
+  // Synthetic stand-in for a file the owner has approved for local processing only.
+  const material = 'synthetic-private-fixture-v1';
+  const source = join(root, 'fixture.txt');
+  writeFileSync(source, material, { mode: 0o600 });
+  const config = join(root, 'export.yaml');
+  write(config, {
+    template: 'text-export',
+    revision: 'v1',
+    budget: { maxIterations: 1 },
+    input: { path: 'fixture.txt' },
+  });
+  const run = (dir: string) => command(cli, dir, 'run', '--config', config);
   const pending = run(dataDir);
   expect(() => command(standalone, dataDir, 'web')).toThrow(/standalone CLI/);
   expect(pending).toMatchObject({ ...stamp, status: 'waiting_approval' });
+  expect(JSON.stringify(pending)).not.toContain(material);
+  writeFileSync(source, 'synthetic-private-fixture-v2');
   expect(command(cli, dataDir, 'resume')).toEqual(pending);
   const decide = () =>
     command(cli, dataDir, 'decide', '--approval', pending.approval.id, '--outcome', 'approve');
+  rmSync(consentPath);
+  expect(decide).toThrow(/consent/i);
   write(consentPath, { ...consent, operator: 'different' });
   expect(decide).toThrow(/consent changed/);
   write(consentPath, consent);
@@ -179,6 +196,9 @@ it('keeps external LangGraph approvals, cancellation and run identity across sta
   const completed = decide();
   expect(completed).toMatchObject({ ...stamp, status: 'verified' });
   expect(completed.executions.entries).toEqual(['completed']);
+  expect(JSON.stringify(completed)).not.toContain(material);
+  const blobs = new BlobStore(dataDir, [], true);
+  expect(blobs.read(completed.outputs[0].ref.digest).toString()).toBe(material);
   expect(command(cli, dataDir, 'status')).toEqual(completed);
   const second = join(root, 'cancel');
   run(second);

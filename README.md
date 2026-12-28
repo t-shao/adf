@@ -87,11 +87,11 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 
 Workflow Host 默认使用 `standard`，模板运行模式为 `debug`。普通 Shell 执行宿主审核的命令，具有宿主权限。Codex 与 AGY 各自绑定程序和凭据，按节点授权并逐次审批（或限定预授权范围）。AGY 只支持文件输出。标准部署分别检查 Agent 和受管评测中的 Candidate 的 OS 隔离能力，缺失时拒绝对应执行。
 
-独立 CLI 可由负责人在专用非 root 账户和全新私有目录中显式选择 [`unisolated` 开发部署](docs/engineering/unisolated-deployment.md)。此时 Agent 和 Candidate 具有执行账户的宿主权限。标准部署失败不会自动回退。非隔离运行禁止用于项目 Memory、RSI 或隔离验收。
+独立 CLI 可由负责人在专用非 root 账户和全新私有目录中显式选择 [`unisolated` 开发部署](docs/engineering/unisolated-deployment.md)。此时 Agent 和 Candidate 具有执行账户的宿主权限。标准部署失败不会自动回退。受信私有环境可按[材料授权要求](docs/engineering/unisolated-deployment.md#材料授权)处理获批的开发材料。内网位置和部署同意均不授予数据访问或外发权限。非隔离运行禁止用于项目 Memory、RSI 或隔离验收。
 
-macOS 和 Linux 可在各自的机器上为 ADF [单独登录一次并复用](docs/design/agent-trajectories.md#复用本机专用登录)，无需 API Key。每次仍需执行授权，使用全新 HOME 和独立工作区。Linux 目前限指定 AGY 1.6.4 构建，[已验证隔离与失败路径](docs/engineering/agent-trajectory-acceptance.md#linux-专用登录验证)，Google 实际登录和模型调用待验。Mac 也可选择[每次尝试分别登录](docs/design/agent-trajectories.md#一次浏览器登录)。
+在 `standard` 部署中，macOS 和 Linux 可在各自的机器上为 ADF [单独登录一次并复用](docs/design/agent-trajectories.md#复用本机专用登录)，无需 API Key。每次仍需执行授权，使用全新 HOME 和独立工作区。Linux 目前限指定 AGY 1.6.4 构建，[已验证隔离与失败路径](docs/engineering/agent-trajectory-acceptance.md#linux-专用登录验证)，Google 实际登录和模型调用待验。Mac 也可选择[每次尝试分别登录](docs/design/agent-trajectories.md#一次浏览器登录)。
 
-[开发轨迹](docs/design/agent-trajectories.md)默认关闭。节点与宿主明确同意后，本机按尝试保留原始交互，Inspector 或 GEPA 可通过同一宿主接口按需读取 ATIF 2.0 和匹配的开发评测。执行与验收以 ADF 回执和产物为准。见[实测范围](docs/engineering/agent-trajectory-acceptance.md)。
+[开发轨迹](docs/design/agent-trajectories.md)仅在 `standard` 部署下可用，默认关闭。节点与宿主明确同意后，本机按尝试保留原始交互，Inspector 或 GEPA 可通过同一宿主接口按需读取 ATIF 2.0 和匹配的开发评测。执行与验收以 ADF 回执和产物为准。见[实测范围](docs/engineering/agent-trajectory-acceptance.md)。
 
 新运行使用**尚不存在的私有目录**，后续操作保持同一目录、策略文件内容和程序绑定。本机 Inspector / 工作台只监听回环地址，默认只读。旧 Driver、IR、旧协议和旧状态的复现见[固定归档](docs/engineering/legacy-archive.md)，当前入口不自动迁移。
 
