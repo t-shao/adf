@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RpcFault } from '@adf/protocol';
+import { type LocalCodexBinding, withLocalConsentLock } from '../local-codex.js';
 import type { AgentIsolationRequest, IsolationCapability } from './isolation-contract.js';
 import { linuxAgentCapability, linuxAgentCommand } from './linux-agent-isolation.js';
 export const candidateRunner = fileURLToPath(
@@ -23,6 +24,7 @@ export type UnisolatedScope = 'agent' | 'candidate';
 
 /** Owner-signed consent for execution without OS isolation. */
 export interface UnisolatedSelection {
+  readonly localCodex?: LocalCodexBinding;
   readonly operator: string;
   readonly riskTextVersion: string;
   readonly hostFingerprint: string;
@@ -32,6 +34,7 @@ export interface UnisolatedSelection {
 // Scope the exception to one worker operation, never to the graph or process.
 interface WorkerConsent {
   readonly selection: UnisolatedSelection;
+  readonly localPolicy?: string | undefined;
   readonly check: () => void;
 }
 const deployment = new AsyncLocalStorage<WorkerConsent>();
@@ -48,6 +51,24 @@ export function unisolatedSelection(): UnisolatedSelection | undefined {
 
 export function recheckDeployment() {
   deployment.getStore()?.check();
+}
+
+/** Hold the lock through the synchronous supervisor write, never through process execution. */
+export function dispatchCommand<T>(send: () => T, stage?: () => void): T {
+  const consent = deployment.getStore();
+  if (consent?.localPolicy) {
+    return withLocalConsentLock(consent.localPolicy, () => {
+      consent.check();
+      if (stage) {
+        stage();
+        consent.check();
+      }
+      return send();
+    });
+  }
+  if (stage) throw new Error('Missing local Codex consent');
+  consent?.check();
+  return send();
 }
 
 function unisolatedAllows(scope: UnisolatedScope): boolean {

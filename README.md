@@ -84,7 +84,7 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 ## 核心运行边界
 
 - **最小权限与隔离分离**：Workflow Host 默认使用 `standard` 部署（模板运行模式为 `debug`）；标准部署分别检查 Agent（Codex / AGY）与受管评测中 Candidate 的真实 OS 隔离能力（Linux 为 Bubblewrap / Bubblewrap + Landlock，macOS 为 Seatbelt），缺失即拒绝执行，绝不自动回退。普通 Shell 仅运行宿主审核命令，具有宿主权限，不用于隔离不受信候选。
-- **显式非隔离开发部署（`unisolated`）**：独立 CLI 和外部注册原生图可由负责人在专用非 root 账户与全新私有目录中显式选择 [`unisolated` 开发部署](docs/engineering/unisolated-deployment.md)（此时 Agent 与 Candidate 具有执行账户宿主权限）。受信私有环境须按[材料授权要求](docs/engineering/unisolated-deployment.md#材料授权)处理获批开发材料，内网位置和部署同意均不授予数据访问或外发权限；非隔离运行禁止用于项目 Memory、RSI、共享工作台、开发轨迹或隔离验收。
+- **显式非隔离开发部署（`unisolated`）**：独立 CLI 和外部注册原生图可由负责人在非 root 账户与全新私有目录中显式选择 [`unisolated` 开发部署](docs/engineering/unisolated-deployment.md)（此时 Agent 与 Candidate 具有执行账户宿主权限）。只读 Codex 任务支持[一次授权复用本机登录](docs/engineering/unisolated-deployment.md#本机-codex-一次授权)。受信私有环境须按[材料授权要求](docs/engineering/unisolated-deployment.md#材料授权)处理获批开发材料，内网位置和部署同意均不授予数据访问或外发权限。非隔离运行禁止用于项目 Memory、RSI、共享工作台、开发轨迹或隔离验收。
 - **独立 Agent 授权与轨迹开关**：`codex@1` 与 `agy@1` 独立绑定程序、版本与凭据（按节点授权并逐次审批或限定预授权；AGY 仅支持文件输出）。本机专用登录、浏览器登录与[开发轨迹](docs/design/agent-trajectories.md)仅在 `standard` 部署下可用（详见[实测边界](docs/engineering/agent-trajectory-acceptance.md)）；开发轨迹默认关闭，仅在节点与宿主双边同意后留存，且验证侧严禁开启。
 - **观测与状态隔离**：本机工作台 / Inspector 仅监听回环地址且默认只读，写操作需按权限逐项显式开启；可选 OpenTelemetry 仅作实时耗时观测，不参与恢复与验收裁决。
 - **目录与版本约束**：每次运行独占尚不存在的私有目录，后续操作保持同一目录、策略文件内容和程序绑定。历史旧 Driver、IR 与旧状态不自动迁移，复现方式见[固定归档](docs/engineering/legacy-archive.md)。

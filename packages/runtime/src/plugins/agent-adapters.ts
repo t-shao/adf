@@ -24,9 +24,10 @@ import {
   requireCodexDebugCredentials,
   TrustedCodexExecutables,
 } from '../execution/codex-toolchain.js';
-import type { AgentControlPaths } from '../execution/isolation.js';
+import { type AgentControlPaths, unisolatedSelection } from '../execution/isolation.js';
 import type { SupervisorCommand } from '../execution/supervisor.js';
 import type { Workspace } from '../execution/workspace.js';
+import { stageLocalLogin } from '../local-codex.js';
 import type { AgentMemory } from './agent-memory.js';
 import { agyPlugin } from './agy.js';
 import { codexPlugin, codexWithMemory } from './codex.js';
@@ -72,7 +73,9 @@ interface BoundToolchain {
   probe(executable: unknown, debug: boolean): Readonly<Record<string, string>>;
   prepare(request: Launch): Pick<SupervisorCommand, 'executable' | 'args' | 'env'> & {
     readonly authorization?: readonly AuthorizationStep[];
+    readonly stageLogin?: () => void;
     readonly capture?:
+      | { discardStdout: true; discardStderr: true }
       | {
           stdoutPath: string;
           stdoutByteLimit: number;
@@ -115,16 +118,25 @@ const codex: AgentAdapter = {
         const { CODEX_HOME, ...secrets } = credentials;
         const home = join(workspace.path, codexHome);
         mkdirSync(home, { mode: 0o700 });
+        const command = {
+          ...isolatedCodexCommand(executable, spec.args, workspace.path, control),
+          env: { ...secrets, CODEX_HOME: home },
+        };
+        const auth = join(home, 'auth.json');
+        const local = unisolatedSelection()?.localCodex;
+        if (local) {
+          if (!CODEX_HOME) throw new Error('Missing local Codex login');
+          return {
+            ...command,
+            stageLogin: () => stageLocalLogin(CODEX_HOME, auth, local.login),
+            capture: { discardStdout: true, discardStderr: true },
+          };
+        }
         if (CODEX_HOME) {
-          const auth = join(home, 'auth.json');
           copyFileSync(join(CODEX_HOME, 'auth.json'), auth);
           chmodSync(auth, 0o600);
         }
-        return {
-          ...isolatedCodexCommand(executable, spec.args, workspace.path, control),
-          env: { ...secrets, CODEX_HOME: home },
-          ...capture,
-        };
+        return { ...command, ...capture };
       },
     };
   },

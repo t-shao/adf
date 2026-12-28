@@ -191,6 +191,7 @@ export interface SupervisorCommand {
   /** Observer only. A terminal JSON result may have its own independent bound. */
   readonly trajectory?: { readonly limit: number; readonly promptDigest?: string };
   readonly stderrPath?: string;
+  readonly discardStdout?: true;
   readonly discardStderr?: true;
   readonly timeoutMs?: number;
   readonly graceMs?: number;

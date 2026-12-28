@@ -28,7 +28,7 @@ import {
   candidateIsolationBackend,
   candidateIsolationCapability,
   candidateRunnerForDeployment,
-  recheckDeployment,
+  dispatchCommand,
   requireAgentIsolation,
 } from './isolation.js';
 import { decideRecovery } from './recovery.js';
@@ -224,7 +224,7 @@ export class ExternalExecution {
     workspace: Workspace,
     spec: ManagedProcessSpec,
     envelope: CompiledEnvelope,
-  ): SupervisorCommand & { authorization?: readonly AuthorizationStep[] } {
+  ): SupervisorCommand & { authorization?: readonly AuthorizationStep[]; stageLogin?: () => void } {
     if (
       spec.stdin !== undefined &&
       (typeof spec.stdin !== 'string' || Buffer.byteLength(spec.stdin) > MAX_MANAGED_STDIN_BYTES)
@@ -265,6 +265,7 @@ export class ExternalExecution {
       executable: command?.executable ?? spec.executable,
       args: command?.args ?? spec.args,
       ...(command?.authorization && { authorization: command.authorization }),
+      ...(command?.stageLogin && { stageLogin: command.stageLogin }),
       ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
       cwd: spec.cwdRelative ? workspaceFile(workspace.path, spec.cwdRelative) : workspace.path,
       env: {
@@ -331,7 +332,7 @@ export class ExternalExecution {
         facts.baseline.runMode,
         intent.envelope.toolPermissions?.trustedExecution === true,
       );
-      const { authorization, ...command } = this.commandFor(
+      const { authorization, stageLogin, ...command } = this.commandFor(
         facts,
         workspace,
         spec,
@@ -344,8 +345,7 @@ export class ExternalExecution {
         // Recheck after the last async operation, immediately before each command.
         if (signal.aborted || this.row(facts, intent).stop_fence)
           throw new Error('Execution fenced before command');
-        recheckDeployment();
-        const result = await supervisor.run(next);
+        const result = await dispatchCommand(() => supervisor.run(next), stageLogin);
         if (result.timedOut) this.store.markExternalUnknown(facts.runId, intent.attemptId);
         return result;
       };

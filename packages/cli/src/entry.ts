@@ -53,6 +53,10 @@ export async function executeCli(
   options: { workflows?: readonly RegisteredWorkflow[] } = {},
 ): Promise<number> {
   Object.assign(process.env, localGraphEnv);
+  if (args[0] === 'authorize') {
+    const { authorize } = await import('./authorize.js');
+    return authorize(args.slice(1));
+  }
   if (args[0] === 'web') {
     const { serveInspector } = await import('./web/inspector.js');
     return serveInspector(args.slice(1), options);

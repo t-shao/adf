@@ -5,6 +5,7 @@ export { isAgyProfileId } from '../execution/agy-toolchain.js';
 export { parseEvalManifest } from '../execution/eval-manifest.js';
 export type { AgentSession, SessionEvent } from '../execution/session.js';
 export { executableFingerprint, type Fingerprints } from '../execution/trusted-executables.js';
+export { localCodexNotice, maxLocalHours } from '../local-codex.js';
 export { withWorkflowOtel } from '../observability/otel.js';
 export { linkWorkflowRun } from '../observability/trace-run.js';
 export { traceApproval, traceDevelopment, traceOperation } from '../observability/tracing.js';
@@ -15,8 +16,10 @@ export {
   type HostPolicy,
   loadHostPolicy,
   pinDeployment,
+  prepareLocalCodex,
   unisolatedFacts,
   unisolatedNotice,
+  updateLocalConsent,
 } from '../policy.js';
 export { BlobStore } from '../storage/blob-store.js';
 export type { GuidanceState, GuidanceStore, Suggestion } from '../storage/guidance.js';
