@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { parseArgs } from 'node:util';
-import { BlobStore } from '@adf/runtime/host';
+import { BlobStore, loadHostPolicy } from '@adf/runtime/host';
 import { openBrowser, webSessionUrl } from '../browser.js';
 import type { ValidationPlan } from '../improvement/validation.js';
 import { parseRunnerFlags } from '../workflow-cli.js';
@@ -237,6 +237,8 @@ export async function serveInspector(
   const port = Number(values.port ?? 0);
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error('Invalid web port');
   const workflows = new WorkflowRegistry(registrations);
+  if (!values.registry && values.policy && loadHostPolicy(values.policy).unisolated)
+    throw new Error('Use standalone CLI for unisolated runs');
   const scope = values.registry
     ? await Workspace.open(directory, values.registry, grants.run, workflows)
     : {

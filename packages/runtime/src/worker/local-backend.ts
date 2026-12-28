@@ -1,14 +1,14 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalJson, type ExecStepNode, normalizeJsonValue } from '@adf/kernel';
 import type { Compiler } from '../compiler.js';
 import type { ExecutionContext } from '../execution/capabilities.js';
 import { ExternalExecution, type StartIntent } from '../execution/external.js';
-import { candidateIsolationBackend, requireAgentIsolation } from '../execution/isolation.js';
+import { requireAgentIsolation } from '../execution/isolation.js';
 import type { RunnerGrants } from '../host/runner-policy.js';
 import { type TaskInput, taskMaterializer } from '../host/task-inputs.js';
 import { agentAdapter } from '../plugins/agent-adapters.js';
-import { isEvaluator } from '../plugins/evaluators.js';
-import type { HostPolicy } from '../policy.js';
+import { type HostPolicy, pinDeployment } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { FileLock } from '../storage/owner-lock.js';
 import { processState, type ReceiptStore } from '../storage/receipt-store.js';
@@ -32,6 +32,9 @@ export function createLocalWorker(
   runners: RunnerGrants = {},
   inputs: readonly TaskInput[] = [],
 ): WorkerPort {
+  const deployment = pinDeployment(policy, blobs.dataDir);
+  if (!existsSync(join(blobs.dataDir, 'workflow-manifest.json')))
+    store.checkWorkerDeployment(deployment, true);
   const backend = new LocalProcessBackend(compiler, policy, blobs, store, runners, inputs);
   return new TaskWorker(compiler, policy, blobs, backend, runners);
 }
@@ -65,12 +68,9 @@ class LocalProcessBackend implements ExecutionBackend {
   }
 
   assertReady(runner: ExecStepNode['runner']) {
-    if (isEvaluator(runner) && candidateIsolationBackend() === 'none')
-      throw new Error('Evaluator requires managed OS candidate isolation');
     const adapter = agentAdapter(runner);
     if (adapter) {
-      if (requireAgentIsolation() === 'none')
-        throw new Error('Agent requires managed OS Agent isolation');
+      requireAgentIsolation();
       adapter.validateCredentials(this.policy.debugCredentials[adapter.scope] ?? {});
     }
   }

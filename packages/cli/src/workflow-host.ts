@@ -13,6 +13,8 @@ import {
   readMemoryActivity,
   readMemoryCatalog,
   type Suggestion,
+  unisolatedFacts,
+  unisolatedNotice,
   verifyWorkflowDelivery,
   workflowWorker,
 } from '@adf/runtime/host';
@@ -181,7 +183,13 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
     } = context;
     const { task, workflow, runId } = manifest;
     const expose = Boolean(task?.evidence && request.publishEvidence !== false);
-    const memoryStatus = (terminal = false, archive?: RunArchive) => ({
+    const runMetadata = (terminal = false, archive?: RunArchive) => ({
+      ...(policy.unisolated && {
+        ...unisolatedFacts,
+        notice: unisolatedNotice,
+        scope: policy.unisolated.scope,
+        expiresAt: policy.unisolated.expiresAt,
+      }),
       ...(guidance ? { guidance: guidance.read(terminal) } : {}),
       ...(task ? { task: taskSummary(task, expose) } : {}),
       ...(workflow.releases ? { releases: workflow.releases } : {}),
@@ -233,7 +241,7 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
     if (cancellation && action === 'cancel') guidance?.close();
     if (cancellation && !inspect) {
       return {
-        status: { ...cancellation, executions: evidence.executions, ...memoryStatus(true) },
+        status: { ...cancellation, executions: evidence.executions, ...runMetadata(true) },
         inspection: undefined,
       };
     }
@@ -293,7 +301,7 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
       return {
         status: {
           ...(fence ?? result),
-          ...memoryStatus(terminal, port.archive),
+          ...runMetadata(terminal, port.archive),
           ...(verified ? { delivery: verified.delivery } : {}),
           ...(expose && verified?.strategy ? { strategy: verified.strategy } : {}),
           executions: finalEvidence.executions,

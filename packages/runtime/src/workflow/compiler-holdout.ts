@@ -8,6 +8,7 @@ import type { BaseCheckpointSaver } from '@langchain/langgraph';
 import { isDigest } from '../host/feedback/scope.js';
 import { evaluationNode } from '../host/rsi/assets.js';
 import type { Holdout, HoldoutPair, HoldoutSource } from '../host/rsi/gate.js';
+import { deploymentRecord } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import { createCompilerPromptCohort, readCompilerPromptReport } from './compiler-prompt-pair.js';
 import type { WorkflowMemory } from './feedback.js';
@@ -30,6 +31,8 @@ interface CompilerHoldoutInput {
  * for the two arms, including recovery, evidence verification and read-only memory. */
 export async function prepareCompilerHoldout(input: CompilerHoldoutInput) {
   const { worker, blobs, checkpointer, memory, controlsDigest } = input;
+  if (worker.archive?.deployment === 'unisolated' || deploymentRecord(blobs.dataDir) !== undefined)
+    throw new Error('Compiler holdouts require a standard deployment');
   const { prepareBaseline, generate, evaluate, consumeWinner } = input.nodes;
   const nodes = normalizeJsonValue({ prepareBaseline, generate, evaluate, consumeWinner });
   const { gate, source } = normalizeJsonValue({ gate: input.gate, source: input.source });

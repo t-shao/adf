@@ -2,8 +2,9 @@ import type { ArtifactRef, Binding, ExecStepNode } from '@adf/kernel';
 import { computeBindingDigest } from '@adf/plugin-sdk';
 import { RpcFault } from '@adf/protocol';
 import type { Compiler, ExecutionCompileRequest } from '../compiler.js';
+import { unisolatedSelection } from '../execution/isolation.js';
 import { agentAdapter } from '../plugins/agent-adapters.js';
-import { deploymentOf, type HostPolicy } from '../policy.js';
+import { deploymentOf, type HostPolicy, unisolatedFacts } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 
 export interface StepCompileRequest {
@@ -25,7 +26,11 @@ export function compileStep(
   request: StepCompileRequest,
 ) {
   const { nodeId, node, artifacts, baseline } = request;
-  if (deploymentOf(policy) !== 'standard' || policy.allowsExecutionNode?.(node, blobs) !== true) {
+  if (
+    deploymentOf(policy) === 'trusted-only' ||
+    policy.unisolated !== unisolatedSelection() ||
+    policy.allowsExecutionNode?.(node, blobs) !== true
+  ) {
     throw new RpcFault('debug_isolation_refused', 'Execution requires an authorized host node');
   }
   const trajectory = node.config.trajectory;
@@ -67,6 +72,7 @@ export function compileStep(
     {
       permissionPolicy: {
         trustedExecution: true,
+        ...(policy.unisolated && unisolatedFacts),
         ...(trajectory === 'development' && { trajectory }),
       },
     },

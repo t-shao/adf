@@ -51,6 +51,30 @@ for (const attempt of page) {
 }
 ```
 
+直接构造 `RunArchive` 时也会交叉检查工作流清单、运行 ID、既有回执索引与部署记录。缺失、混入或改写部署记录的备份不能作为反馈使用。普通标准 v1 模板仍可读取，早期没有清单回执的模板不要求补写。直接使用本机 SDK 的非隔离 worker 没有 CLI 清单，创建时在同一回执索引固定部署摘要。首次绑定仅允许没有任务回执的目录，之前可以只读查看。已有任务的标准 SDK 备份不能补绑非隔离标记。未发布的旧非隔离临时目录若同时缺失标记和索引，与标准目录无法区分，请勿复用。完整性检查依赖可信的宿主回执存储，不能抵御同一账户同时篡改所有副本。
+
+### 外部注册图的运行绑定
+
+独立 CLI 的受信桥接代码在图节点中通过 `resources()` 取得宿主证据。先按本次授权核对运行 ID、清单摘要与部署，保留原动作审批、设备准入和幂等键。新运行重新授权，不得只替换历史运行 ID。以下是只接受[显式开发部署](../engineering/unisolated-deployment.md)的例子，`grant`、`node`、`role` 和 `key` 都由负责人固定。
+
+```ts
+const live = resources()
+if (live.runId !== grant.runId || live.manifestDigest !== grant.manifestDigest ||
+    live.archive.deployment !== 'unisolated') throw new Error('Run binding mismatch')
+
+const result = await execute({ role, key, inputs })
+const saved = live.archive.committed(key, node.runner)
+const ctx = live.archive.context(saved.attemptId)
+if (saved.attemptId !== result.attemptId || saved.envelopeDigest !== result.envelopeDigest ||
+    ctx?.role !== role || ctx.manifestDigest !== live.manifestDigest ||
+    ctx.nodeDigest !== computeCanonicalDigest(node)) throw new Error('Receipt mismatch')
+```
+
+重开时使用 `@adf/cli` 的 `withCliArchive({ dataDir, policyPath, runners, runId }, project, [registration])`，在 `project(archive)` 中复核上述部署和回执。节点摘要计算使用 `@adf/kernel`。参见[同名运行对照](../../packages/cli/tests/unisolated.test.ts)。
+
+- 只有明确的 `unisolated` 绑定才能按此契约映射为 `isolation: none`。不接受请求正文自报的模式，不把缺字段的旧记录默认解释为授权。标准部署下普通 Shell 也直接使用宿主权限，不能由它反推出部署类型。
+- 回执保存信封摘要，归档不会反解全部信封。标准 Agent 和受管 Candidate 在启动时核对具体后端，不能从 `standard` 单值推断某次调用用了哪个后端。工作流归档不能证明外部设备实际隔离、执行成功或吞吐达标。进程外接收方仍须独立验证受信来源与自身授权，无法核实时拒绝执行。
+
 - `attempts(after, limit)` 按执行序号分页，下一页传上一页末项的 `sequence`。每页 1–200 条。索引只读状态和身份，未完成、失败或结果未知的执行也可定位。
 - `context(attemptId)` 查实际角色、节点和清单摘要、信封及输入端口。每个输入只保留产物指针和生产尝试。外部只读输入仍受原始复现限制。本机执行在预留回执时通过原有 `artifact_index` 绑定输入描述，在提交结果时原子登记输出描述。嵌入式执行与 Workflow Host 共用这条路径。
 - `trajectorySource(attemptId)` 仅供获准的宿主核对开发原件。标准交互视图用 `readDevelopmentTrajectory` 按需读取。旧 `session` 保持原有语义。

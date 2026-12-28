@@ -17,7 +17,6 @@ export {
   candidateIsolationBackend,
   candidateIsolationLimits,
   candidateRunnerForDeployment,
-  configureUnisolated,
   inspectIsolationCapabilities,
   requireAgentIsolation,
   type UnisolatedScope,

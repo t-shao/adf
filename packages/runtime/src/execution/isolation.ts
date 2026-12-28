@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,30 +29,33 @@ export interface UnisolatedSelection {
   readonly scope: readonly UnisolatedScope[];
 }
 
-let unisolated: UnisolatedSelection | undefined;
+// Scope the exception to one worker operation, never to the graph or process.
+interface WorkerConsent {
+  readonly selection: UnisolatedSelection;
+  readonly check: () => void;
+}
+const deployment = new AsyncLocalStorage<WorkerConsent>();
 
-/**
- * The only way to reach the unisolated deployment. It is never a fallback for a
- * failed probe: the Runtime calls it with a validated consent record, and every
- * envelope, report and HTTP response is stamped with the resulting limits.
- */
-export function configureUnisolated(selection: UnisolatedSelection | undefined): void {
-  unisolated =
-    selection === undefined
-      ? undefined
-      : Object.freeze({ ...selection, scope: [...selection.scope] });
+export function withWorkerConsent<T>(consent: WorkerConsent | undefined, work: () => T): T {
+  if (!consent) return deployment.getStore() ? deployment.exit(work) : work();
+  consent.check();
+  return deployment.run(consent, work);
 }
 
 export function unisolatedSelection(): UnisolatedSelection | undefined {
-  return unisolated;
+  return deployment.getStore()?.selection;
+}
+
+export function recheckDeployment() {
+  deployment.getStore()?.check();
 }
 
 function unisolatedAllows(scope: UnisolatedScope): boolean {
-  return unisolated?.scope.includes(scope) ?? false;
+  return unisolatedSelection()?.scope.includes(scope) ?? false;
 }
 
 export function agentIsolationCapability(): IsolationCapability<AgentBackend> {
-  if (unisolated !== undefined) {
+  if (unisolatedSelection() !== undefined) {
     return unisolatedAllows('agent')
       ? { available: true, backend: 'none' }
       : { available: false, reason: 'Unisolated deployment does not approve Agent execution' };
@@ -134,7 +138,7 @@ export function seatbeltProfile(request: AgentIsolationRequest): string {
   ].join('');
 }
 
-/** Select only an available real backend. There is no no-op implementation. */
+/** Only an explicit owner grant can select none. */
 export function isolatedAgentCommand(request: AgentIsolationRequest): {
   executable: string;
   args: readonly string[];
@@ -142,6 +146,7 @@ export function isolatedAgentCommand(request: AgentIsolationRequest): {
   const backend = requireAgentIsolation();
   switch (backend) {
     case 'none':
+      recheckDeployment();
       if (request.noChildProcesses)
         throw new Error('Restricting Agent child processes requires OS isolation');
       // Owner-signed unisolated deployment: no wrapper, so the Agent runs with the
@@ -188,7 +193,7 @@ export function candidateIsolationCapability(
     // directory and environment before the first candidate command.
     return { available: true, backend: 'none' };
   }
-  if (unisolated !== undefined) {
+  if (unisolatedSelection() !== undefined) {
     return {
       available: false,
       reason: 'Unisolated deployment does not approve Candidate execution',
@@ -221,14 +226,15 @@ export function inspectIsolationCapabilities() {
   const build = realpathSync(mkdtempSync(join(tmpdir(), 'adf-isolation-probe-')));
   try {
     mkdirSync(join(build, '.tmp'), { mode: 0o700 });
-    return {
+    const selected = unisolatedSelection();
+    return deployment.exit(() => ({
       agent: agentIsolationCapability(),
       candidate: candidateIsolationCapability(build, true),
       unisolated: {
-        selected: unisolated !== undefined,
-        scope: unisolated?.scope ?? [],
+        selected: selected !== undefined,
+        scope: selected?.scope ?? [],
       },
-    };
+    }));
   } finally {
     rmSync(build, { recursive: true, force: true });
   }

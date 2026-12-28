@@ -1,16 +1,27 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { release } from 'node:os';
-import { dirname, join } from 'node:path';
-import { computeCanonicalDigest, type ExecStepNode, type WorkflowBundle } from '@adf/kernel';
+import { dirname, join, resolve } from 'node:path';
+import {
+  canonicalJson,
+  computeCanonicalDigest,
+  type ExecStepNode,
+  type WorkflowBundle,
+} from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
 import type { PolicyProvider } from './compiler.js';
 import { verifyEvalManifest } from './execution/eval-manifest.js';
+import { withWorkerConsent } from './execution/isolation.js';
 import { declaredTopics } from './host/agent-inputs.js';
 import { type MemoryPolicy, memoryPolicy } from './host/memory/policy.js';
-import { type AdapterDebugCredentials, agentAdapters } from './plugins/agent-adapters.js';
+import {
+  type AdapterDebugCredentials,
+  agentAdapter,
+  agentAdapters,
+} from './plugins/agent-adapters.js';
 import { isEvaluator } from './plugins/evaluators.js';
 import type { BlobStore } from './storage/blob-store.js';
+import { readBoundedPrivateFile } from './storage/paths.js';
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -86,6 +97,12 @@ export interface TrustedOnlyPolicy {
 export const trustedOnlyNotice =
   'ADF trusted-only: approved deterministic workflows only; shell tools run with the Driver OS user, not Attempt OS isolation. Use a dedicated data directory and do not expose secrets or host management sockets.';
 
+export const unisolatedFacts = Object.freeze({
+  deployment: 'unisolated',
+  isolation: 'none',
+  isolationLimits: Object.freeze(['no-os-isolation', 'no-filesystem-boundary']),
+} as const);
+
 export const unisolatedNotice =
   'ADF unisolated: Agent and Candidate commands run with the Driver OS user and no OS isolation. Every credential, file and service reachable by that user is exposed to model output, and results are never isolation evidence. Use a dedicated non-root account and an exclusive data directory.';
 
@@ -113,19 +130,56 @@ export interface UnisolatedDeployment {
   readonly operator: string;
   readonly riskTextVersion: string;
   readonly hostFingerprint: string;
-  readonly acceptedAt?: string;
+  readonly acceptedAt: string;
+  readonly expiresAt: string;
 }
 
-const consentKeys = ['scope', 'operator', 'riskTextVersion', 'hostFingerprint', 'acceptedAt'];
+const consentKeys = [
+  'scope',
+  'operator',
+  'riskTextVersion',
+  'hostFingerprint',
+  'acceptedAt',
+  'expiresAt',
+];
 const consentScope = ['agent', 'candidate'];
 
-function readUnisolatedConsent(path: string): UnisolatedDeployment {
+// Require a private owner directory as well as private, single-link files.
+function ownerFile(path: string, limit: number) {
+  const uid = process.getuid?.();
+  const parent = lstatSync(dirname(path));
+  const file = lstatSync(path);
+  if (
+    !uid ||
+    uid !== process.geteuid?.() ||
+    !parent.isDirectory() ||
+    !file.isFile() ||
+    parent.uid !== uid ||
+    file.uid !== uid ||
+    ((parent.mode | file.mode) & 0o077) !== 0
+  )
+    throw new Error('Unisolated requires a non-root owner and private policy directory and files');
+  return readBoundedPrivateFile(realpathSync(path), limit).toString('utf8');
+}
+
+function timestamp(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === (value.includes('.') ? value : value.replace('Z', '.000Z'))
+  );
+}
+
+function readUnisolatedConsent(policyPath: string, source: string): UnisolatedDeployment {
+  if (ownerFile(policyPath, 1024 * 1024) !== source) throw new Error('Owner policy changed');
+  const path = join(dirname(policyPath), 'consent.json');
   const refuse = (reason: string): never => {
     throw new Error(`Invalid unisolated consent: ${reason}`);
   };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
+    parsed = JSON.parse(ownerFile(path, 8192));
   } catch {
     return refuse(`unreadable ${path}`);
   }
@@ -152,17 +206,21 @@ function readUnisolatedConsent(path: string): UnisolatedDeployment {
   if (parsed.hostFingerprint !== unisolatedHostFingerprint()) {
     return refuse('hostFingerprint does not match this host');
   }
-  const acceptedAt: unknown = parsed.acceptedAt;
-  if (acceptedAt !== undefined && typeof acceptedAt !== 'string') {
-    return refuse('acceptedAt must be a string when present');
-  }
-  return {
-    scope: scope as ('agent' | 'candidate')[],
+  const { acceptedAt, expiresAt } = parsed;
+  if (
+    !timestamp(acceptedAt) ||
+    !timestamp(expiresAt) ||
+    Date.parse(acceptedAt) >= Date.parse(expiresAt)
+  )
+    return refuse('expected acceptedAt < expiresAt in UTC');
+  return Object.freeze({
+    scope: Object.freeze(scope as ('agent' | 'candidate')[]),
     operator,
     riskTextVersion: parsed.riskTextVersion,
     hostFingerprint: parsed.hostFingerprint,
-    ...(acceptedAt === undefined ? {} : { acceptedAt }),
-  };
+    acceptedAt,
+    expiresAt,
+  });
 }
 
 function dataPort(port: { readonly kind: string }): boolean {
@@ -277,8 +335,11 @@ export function deploymentOf(policy: HostPolicy): 'standard' | Deployment {
   return 'standard';
 }
 
-/** Bind the host policy to the exact file text used for validation, without reopening it. */
-export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDigest: string } {
+/** Bind the policy to the exact file text. Only inspection and cancellation may outlive consent. */
+export function loadHostPolicy(
+  path: string,
+  action?: 'status' | 'cancel',
+): HostPolicy & { readonly sourceDigest: string } {
   let source: string;
   let raw: unknown;
   try {
@@ -322,13 +383,23 @@ export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDige
   const evaluators = raw.trustedEvaluators as readonly string[] | undefined;
   const debugCredentials = readCredentials(raw.debugCredentials);
   const memory = raw.memory === undefined ? undefined : memoryPolicy(raw.memory);
+  const policyPath = resolve(path);
   const unisolated =
-    raw.deployment === 'unisolated'
-      ? readUnisolatedConsent(join(dirname(path), 'consent.json'))
-      : undefined;
+    raw.deployment === 'unisolated' ? readUnisolatedConsent(policyPath, source) : undefined;
   const allowsExecutionNode = (node: ExecStepNode, blobs: BlobStore | undefined): boolean => {
     if (node.runner.id === 'builtin:router' && node.runner.version === 1) return true;
     if (!trustedNode(node, rules)) return false;
+    if (unisolated) {
+      if (isEvaluator(node.runner) && !unisolated.scope.includes('candidate')) return false;
+      if (
+        agentAdapter(node.runner) &&
+        (!unisolated.scope.includes('agent') ||
+          node.config.browserLogin ||
+          node.config.loginProfile ||
+          node.config.archiveSession)
+      )
+        return false;
+    }
     if (node.config.trajectory !== undefined && raw.allowDevelopmentTrajectories !== true)
       return false;
     if (node.config.memory !== undefined) {
@@ -361,7 +432,7 @@ export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDige
     const trusted = nodes.length > 0 && nodes.every(node => allowsExecutionNode(node, blobs));
     return trusted ? { permissionPolicy: { trustedExecution: true } } : {};
   };
-  return {
+  const loaded = {
     sourceDigest: computeCanonicalDigest(source),
     policy,
     allowsExecutionNode,
@@ -370,7 +441,7 @@ export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDige
       allowDevelopmentTrajectories: true as const,
     }),
     ...(memory === undefined ? {} : { memory }),
-    ...(unisolated === undefined ? {} : { unisolated }),
+    ...(unisolated && { unisolated }),
     ...(raw.deployment === 'trusted-only'
       ? {
           trustedOnly: {
@@ -380,4 +451,60 @@ export function loadHostPolicy(path: string): HostPolicy & { readonly sourceDige
         }
       : {}),
   };
+  if (unisolated) {
+    const active = () => {
+      const now = Date.now();
+      if (now < Date.parse(unisolated.acceptedAt) || now >= Date.parse(unisolated.expiresAt))
+        throw new Error('Unisolated consent expired or not yet active');
+    };
+    if (action !== 'status' && action !== 'cancel') active();
+    Object.freeze(loaded);
+    consentChecks.set(loaded, () => {
+      active();
+      if (
+        computeCanonicalDigest(readUnisolatedConsent(policyPath, source)) !==
+        computeCanonicalDigest(unisolated)
+      )
+        throw new Error('Unisolated consent changed');
+    });
+  }
+  return loaded;
+}
+
+// Only a loaded policy can select this deployment. Copies of its public facts
+// (including archived consent) cannot authorize a worker.
+const consentChecks = new WeakMap<HostPolicy, () => void>();
+
+export function withWorkerDeployment<T>(policy: HostPolicy, dataDir: string, work: () => T): T {
+  if (!policy.unisolated) return withWorkerConsent(undefined, work);
+  const validate = consentChecks.get(policy);
+  if (!validate) throw new Error('Missing owner consent');
+  const check = () => {
+    validate();
+    pinDeployment(policy, dataDir);
+  };
+  return withWorkerConsent({ selection: policy.unisolated, check }, work);
+}
+
+/** Existing standard v1 directories have no separate deployment record. */
+export function deploymentRecord(dataDir: string) {
+  const path = join(dataDir, 'deployment.json');
+  if (!lstatSync(path, { throwIfNoEntry: false })) return;
+  return ownerFile(path, 16384);
+}
+
+export function pinDeployment(policy: HostPolicy, dataDir: string, initial = false) {
+  const path = join(dataDir, 'deployment.json');
+  if (!policy.unisolated) {
+    if (deploymentRecord(dataDir) !== undefined) throw new Error('Workflow deployment mismatch');
+    return;
+  }
+  const record = canonicalJson({ ...unisolatedFacts, dataDir, consent: policy.unisolated });
+  if (initial) {
+    if (readdirSync(dataDir).length) throw new Error('Unisolated requires a new run directory');
+    writeFileSync(path, record, { flag: 'wx', mode: 0o600, flush: true });
+  }
+  if (deploymentRecord(dataDir) !== record)
+    throw new Error('Workflow deployment or consent changed; use a separate directory');
+  return computeCanonicalDigest(record);
 }

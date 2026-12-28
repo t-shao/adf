@@ -28,6 +28,7 @@ import {
   candidateIsolationBackend,
   candidateIsolationCapability,
   candidateRunnerForDeployment,
+  recheckDeployment,
   requireAgentIsolation,
 } from './isolation.js';
 import { decideRecovery } from './recovery.js';
@@ -343,6 +344,7 @@ export class ExternalExecution {
         // Recheck after the last async operation, immediately before each command.
         if (signal.aborted || this.row(facts, intent).stop_fence)
           throw new Error('Execution fenced before command');
+        recheckDeployment();
         const result = await supervisor.run(next);
         if (result.timedOut) this.store.markExternalUnknown(facts.runId, intent.attemptId);
         return result;

@@ -22,6 +22,7 @@ import {
   type MemoryPolicy,
   MemoryRun,
   type MemoryRunRequest,
+  pinDeployment,
   ReceiptStore,
   type RunnerGrants,
   recordMemoryActivity,
@@ -143,6 +144,7 @@ export interface WorkflowManifest {
   version: string;
   workflow: Descriptor;
   policyDigest: string;
+  deploymentDigest?: string;
   runId: string;
   runners: ReturnType<typeof bindRunners>;
   memory?: MemoryManifest;
@@ -152,10 +154,18 @@ export interface WorkflowManifest {
 function admit(request: WorkflowHostRequest, fingerprints?: Fingerprints) {
   const { action, policyPath, dataDir, config } = request;
   if ((action === 'run') !== Boolean(config)) throw new Error('Run requires its admitted profile');
-  const policy = loadHostPolicy(policyPath);
+  const policy = loadHostPolicy(
+    policyPath,
+    action === 'status' || action === 'cancel' ? action : undefined,
+  );
   const runners = request.runners ?? {};
-  if (deploymentOf(policy) !== 'standard')
-    throw new Error('Agent requires an explicit standard owner policy');
+  if (deploymentOf(policy) === 'trusted-only') throw new Error('Unsupported workflow deployment');
+  if (policy.unisolated) {
+    if (request.expectedProfile || request.prepared || request.checkTask)
+      throw new Error('Workspace profiles require standard deployment');
+    if (Object.keys(runners).length && !policy.unisolated.scope.includes('agent'))
+      throw new Error('Missing Agent consent');
+  }
   validateRunnerCredentials(policy.debugCredentials, runners);
   const bindings = bindRunners(runners, action === 'status' ? fingerprints : undefined);
   const policyDigest = policy.sourceDigest;
@@ -193,6 +203,7 @@ function admit(request: WorkflowHostRequest, fingerprints?: Fingerprints) {
   if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
     throw new Error('State directory must be private and owner-controlled');
   const dir = realpathSync(requestedPath);
+  const deploymentDigest = pinDeployment(policy, dir, Boolean(initial));
   const marker = join(dir, 'workflow-manifest.json');
   if (!initial && (!existsSync(marker) || !lstatSync(marker).isFile()))
     throw new Error('Not a workflow directory. Use a new state directory.');
@@ -207,6 +218,7 @@ function admit(request: WorkflowHostRequest, fingerprints?: Fingerprints) {
     runners,
     bindings,
     policyDigest,
+    deploymentDigest,
     requestedId,
     initial,
     dir,
@@ -242,6 +254,7 @@ async function bindManifest(
       version,
       workflow: initial.descriptor,
       policyDigest,
+      ...(scope.deploymentDigest && { deploymentDigest: scope.deploymentDigest }),
       runId: requestedId,
       runners: bindings,
       ...(memory ? { memory } : {}),
@@ -258,6 +271,7 @@ async function bindManifest(
     ) ||
     (request.runId !== undefined && manifest.runId !== request.runId) ||
     manifest.policyDigest !== policyDigest ||
+    manifest.deploymentDigest !== scope.deploymentDigest ||
     canonicalJson(manifest.runners) !== canonicalJson(bindings)
   )
     throw new Error('Workflow host version or policy changed; refusing to resume');
@@ -292,12 +306,15 @@ export async function openWorkflowDirectory(
     if (readOnly && !existsSync(graphPath)) throw new Error('Graph has not initialized');
     const receipts = new ReceiptStore(receiptPath, action === 'status');
     try {
-      const memoryKey = digest(['adf.memory-run/v1', runId]);
       const { task } = manifest;
       const pinned =
-        manifest.memory || workflow.releases || task || workflow.steps.kind === 'registered';
-      if (initial && pinned) receipts.recordArtifact(memoryKey, manifestDigest);
-      if (receipts.artifactDescriptor(memoryKey) !== (pinned ? manifestDigest : undefined))
+        manifest.deploymentDigest ||
+        manifest.memory ||
+        workflow.releases ||
+        task ||
+        workflow.steps.kind === 'registered';
+      const expected = pinned ? manifestDigest : undefined;
+      if (receipts.workflowManifest(runId, initial ? expected : undefined) !== expected)
         throw new Error('Workflow memory manifest changed or release pin invalid');
       if (task && (task.version !== 'adf.task/v1' || task.budget.rounds !== workflow.maxIterations))
         throw new Error('Invalid task manifest');

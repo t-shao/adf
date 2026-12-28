@@ -85,7 +85,9 @@ node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
 
 ## 本机运行边界
 
-Workflow Host 只接受 `standard` 部署，模板运行模式为 `debug`。普通 Shell 执行宿主审核的命令，具有宿主权限。Codex 与 AGY 各自绑定程序和凭据，按节点授权并逐次审批（或限定预授权范围）。AGY 只支持沙箱内的文件输出。Agent 和受管评测中的 Candidate 分别检查 OS 隔离能力，缺失时拒绝对应执行。
+Workflow Host 默认使用 `standard`，模板运行模式为 `debug`。普通 Shell 执行宿主审核的命令，具有宿主权限。Codex 与 AGY 各自绑定程序和凭据，按节点授权并逐次审批（或限定预授权范围）。AGY 只支持文件输出。标准部署分别检查 Agent 和受管评测中的 Candidate 的 OS 隔离能力，缺失时拒绝对应执行。
+
+独立 CLI 可由负责人在专用非 root 账户和全新私有目录中显式选择 [`unisolated` 开发部署](docs/engineering/unisolated-deployment.md)。此时 Agent 和 Candidate 具有执行账户的宿主权限。标准部署失败不会自动回退。非隔离运行禁止用于项目 Memory、RSI 或隔离验收。
 
 macOS 和 Linux 可在各自的机器上为 ADF [单独登录一次并复用](docs/design/agent-trajectories.md#复用本机专用登录)，无需 API Key。每次仍需执行授权，使用全新 HOME 和独立工作区。Linux 目前限指定 AGY 1.6.4 构建，[已验证隔离与失败路径](docs/engineering/agent-trajectory-acceptance.md#linux-专用登录验证)，Google 实际登录和模型调用待验。Mac 也可选择[每次尝试分别登录](docs/design/agent-trajectories.md#一次浏览器登录)。
 
