@@ -345,7 +345,7 @@ async function runCommand(spec) {
         ? ['ignore', 'ignore', 'ignore', 'pipe']
         : [
             spec.stdin === undefined ? 'ignore' : 'pipe',
-            spec.stdoutByteLimit === undefined && !spec.trajectory ? stdout : 'pipe',
+            spec.discardStdout ? 'ignore' : spec.stdoutByteLimit === undefined && !spec.trajectory ? stdout : 'pipe',
             spec.discardStderr ? 'ignore' : stderr,
             'pipe',
           ],

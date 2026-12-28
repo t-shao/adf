@@ -2,15 +2,17 @@ import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type ArtifactRef, computeCanonicalDigest as digest } from '@adf/kernel';
@@ -27,14 +29,17 @@ import {
   createLocalWorker,
   pinDeployment,
   prepareCompilerHoldout,
+  prepareLocalCodex,
   ReceiptStore,
   RunArchive,
   workflowWorker,
 } from '@adf/runtime/host';
 import { Annotation, END, MemorySaver, START, StateGraph } from '@langchain/langgraph';
 import { expect, it, onTestFinished } from 'vitest';
+import { authorize } from '../src/authorize.js';
 import { copyNode, type RegisteredWorkflow } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
+import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { executeWorkflowHost, withCliArchive } from '../src/workflow-host.js';
 import { WorkflowRegistry } from '../src/workflows/registry.js';
@@ -119,6 +124,300 @@ it('requires private owner files, current risk, host, bounded consent and explic
     expect(grant).toThrow();
   }
 });
+
+async function localFixture() {
+  const owner = fixture();
+  const { root, policyPath, consentPath, write, consent } = owner;
+  const home = join(root, 'codex');
+  mkdirSync(home, { mode: 0o700 });
+  const login = join(home, 'auth.json');
+  write(login, { synthetic: 'test-login' });
+  const agent = (sandbox: string, id = 'codex') => ({
+    kind: 'exec' as const,
+    runner: { id, version: 1 },
+    inputs: {},
+    outputs: {},
+    outcomes: ['done'],
+    config: { sandbox, outputSpecs: { result: { fromLastMessage: true } } },
+  });
+  const read = agent('read-only');
+  const edit = agent('workspace-write');
+  const other = agent('read-only', 'agy');
+  const file = {
+    ...read,
+    config: { sandbox: 'read-only', outputSpecs: { result: { relativePath: 'draft' } } },
+  };
+  const codex = { CODEX_HOME: home, HTTPS_PROXY: 'http://proxy.invalid:9000' };
+  const policy = {
+    deployment: 'unisolated',
+    trustedExecution: [read, edit, other, file].map(node => ({
+      runner: node.runner,
+      nodeDigest: digest(node),
+    })),
+    debugCredentials: { codex },
+  };
+  write(policyPath, policy);
+  const grant = {
+    ...consent,
+    scope: ['agent'],
+    operator: userInfo().username,
+    localCodex: (await prepareLocalCodex(policyPath)).binding,
+    acceptedAt: new Date().toISOString(),
+    riskTextVersion: unisolatedRiskTextVersion('current-user'),
+  };
+  write(consentPath, grant);
+  const cli = (...args: string[]) =>
+    execFileSync(process.execPath, [standalone, 'authorize', '--policy', policyPath, ...args], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+      timeout: 15000,
+    });
+  return { ...owner, policy, grant, codex, read, edit, other, file, cli, login };
+}
+
+it('reuses one local login consent without extending it, then blocks execution on revocation', async () => {
+  const { root, policyPath, consentPath, grant, read, edit, other, file, cli, login, write } =
+    await localFixture();
+  const before = readFileSync(consentPath);
+  const first = loadHostPolicy(policyPath);
+  expect(first.allowsExecutionNode?.(read, undefined)).toBe(true);
+  for (const node of [edit, other, file])
+    expect(first.allowsExecutionNode?.(node, undefined)).toBe(false);
+  expect(cli()).toContain(grant.expiresAt);
+  const records = ['first', 'second'].map(name => {
+    const directory = join(root, name);
+    mkdirSync(directory, { mode: 0o700 });
+    const policy = loadHostPolicy(policyPath);
+    expect(policy.unisolated).toEqual(grant);
+    return pinDeployment(policy, directory, true);
+  });
+  expect(records[0]).not.toEqual(records[1]);
+  // Equal-length in-place changes must not survive the original review.
+  write(login, { synthetic: 'next-login' });
+  expect(() => loadHostPolicy(policyPath)).toThrow(/login changed/);
+  expect(() => cli()).toThrow(/login changed/);
+  expect(cli('--revoke')).toContain('Revoked');
+  expect(cli('--revoke')).toContain('Revoked');
+  expect(() => loadHostPolicy(policyPath)).toThrow(/revoked/);
+  expect(() => cli()).toThrow(/revoked/);
+  rmSync(login);
+  expect(loadHostPolicy(policyPath, 'status').unisolated).toEqual(grant);
+  expect(loadHostPolicy(policyPath, 'cancel').unisolated).toEqual(grant);
+  expect(readFileSync(consentPath)).toEqual(before);
+}, 30000);
+
+it('keeps current-user consent separate from dedicated policies and binds the exact scope and directory', async () => {
+  const { root, policyPath, consentPath, grant, consent, codex, policy, write, cli } =
+    await localFixture();
+  const load = () => loadHostPolicy(policyPath);
+  for (const changed of [
+    { scope: ['agent', 'candidate'] },
+    { riskTextVersion: consent.riskTextVersion },
+    { localCodex: undefined },
+    { operator: 'some-other-owner' },
+    { localCodex: { ...grant.localCodex, extra: true } },
+    { expiresAt: new Date(Date.parse(grant.acceptedAt) + 720 * 3600000 + 1).toISOString() },
+  ]) {
+    write(consentPath, { ...grant, ...changed });
+    expect(load).toThrow(/consent/i);
+  }
+  write(consentPath, consent);
+  expect(load).toThrow(/credentials/);
+  write(policyPath, { ...policy, deployment: 'standard' });
+  expect(load).toThrow(/credentials/);
+  await expect(prepareLocalCodex(policyPath)).rejects.toThrow();
+  write(consentPath, grant);
+  for (const changed of [
+    { trustedExecution: policy.trustedExecution.slice(0, 1) },
+    { debugCredentials: { codex: { ...codex, HTTPS_PROXY: 'https://different.invalid' } } },
+    { debugCredentials: { codex: { ...codex, CODEX_HOME: root } } },
+  ]) {
+    write(policyPath, { ...policy, ...changed });
+    expect(load).toThrow(/consent/i);
+  }
+  write(policyPath, policy);
+  const moved = join(root, 'other');
+  mkdirSync(moved, { mode: 0o700 });
+  write(join(moved, 'policy.json'), policy);
+  write(join(moved, 'consent.json'), grant);
+  expect(() => loadHostPolicy(join(moved, 'policy.json'))).toThrow(/consent/i);
+  rmSync(consentPath);
+  expect(() => cli()).toThrow(/interactive terminal/);
+  expect(() => cli('--yes')).toThrow();
+  for (const hours of ['0', '1.5', '721', '2e1', '0xff'])
+    await expect(authorize(['--policy', policyPath, '--hours', hours])).rejects.toThrow(
+      /whole hours/,
+    );
+  expect(() => readFileSync(consentPath)).toThrow();
+  write(consentPath, grant);
+  write(policyPath, { ...policy, trustedExecution: [] });
+  expect(cli('--revoke')).toContain('Revoked');
+  write(policyPath, policy);
+  expect(load).toThrow(/revoked/);
+}, 30000);
+
+it('rejects non-private login files and symbolic links', async () => {
+  const { policyPath, login } = await localFixture();
+  const alias = `${login}.alias`;
+  linkSync(login, alias);
+  await expect(prepareLocalCodex(policyPath)).rejects.toThrow(/private/);
+  rmSync(alias);
+  chmodSync(login, 0o644);
+  await expect(prepareLocalCodex(policyPath)).rejects.toThrow(/private/);
+  rmSync(login);
+  symlinkSync(policyPath, login);
+  await expect(prepareLocalCodex(policyPath)).rejects.toThrow(/private/);
+});
+
+it('accepts only an explicit login and optional anonymous proxy for local Codex', async () => {
+  const { policyPath, policy, codex, write } = await localFixture();
+  const inspect = (credentials: unknown) => {
+    write(policyPath, { ...policy, debugCredentials: credentials });
+    return prepareLocalCodex(policyPath);
+  };
+  expect((await inspect({ codex: { CODEX_HOME: codex.CODEX_HOME } })).proxy).toBeUndefined();
+  expect((await inspect({ codex })).proxy).toBe(codex.HTTPS_PROXY);
+  for (const proxy of [
+    'http://user@proxy.invalid',
+    'https://proxy.invalid/a',
+    'https://proxy.invalid?q',
+    'https://proxy.invalid:',
+    'https://p%72oxy.invalid',
+    'https://proxy.invalid:0',
+    'https://127.1',
+    'http://0177.0.0.1',
+    'http://proxy.invalid#',
+    'file:///tmp',
+    'bad',
+    false,
+  ]) {
+    await expect(inspect({ codex: { ...codex, HTTPS_PROXY: proxy } })).rejects.toThrow();
+  }
+  for (const credentials of [
+    { codex, agy: {} },
+    { codex: { ...codex, OPENAI_API_KEY: 'unexpected' } },
+    { codex: { CODEX_HOME: 'relative' } },
+  ]) {
+    await expect(inspect(credentials)).rejects.toThrow();
+  }
+});
+
+// Exercise the real terminal prompt with a disposable policy and synthetic login.
+function ownerTerminal(policy: string, answer: string) {
+  const session = String.raw`import os, pty, subprocess, sys
+master, slave = pty.openpty()
+child = subprocess.Popen(sys.argv[2:], stdin=slave, stdout=slave, stderr=slave)
+os.close(slave)
+screen = b''
+while b'Type AGREE' not in screen:
+    screen += os.read(master, 4096)
+if sys.argv[1] == 'drift':
+    with open(sys.argv[sys.argv.index('--policy') + 1], 'ab') as stream:
+        stream.write(b' ')
+os.write(master, b'AGREE\n' if sys.argv[1] == 'drift' else (sys.argv[1] + '\n').encode())
+sys.stdout.buffer.write(screen)
+sys.exit(child.wait(timeout=10))`;
+  return execFileSync(
+    hostPython(),
+    [
+      '-c',
+      session,
+      answer,
+      process.execPath,
+      standalone,
+      'authorize',
+      '--policy',
+      policy,
+      '--hours',
+      '2',
+    ],
+    { timeout: 15000, encoding: 'utf8', stdio: 'pipe' },
+  );
+}
+
+it('keeps per-step approvals and removes the temporary login across real CLI restarts', async () => {
+  const { root, dataDir, policyPath, consentPath, codex, login, write, command, cli } =
+    await localFixture();
+  rmSync(consentPath);
+  const executable = join(root, 'fixture-agent');
+  writeFileSync(
+    executable,
+    `#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 'codex-cli 0.174.0'; exit 0; fi
+test "$(cat "$CODEX_HOME/auth.json")" = '{"synthetic":"test-login"}'
+test ! -f "$CODEX_HOME/config.toml"
+test "$HTTPS_PROXY" = 'http://proxy.invalid:9000'
+test -z "\${OPENAI_API_KEY-}"
+echo fixture-stdout-private
+echo fixture-stderr-private >&2
+printf diagnosis > codex-last-message.txt
+`,
+    { mode: 0o700 },
+  );
+  writeFileSync(join(codex.CODEX_HOME, 'config.toml'), 'unrelated = true');
+  const agent = {
+    runner: 'codex',
+    executable,
+    prompt: 'Read the fixture.',
+    permissions: 'read-only',
+  };
+  const config = join(root, 'input.json');
+  const workflow = {
+    template: 'bug-triage',
+    input: { text: 'repro' },
+    budget: { maxIterations: 1 },
+    reproduce: { executable: '/bin/cp', args: ['{{input.source}}', '{{output.reproduction}}'] },
+    diagnose: agent,
+    fix: agent,
+    verify: { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
+  };
+  write(config, workflow);
+  const nodes = bugTriageExecutionNodes(workflow, new TemplateAssets({}));
+  write(policyPath, {
+    deployment: 'unisolated',
+    debugCredentials: { codex },
+    trustedExecution: Object.values(nodes).map(node => ({
+      runner: node.runner,
+      nodeDigest: digest(node),
+    })),
+  });
+  for (const answer of ['NO', 'drift']) {
+    expect(() => ownerTerminal(policyPath, answer)).toThrow();
+    expect(() => readFileSync(consentPath)).toThrow();
+  }
+  const prompt = ownerTerminal(policyPath, 'AGREE');
+  expect(prompt).toContain(codex.HTTPS_PROXY);
+  expect(prompt).not.toContain('test-login');
+  const consent = JSON.parse(readFileSync(consentPath, 'utf8'));
+  expect(consent.scope).toEqual(['agent']);
+  expect(Date.parse(consent.expiresAt) - Date.parse(consent.acceptedAt)).toBeLessThanOrEqual(
+    7200000,
+  );
+  const run = (action: string, ...args: string[]) =>
+    command(standalone, dataDir, action, '--runner-executable', `codex=${executable}`, ...args);
+  const approve = (id: string) => run('decide', '--approval', id, '--outcome', 'approve');
+  const pending = run('run', '--config', config);
+  expect(pending.approval.value).toMatchObject({ kind: 'agent_execution', step: 'diagnose' });
+  expect(run('resume')).toEqual(pending);
+  const review = approve(pending.approval.id);
+  expect(review.approval.value.diagnosis).toBeTruthy();
+  const fix = approve(review.approval.id);
+  expect(fix.approval.value).toMatchObject({ kind: 'agent_execution', step: 'fix' });
+  expect(readFileSync(login, 'utf8')).toBe('{"synthetic":"test-login"}');
+  for (const entry of readdirSync(dataDir, { recursive: true, withFileTypes: true })) {
+    expect(entry.name).not.toBe('.adf-codex-home');
+    if (!entry.isFile()) continue;
+    expect(readFileSync(join(entry.parentPath, entry.name), 'utf8')).not.toMatch(
+      /test-login|fixture-std(out|err)-private/,
+    );
+  }
+  expect(cli('--revoke')).toContain('Revoked');
+  expect(() => approve(fix.approval.id)).toThrow(/revoked/);
+  rmSync(login);
+  expect(run('status')).toEqual(fix);
+  expect(run('cancel')).toMatchObject({ ...stamp, status: 'cancelled' });
+}, 45000);
 
 it.each(['pending', 'unknown', 'completed'])(
   'refuses to rebind a restored standard SDK store with task state %s',
