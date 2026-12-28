@@ -196,6 +196,10 @@ fi
     expect(JSON.stringify(await limited.read(next, true))).not.toContain('Counterexample');
     expect(() => limited.learning({ run: next, scope })).toThrow();
     const result = await complete(second);
+    const delivered = await app.read(next, true);
+    const regression = delivered.history!.rounds![0]!.attachment!;
+    expect(delivered.outputs.map(output => output.kind)).toStrictEqual(['candidate']);
+    expect((await app.artifact(next, regression, 1024)).toString()).toBe('OK');
     expect(result.status.status).toBe('verified');
     const request = { workflows: samples, registry, dataDir: workspace.root, runId: second.runId };
     const verification = await withRunArchive(request, async (archive, run) => {
@@ -282,6 +286,9 @@ fi
     const withdrawn = JSON.parse(readFileSync(registry, 'utf8'));
     delete withdrawn.repair.task.evidence;
     writeFileSync(registry, JSON.stringify(withdrawn));
+    expect((await app.read(next, true)).history?.rounds).toBeUndefined();
+    await expect(app.artifact(next, regression, 1024)).rejects.toThrow();
+    expect((await app.artifact(next, delivered.outputs[0]!.digest, 1024)).toString()).toBe('fixed');
     expect((await app.read(first, true)).history?.rounds).toBeUndefined();
     await expect(
       app.artifact(first, detail.history!.rounds![0]!.attachment!, 1024),

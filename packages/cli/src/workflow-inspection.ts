@@ -209,6 +209,7 @@ export async function inspectRun(
   decisionRecorded: boolean,
   options: InspectionOptions & {
     expose: boolean;
+    strategy?: RoundEvidence['strategy'];
     compiled?: Compiled;
     registration?: RegisteredWorkflow;
     round?: RoundVerifier;
@@ -246,6 +247,7 @@ export async function inspectRun(
   return {
     ...graph,
     ...taskDetails(manifest, receipts),
+    ...(options.expose && options.strategy && { strategy: options.strategy }),
     ...(options.metric !== undefined && { metric: privateMetric(options.metric) }),
     ...(memory &&
       memoryOwner && { memoryDomain: digest([memoryOwner.project, memoryOwner.directory]) }),

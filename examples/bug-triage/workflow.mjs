@@ -111,7 +111,7 @@ function complete(state, { archive, nodes }) {
     throw new Error('Expected a verified final repair');
   return {
     status: 'verified', feedback,
-    outputs: [{ ...final.candidate, kind: 'candidate' }, ...(final.attachment ? [final.attachment] : [])],
+    outputs: [{ ...final.candidate, kind: 'candidate' }],
   };
 }
 

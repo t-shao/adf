@@ -7,7 +7,11 @@ import {
   type MemorySelection,
 } from './feedback/evidence.js';
 import { FeedbackLedger, type TransferResolution } from './feedback/ledger.js';
-import { type ArchiveSelection, projectMaterials } from './feedback/materials.js';
+import {
+  type ArchiveSelection,
+  projectMaterials,
+  type RegisteredReplay,
+} from './feedback/materials.js';
 import { fields } from './feedback/scope.js';
 import {
   type MemorySnapshot,
@@ -125,10 +129,15 @@ export class ProjectMemory {
   }
 
   async observeBatch(
-    entries: readonly { observation: MemoryObservation; selection?: ArchiveSelection }[],
+    entries: readonly {
+      observation: MemoryObservation;
+      selection?: ArchiveSelection;
+      replay?: RegisteredReplay;
+    }[],
   ) {
-    const prepared = entries.map(({ observation: input, selection }) => ({
+    const prepared = entries.map(({ observation: input, selection, replay }) => ({
       input,
+      ...(replay && { replay }),
       ...(selection && { materials: projectMaterials(this.policy, input, selection) }),
     }));
     const records = this.ledger.appendBatch(prepared, this.provider?.id);

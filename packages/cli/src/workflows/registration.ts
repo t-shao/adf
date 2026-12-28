@@ -29,6 +29,8 @@ export interface WorkflowReview {
 
 /** Scoped evidence for custom verifiers. The archive can resolve only this run's attempts. */
 export interface WorkflowEvidence extends WorkflowInput {
+  /** Pinned file bytes when source identifies a reference descriptor. */
+  readonly sourceContentDigest?: string;
   readonly manifestDigest: string;
   readonly archive: RunArchive;
   readonly nodes: RegisteredSteps['nodes'];
@@ -69,6 +71,8 @@ export interface WorkflowFeedback {
   verification: Pick<WorkflowOutput, 'role' | 'key'>;
   summary: string;
   fact: string;
+  /** Exact earlier wording for matching an already committed event on replay only. */
+  previousFact?: string;
 }
 
 type TerminalFeedback = WorkflowFeedback | readonly WorkflowFeedback[];

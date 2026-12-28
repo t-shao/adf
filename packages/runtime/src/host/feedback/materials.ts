@@ -21,6 +21,12 @@ export interface ArchiveMaterial extends ArchiveRef {
   readonly counterexample?: string;
 }
 
+/** Compatibility for registered events that originally projected just the candidate. */
+export interface RegisteredReplay {
+  readonly candidate: ArchiveRef;
+  readonly previousFact?: string;
+}
+
 const maxBytes = 16 * 1024;
 
 export function checkedMaterial(material: ArchiveMaterial) {

@@ -97,7 +97,7 @@ export type {
 export type { ProjectRsi, ReleaseSelector, RsiRequest } from './rsi/project.js';
 export type { ReflectionContext, ReflectionHost, ReflectionRequest } from './rsi/reflection.js';
 export type { RuleGate, VerifiedComparison, WorkflowRule } from './rsi/rules.js';
-export type { StudyCase, StudySplit } from './rsi/samples.js';
+export { checkSplit, type StudyCase, type StudySplit } from './rsi/samples.js';
 export {
   assessStrategy,
   type StrategyRule,

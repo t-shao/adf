@@ -686,6 +686,8 @@ result.write_text(json.dumps({
         measurement: { hardPassed: true, metric: 'size', direction: 'minimize', value: 6 },
         evalSpecDigest: steps.evalSpec.digest,
       });
+      expect(facts.documents[0]?.document.fact).toContain('Objective size=6 (minimize).');
+      expect(facts.documents[1]?.document.fact).toContain('Objective size=7 (minimize).');
       expect(JSON.stringify(facts)).not.toMatch(/verifier text|Try trimming|unapproved/);
       expect(facts.documents[1]?.document.implementation).toBeUndefined();
       expect(project.inspect(facts.documents[1]!.id).evalSpecDigest).toBe(steps.evalSpec.digest);

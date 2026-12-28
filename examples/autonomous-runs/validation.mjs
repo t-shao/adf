@@ -15,11 +15,14 @@ function validation(registry) {
     revision: createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex'),
     registry,
     profile: 'learn',
-    developmentInputs: ['x 0 + 3 +', 'x 1 * 5 *'],
+    developmentInputs: [
+      { text: 'x 0 + 3 +', family: 'zero-before-offset' },
+      { text: 'x 1 * 5 *', family: 'multiply-chain' },
+    ],
     policyPath: join(directory, 'validation.json'),
     holdouts: [
-      { config: join(directory, 'expand.json'), gateId: 'expand', minImprovement: 2 },
-      { config: join(directory, 'preserve.json'), gateId: 'preserve', minImprovement: 0 },
+      { config: join(directory, 'expand.json'), family: 'zero-after-offset', gateId: 'expand', minImprovement: 2 },
+      { config: join(directory, 'preserve.json'), family: 'multiply-add', gateId: 'preserve', minImprovement: 0 },
     ],
     basis: {
       strategy: 'identity',

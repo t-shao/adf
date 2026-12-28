@@ -126,7 +126,8 @@ export function summarize(
   const score = objective ? metrics?.[objective.metric] : undefined;
   const strategy =
     delivery === 'delivered' &&
-    inspection.history?.rounds?.findLast(round => round.selected)?.strategy;
+    (inspection.strategy ??
+      inspection.history?.rounds?.findLast(round => round.selected)?.strategy);
   const comparisonGroup =
     status.task?.reproducible !== false &&
     inspection.metric !== null &&

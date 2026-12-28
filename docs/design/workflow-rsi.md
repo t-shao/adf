@@ -21,6 +21,8 @@
 
 注册工作流以宿主派生的 `target.contractDigest` 固定评测条件，在 `ValidationPlan` 和 `RsiRequest` 中同时给出 `hypothesis` 与 `split`。所有新计划应启用完整契约。见[外部工作流端到端测试](../../packages/cli/tests/registered-memory.test.ts)与[跨会话恢复测试](../../packages/runtime/tests/rsi-study.test.ts)。
 
+编译样例的 `sampleValidation` 要求 `developmentInputs` 逐项提供 `{ text, family }`，每个 `holdouts` 条目也须提供 `family`。族名按工作负载定义，跨分区重复会被拒绝。重复准备时按规范化 JSON 比较研究文件，内容一致时复用已登记的分区，内容冲突时拒绝覆盖。
+
 ```ts
 const hypothesis = {
   mechanism: '数值化会丢失库存编码前导零',

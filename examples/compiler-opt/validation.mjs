@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { computeCanonicalDigest as digest, normalizeJsonValue } from '../../packages/kernel/dist/index.js';
+import { canonicalJson, computeCanonicalDigest as digest, normalizeJsonValue } from '../../packages/kernel/dist/index.js';
+import { checkSplit } from '../../packages/runtime/dist/host/index.js';
 import { approvedMemory, deploymentOf, evaluationNode, loadHostPolicy, MemoryHost, validateRunnerCredentials, originalAsset, deploymentRecord } from '../../packages/runtime/dist/host/index.js';
 import { isEvalGateSpec } from '../../packages/experiment/dist/index.js';
 import { inputIdentity, candidateRequest, ownerProfiles, prepareLocalTrials, profileFiles, readWorkflow, registeredScope, taskDefinition, WorkflowRegistry } from '../../packages/cli/dist/index.js';
@@ -34,7 +35,7 @@ function bind(input, cache) {
     if (!('generate' in registered.roles) || !registered.roles.generate.config.memory)
         throw new Error('Expected a registered compiler generator with Memory');
     const node = registered.roles.generate;
-    const tasks = input.holdouts.map(({ config, ...requirements }) => {
+    const tasks = input.holdouts.map(({ config, family, ...requirements }) => {
         const definition = taskDefinition({
             config,
             policyPath: input.policyPath, workflows,
@@ -57,7 +58,7 @@ function bind(input, cache) {
             direction,
             evalSpecDigest: evaluate.config.evalSpecDigest,
         };
-        return { source, nodes, gate, verifierDigest: definition.assets.input(steps.parameters.evalSpec.verifier, 'evalSpec.verifier'), assets: definition.assets, revision: definition.revision };
+        return { source, family, nodes, gate, verifierDigest: definition.assets.input(steps.parameters.evalSpec.verifier, 'evalSpec.verifier'), assets: definition.assets, revision: definition.revision };
     });
     if (tasks.some(task => digest(task.nodes.generate) !== digest(evaluationNode(node))) ||
         new Set(tasks.map(task => task.source.digest)).size !== tasks.length)
@@ -275,13 +276,69 @@ export async function prepareCompilerHoldout(input) {
 }
 
 /** The sample owner fixes the final cases and the claim before granting execution. */
+export function sampleSplit(developmentInputs, tasks) {
+  const development = new Map();
+  for (const { text, family } of developmentInputs) {
+    if (typeof text !== 'string' || !family) throw new Error('Expected development text and workload family');
+    const sourceDigest = createHash('sha256').update(text).digest('hex');
+    const taskDigest = inputIdentity(sourceDigest, [{ name: 'source', sha256: sourceDigest }]);
+    if (development.has(taskDigest) && development.get(taskDigest).family !== family)
+      throw new Error('Conflicting development workload families');
+    development.set(taskDigest, { sourceDigest, taskDigest, family });
+  }
+  const split = {
+    development: [...development.values()],
+    selection: [],
+    final: tasks.map(({ source, family }) => ({
+      sourceDigest: source.digest, taskDigest: source.digest, family,
+    })),
+  };
+  checkSplit(split, []);
+  return split;
+}
+
+function existingStudy(path, study) {
+  let saved;
+  try {
+    saved = readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  if (canonicalJson(JSON.parse(saved)) !== canonicalJson(study))
+    throw new Error(`Conflicting compiler study: ${path}`);
+  return true;
+}
+
+export function registerStudy(path, study, rsi) {
+  const exists = existingStudy(path, study);
+  rsi.registerSplit(study.split);
+  if (exists) return;
+  // Publish only a complete file, without overwriting a concurrent registration.
+  const directory = mkdtempSync(join(dirname(path), '.study-'));
+  try {
+    const pending = join(directory, 'study.json');
+    writeFileSync(pending, canonicalJson(study), { flag: 'wx', mode: 0o600 });
+    try {
+      linkSync(pending, path);
+    } catch (error) {
+      if (error.code !== 'EEXIST' || !existingStudy(path, study)) throw error;
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 export function sampleValidation(options, describe) {
   const path = join(dirname(options.registry), `study-${options.profile}.json`);
+  const { target, owner, tasks } = bind(options, new Map());
+  const split = sampleSplit(options.developmentInputs, tasks);
   if (!describe) {
     const study = JSON.parse(readFileSync(path, 'utf8'));
-    return compilerValidation({ ...options, split: study.split, hypothesis: study.hypothesis });
+    if (canonicalJson(study.split) !== canonicalJson(split))
+      throw new Error(`Conflicting compiler study: ${path}`);
+    return compilerValidation({ ...options, split, hypothesis: study.hypothesis });
   }
-  const { target, owner, tasks } = bind(options, new Map());
   const topics = approvedMemory(target.node, owner, target.workflow, target.role).topics;
   const project = MemoryHost.open(owner);
   try {
@@ -289,21 +346,7 @@ export function sampleValidation(options, describe) {
       workflow: target.workflow, role: target.role, contractDigest: target.contractDigest, topics,
     }, 100);
     if (!rows.length) throw new Error('Run development tasks before preparing validation');
-    const development = new Map();
-    for (const text of options.developmentInputs) {
-      const sourceDigest = createHash('sha256').update(text).digest('hex');
-      const taskDigest = inputIdentity(sourceDigest, [{ name: 'source', sha256: sourceDigest }]);
-      development.set(taskDigest, { sourceDigest, taskDigest, family: `development-${options.profile}` });
-    }
-    if (rows.some(row => !development.has(row.document.taskDigest)))
-      throw new Error('Unexpected development input');
-    const split = {
-      development: [...development.values()],
-      selection: [],
-      final: tasks.map(({ source }) => ({
-        sourceDigest: source.digest, taskDigest: source.digest, family: `final-${options.profile}`,
-      })),
-    };
+    checkSplit(split, rows.map(row => row.document.taskDigest));
     const { change, summary } = options;
     const hypothesis = {
       asset: { kind: change.kind, id: change.kind === 'prompt' ? originalAsset(target.node, change).id : change.id },
@@ -316,8 +359,7 @@ export function sampleValidation(options, describe) {
     const study = { split, hypothesis };
     const validation = compilerValidation({ ...options, ...study });
     validation.describe();
-    project.rsi.registerSplit(split);
-    writeFileSync(path, JSON.stringify(study), { flag: 'wx', mode: 0o600 });
+    registerStudy(path, study, project.rsi);
     return validation;
   } finally {
     project.close();

@@ -115,9 +115,10 @@ function restoreMemory(
               const sourceDigest =
                 task?.inputs.find(input => input.entry)?.sha256 ?? descriptor.source.digest;
               await project.observeBatch(
-                entries.map(({ observation, selection }) => ({
+                entries.map(({ observation, selection, replay }) => ({
                   observation: { ...observation, manifestDigest, ...(task && { sourceDigest }) },
                   ...(selection && { selection }),
+                  ...(replay && { replay }),
                 })),
               );
             } finally {

@@ -1,11 +1,14 @@
 import { type ArtifactRef, canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import {
+  type ArchivedAttempt,
   admittedAgent,
   advanceGraph,
   type BoundRun,
   type GraphAction,
   type RoundEvidence,
+  type RunArchive,
   reviewAgent,
+  samePointer,
 } from '@adf/runtime/host';
 import { interrupt } from '@langchain/langgraph';
 import { hasPendingWrites } from '../analysis/checkpoint-history.js';
@@ -187,6 +190,38 @@ function checkUpstream(
   throw new Error('Unrelated feedback recipient');
 }
 
+/** The candidate owns its port even when another attempt emits the same name. */
+export function materialSources(
+  archive: RunArchive,
+  producer: ArchivedAttempt,
+  verifier: ArchivedAttempt,
+  port: string,
+  allowed: readonly string[],
+) {
+  const sources: Record<string, string> = {};
+  function select(name: string, attempt: ArchivedAttempt) {
+    if (!allowed.includes(name) || name === port) return;
+    if (Object.hasOwn(sources, name) && sources[name] !== attempt.attemptId)
+      throw new Error(`Ambiguous Memory source port: ${name}`);
+    sources[name] = attempt.attemptId;
+  }
+  if (allowed.includes(port)) sources[port] = producer.attemptId;
+  for (const attempt of [producer, verifier]) {
+    for (const name of Object.keys(attempt.result.outputs)) select(name, attempt);
+  }
+  if (allowed.every(name => name === port)) return sources;
+  const inputs = Object.values(archive.context(producer.attemptId)?.inputs ?? {});
+  const parents = producer.output(port).parents;
+  for (const input of inputs) {
+    if (!input.producerAttemptId || !parents.some(parent => samePointer(input, parent))) continue;
+    const attempt = archive.attempt(input.producerAttemptId);
+    for (const name of Object.keys(attempt.result.outputs)) {
+      if (allowed.includes(name) && samePointer(attempt.output(name), input)) select(name, attempt);
+    }
+  }
+  return sources;
+}
+
 /** A finished graph can be resumed after a crash. The verifier attempt is the ledger event. */
 function observation(steps: RegisteredSteps, run: BoundRun, feedback: WorkflowFeedback) {
   const { candidate, verification, summary, fact, recipientAttempt } = feedback;
@@ -263,25 +298,13 @@ function observation(steps: RegisteredSteps, run: BoundRun, feedback: WorkflowFe
           },
         }
       : undefined;
-  const sources = Object.fromEntries([
-    ...Object.keys(producer.result.outputs).map(name => [name, producer.attemptId]),
-    ...Object.keys(verifier.result.outputs).map(name => [name, verifier.attemptId]),
-  ]);
-  for (const parent of artifact.parents) {
-    const source = Object.values(archive.context(producer.attemptId)?.inputs ?? {}).find(
-      input =>
-        input.producerAttemptId &&
-        input.id === parent.id &&
-        input.digest === parent.digest &&
-        input.version === parent.version,
-    );
-    if (!source?.producerAttemptId) continue;
-    const attempt = archive.attempt(source.producerAttemptId);
-    for (const name of Object.keys(attempt.result.outputs)) {
-      if (attempt.output(name).digest === parent.digest && !Object.hasOwn(sources, name))
-        sources[name] = attempt.attemptId;
-    }
-  }
+  const sources = materialSources(
+    archive,
+    producer,
+    verifier,
+    port,
+    run.memory.materialPorts(recipient),
+  );
   const failurePort =
     outcome === 'reject' && Object.keys(verifier.result.outputs).length === 1
       ? Object.keys(verifier.result.outputs)[0]
@@ -307,12 +330,21 @@ function observation(steps: RegisteredSteps, run: BoundRun, feedback: WorkflowFe
   // Only the host knows which verifier-confirmed strategy labels the owner allowed.
   const labels = implementation?.strategies.join(', ');
   const caption = labels && `${summary} ${labels}`;
-  const description =
-    labels &&
-    `${fact} Strategies detected: ${labels}. Verification applies to the whole candidate.`;
+  function describe(text: string) {
+    const description =
+      labels &&
+      `${text} Strategies detected: ${labels}. Verification applies to the whole candidate.`;
+    return description && text.trim() && Buffer.byteLength(description) <= 4096
+      ? description
+      : text;
+  }
+  const replay = {
+    candidate: ref,
+    ...(feedback.previousFact && { previousFact: describe(feedback.previousFact) }),
+  };
   const evidence = {
     summary: caption && summary.trim() && Buffer.byteLength(caption) <= 512 ? caption : summary,
-    fact: description && fact.trim() && Buffer.byteLength(description) <= 4096 ? description : fact,
+    fact: describe(fact),
     attemptId: verifier.attemptId,
     reportDigest: report.digest,
     ...(report.evalReport && { evalSpecDigest: report.evalReport.evalSpecDigest }),
@@ -321,6 +353,7 @@ function observation(steps: RegisteredSteps, run: BoundRun, feedback: WorkflowFe
     checkUpstream(steps, run, artifact, recipient, recipientAttempt);
     return {
       role: recipient,
+      replay,
       outcome,
       feedback: {
         ...evidence,
@@ -339,6 +372,7 @@ function observation(steps: RegisteredSteps, run: BoundRun, feedback: WorkflowFe
     throw new Error('Mismatched feedback recipient attempt');
   return {
     role,
+    replay,
     outcome,
     feedback: {
       ...evidence,
@@ -379,7 +413,8 @@ async function observe(steps: RegisteredSteps, run: BoundRun, completion: Workfl
   await run.memory?.observeBatch(entries);
 }
 
-interface Delivery {
+export interface Delivery {
+  strategy?: RoundEvidence['strategy'];
   delivery: {
     usage: { rounds: number };
     state: 'running' | 'failed' | 'delivered';
@@ -423,11 +458,31 @@ function measurements(
   };
 }
 
+function strategyText(producer: ArchivedAttempt, port: string, agent: boolean) {
+  const text = producer.text(port, 8192)?.trim();
+  if (text) return { text, source: agent ? ('agent' as const) : ('workflow' as const) };
+}
+
+function deliveredStrategy(
+  steps: RegisteredSteps,
+  run: BoundRun,
+  outputs: readonly WorkflowOutput[],
+) {
+  const candidates = outputs.filter(output => output.kind === 'candidate');
+  if (candidates.length !== 1) return;
+  const candidate = candidates[0]!;
+  const node = roleNode(steps, candidate.role);
+  if (node.outputs.strategy?.kind !== 'text') return;
+  const producer = committed(steps, run, candidate);
+  return strategyText(producer, 'strategy', Boolean(admittedAgent(node.runner)));
+}
+
 function delivery(
   steps: RegisteredSteps,
   run: BoundRun,
   rounds: number,
-  completion?: WorkflowCompletion,
+  completion: WorkflowCompletion | undefined,
+  expose: boolean,
 ): Delivery | undefined {
   const usage = { rounds };
   if (completion?.status === 'completed') return;
@@ -443,8 +498,10 @@ function delivery(
     new Set(outputs.map(output => output.name ?? output.kind)).size !== outputs.length
   )
     throw new Error('Expected distinct committed workflow outputs');
+  const strategy = expose && deliveredStrategy(steps, run, completion.outputs);
   return {
     outputs,
+    ...(strategy && { strategy }),
     delivery: {
       state: 'delivered' as const,
       usage,
@@ -461,11 +518,13 @@ export async function executeRegistered(
   run: BoundRun,
   request: GraphAction,
   cancelled: boolean,
+  options: { expose?: boolean; sourceContentDigest?: string } = {},
 ) {
   const { archive } = run.worker;
   if (!archive) throw new Error('Missing workflow archive');
   const evidence = {
     ...input,
+    ...(options.sourceContentDigest && { sourceContentDigest: options.sourceContentDigest }),
     archive,
     nodes: steps.nodes,
     manifestDigest: run.manifestDigest,
@@ -497,7 +556,7 @@ export async function executeRegistered(
     snapshot.config.configurable?.checkpoint_id;
   const completion = finished ? definition.complete(values, evidence) : undefined;
   if (finished && !completion) throw new Error('Missing workflow outcome');
-  const verified = delivery(steps, run, rounds, completion);
+  const verified = delivery(steps, run, rounds, completion, options.expose === true);
   if (request.action !== 'status' && completion) await observe(steps, run, completion);
   const review =
     gate && !cancelled && !reviewAgent(gate.value)
@@ -553,7 +612,7 @@ function verifiedRound(steps: RegisteredSteps, run: BoundRun, selection: Workflo
       node.outputs[strategy.port]?.kind !== 'text')
   )
     throw new Error('Expected a strategy from the same producer');
-  const text = strategy && producer.text(strategy.port, 8192)?.trim();
+  const description = strategy && strategyText(producer, strategy.port, Boolean(agent));
   let session: RoundEvidence['session'];
   if (agent && node.config.archiveSession === true) {
     try {
@@ -611,7 +670,7 @@ function verifiedRound(steps: RegisteredSteps, run: BoundRun, selection: Workflo
       reportDigest: report.digest,
     },
     ...(base && { baseline: base }),
-    ...(text && { strategy: { text, source: agent ? ('agent' as const) : ('workflow' as const) } }),
+    ...(description && { strategy: description }),
     ...(session !== undefined && { session }),
     ...(extra && { attachment: extra }),
     ...(payload && { report: report.digest, metrics: payload.metrics }),

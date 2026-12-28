@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
   appendFileSync,
@@ -408,6 +409,47 @@ it('binds strategy evidence to the owner allowlist and excludes revoked sources 
     blobs,
   );
   expect(other.status().generate?.entries).toBe(0);
+});
+
+it('keeps a registered candidate-only archive on replay with newly projected sibling ports', () => {
+  const ledger = new FeedbackLedger(owner);
+  const input = { ...first, attemptId: 'verifier', manifestDigest: digest('manifest') };
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  const candidate = { attemptId: 'producer', port: 'candidate', digest: sha('candidate') };
+  const original = { ...candidate, text: 'candidate' };
+  const materials = [
+    original,
+    { attemptId: 'verifier', port: 'report', digest: sha('report'), text: 'report' },
+  ];
+  try {
+    const saved = ledger.append(input, undefined, undefined, [original]);
+    const entry = { input, materials, replay: { candidate } };
+    expect(ledger.appendBatch([entry])).toStrictEqual([saved]);
+    expect(
+      ledger.appendBatch([
+        {
+          ...entry,
+          input: { ...input, fact: `${input.fact} Objective size=3 (minimize).` },
+          replay: { candidate, previousFact: input.fact },
+        },
+      ]),
+    ).toStrictEqual([saved]);
+    expect(ledger.materials(saved.id)).toStrictEqual([original]);
+    expect(() => ledger.appendBatch([{ input, materials }])).toThrow(/Conflicting archive/);
+    expect(() => ledger.appendBatch([{ ...entry, materials: materials.slice(1) }])).toThrow(
+      /Conflicting archive/,
+    );
+    expect(() =>
+      ledger.appendBatch([
+        {
+          ...entry,
+          input: { ...input, manifestDigest: digest('other') },
+        },
+      ]),
+    ).toThrow(/Conflicting feedback manifest/);
+  } finally {
+    ledger.close();
+  }
 });
 
 it('deduplicates event replay, rejects changes, applies explicit corrections and retains original provenance', async () => {

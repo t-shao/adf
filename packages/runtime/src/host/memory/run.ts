@@ -10,7 +10,7 @@ import type { BlobStore } from '../../storage/blob-store.js';
 import type { WorkerStep } from '../../worker/worker-port.js';
 import { approvedMemory, memoryDeclaration } from '../agent-inputs.js';
 import type { MemoryObservation, RunFeedback } from '../feedback/evidence.js';
-import type { ArchiveSelection } from '../feedback/materials.js';
+import type { ArchiveSelection, RegisteredReplay } from '../feedback/materials.js';
 import { evaluationGrants, fields, isDigest, memoryName, sourceGrant } from '../feedback/scope.js';
 import {
   catalog,
@@ -94,6 +94,7 @@ function snapshotDeclaration({ topics, sources }: SnapshotScope) {
 interface Observation {
   observation: MemoryObservation;
   selection?: ArchiveSelection;
+  replay?: RegisteredReplay;
 }
 
 type Writer =
@@ -145,6 +146,10 @@ export class MemoryRun {
 
   get readOnly() {
     return !this.writer;
+  }
+
+  materialPorts(role: string): readonly string[] {
+    return [...(this.snapshot(role).scope.sources ?? [])];
   }
 
   evaluationPolicy(role: string) {
@@ -253,12 +258,14 @@ export class MemoryRun {
       role: string;
       feedback: RunFeedback;
       selection?: ArchiveSelection;
+      replay?: RegisteredReplay;
     }[],
   ) {
     if (!this.writer || !entries.length) return;
-    const observations = entries.map(({ role, feedback, selection }) =>
-      this.prepareObservation(role, feedback, selection),
-    );
+    const observations = entries.map(({ role, feedback, selection, replay }) => ({
+      ...this.prepareObservation(role, feedback, selection),
+      ...(replay && { replay }),
+    }));
     if (typeof this.writer !== 'function') {
       await this.writer.batch(observations);
       return;

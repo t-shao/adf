@@ -11,6 +11,7 @@ import {
   readMemoryActivity,
   readMemoryCatalog,
   type Suggestion,
+  taskArtifact,
   unisolatedFacts,
   unisolatedNotice,
   workflowWorker,
@@ -136,19 +137,26 @@ export async function historicalPoint(
   return point;
 }
 
-async function executeGraph(
+export async function executeGraph(
   manifest: WorkflowManifest,
   run: BoundRun,
   request: GraphAction,
   workflows: WorkflowRegistry | undefined,
   cancelled: boolean,
+  expose: boolean,
 ) {
   const { workflow, runId } = manifest;
   const { steps, source, maxIterations } = workflow;
   if (!workflows) throw new Error('Missing workflow registration');
   const definition = workflows.resolve(steps.id, steps.revision);
   const input = { runId, source, maxIterations, parameters: steps.parameters };
-  return executeRegistered(definition, steps, input, run, request, cancelled);
+  const entry = manifest.task?.inputs.find(item => item.entry && item.mode === 'reference');
+  if (entry && taskArtifact(entry).digest !== source.digest)
+    throw new Error('Reference entry does not match workflow source');
+  return executeRegistered(definition, steps, input, run, request, cancelled, {
+    expose,
+    ...(entry && { sourceContentDigest: entry.sha256 }),
+  });
 }
 
 async function performWorkflow(request: WorkflowHostRequest, inspect?: InspectionOptions) {
@@ -261,6 +269,7 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
         action === 'cancel' ? { action: 'status' } : { ...request, action },
         request.workflows,
         Boolean(cancellation),
+        Boolean(inspect && expose),
       );
       const { result, snapshot, history, decisionRecorded } = state;
       // A different owner may fence this run while the graph is in a pure node.
@@ -289,6 +298,7 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
               {
                 ...inspect,
                 expose,
+                ...(verified?.strategy && { strategy: verified.strategy }),
                 ...(!inspect.analysis && !inspect.capture && { compiled: state }),
                 registration: state.registration,
                 ...(state.round && { round: state.round }),

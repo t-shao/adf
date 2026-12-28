@@ -108,15 +108,17 @@ function roundRef(spec, iteration) {
   };
 }
 
-function complete(state, { archive, nodes, source, runId, parameters }) {
+function complete(state, { archive, nodes, source, sourceContentDigest, runId, parameters }) {
   const { spec, rounds, endReason, iteration } = state;
   const { metric, direction, target } = objective(parameters);
   if (spec.runId !== runId || spec.source.digest !== source.digest || spec.metric !== metric ||
       spec.direction !== direction || spec.routerThreshold !== target ||
       spec.evalSpecDigest !== nodes.evaluate.config.evalSpecDigest || rounds.length !== iteration)
     throw new Error('Compiler run specification mismatch');
-  const baseline = archive.committed(compilerKey(runId, 'prepare', 0), nodes.prepare.runner).output('baseline');
-  if (baseline.digest !== source.digest || digest(baseline) !== digest(state.baseline))
+  const prepare = archive.committed(compilerKey(runId, 'prepare', 0), nodes.prepare.runner);
+  const baseline = prepare.output('baseline');
+  if (!archive.consumed(prepare.attemptId, source, 'source') ||
+      baseline.digest !== (sourceContentDigest ?? source.digest) || digest(baseline) !== digest(state.baseline))
     throw new Error('Compiler baseline mismatch');
   const feedback = [];
   let best = null;
@@ -142,7 +144,12 @@ function complete(state, { archive, nodes, source, runId, parameters }) {
     if (nodes.generate.config.memory) {
       const verdict = item.evaluation.hardPassed ? 'passed' : 'rejected';
       const summary = `Candidate ${artifact.digest.slice(0, 12)} ${verdict}.`;
-      feedback.push({ candidate, verification, summary, fact: `${summary} EvalSpec ${spec.evalSpecDigest}, generator envelope ${producer.envelopeDigest}.` });
+      const { metrics } = report.evalReport;
+      const value = Object.hasOwn(metrics, metric) ? metrics[metric] : undefined;
+      const measurement = Number.isFinite(value) ? ` Objective ${metric}=${value} (${direction}).` : '';
+      const previousFact = `${summary} EvalSpec ${spec.evalSpecDigest}, generator envelope ${producer.envelopeDigest}.`;
+      feedback.push({ candidate, verification, summary, fact: previousFact + measurement,
+        ...(measurement && { previousFact }) });
     }
   }
   if (digest(best) !== digest(state.incumbent)) throw new Error('Compiler selection mismatch');

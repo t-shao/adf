@@ -188,10 +188,15 @@ def prepare_validation(root):
             template="compiler-opt", revision="v1", budget={"maxIterations": 1},
             input={"text": case.source}, parameters=dict(generator=config["parameters"]["generator"],
             evalSpec=evaluation(compiler, [case], case.source))))
+    def workload_family(case):
+        return f"{case.family}-{case.rows}x{case.width}"
+
     write(root / "development-inputs.json", {
-        family: [case.source for case in SEEDS + PAIRS if case.family == family]
+        family: [{"text": case.source, "family": workload_family(case)}
+                 for case in SEEDS + PAIRS if case.family == family]
         for family in TOPICS
     })
+    write(root / "holdout-families.json", {case.key: workload_family(case) for case in HOLDOUTS})
     write(draft, owner)
     grants = json.loads(subprocess.check_output(
         [CLI[0], HERE / "validation.mjs", "--describe", "--registry", root / "registry.json"]))

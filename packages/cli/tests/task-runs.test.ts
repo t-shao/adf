@@ -331,6 +331,12 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
   expect(ability.comparison).toStrictEqual(expected);
   const id = handle(results[0].runId);
   const view = await app.read(id, true);
+  const summaryRun = (await app.dashboard()).runs.find(run => run.id === id)!;
+  const winner = view.history!.rounds!.findLast(round => round.selected)!.strategy!;
+  expect(summaryRun).toMatchObject({
+    strategy: Array.from(winner.text).slice(0, 120).join(''),
+    strategySource: 'workflow',
+  });
   expect(view.history).toMatchObject({
     partial: false,
     rounds: [

@@ -10,6 +10,26 @@ export interface CompilerValidation extends Pick<ValidationPlan, 'profile' | 're
   holdouts: readonly (Pick<Holdout['gate'], 'gateId' | 'minImprovement' | 'limits'> & { config: string })[];
 }
 
+type DevelopmentInput = { text: string; family: string };
+type Study = Pick<CompilerValidation, 'split' | 'hypothesis'>;
+
+export function sampleSplit(
+  developmentInputs: readonly DevelopmentInput[],
+  tasks: readonly { source: Pick<ArtifactRef, 'digest'>; family: string }[],
+): CompilerValidation['split'];
+
+export function registerStudy(
+  path: string, study: Study, rsi: { registerSplit(split: Study['split']): string },
+): void;
+
+export function sampleValidation(
+  options: Omit<CompilerValidation, 'split' | 'hypothesis' | 'holdouts'> & {
+    developmentInputs: readonly DevelopmentInput[];
+    holdouts: readonly (CompilerValidation['holdouts'][number] & { family: string })[];
+  },
+  describe: boolean,
+): ReturnType<typeof compilerValidation>;
+
 export function compilerValidation(options: CompilerValidation): {
   plan: ValidationPlan;
   describe(): {

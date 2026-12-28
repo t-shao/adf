@@ -15,6 +15,7 @@ const root = dirname(registry);
 const describe = args.includes('--describe');
 const policyPath = join(root, describe ? 'validation-draft.json' : 'validation.json');
 const revision = createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex');
+const families = JSON.parse(readFileSync(join(root, 'holdout-families.json'), 'utf8'));
 
 function proposal(profile, sizes, summary, change) {
   return sampleValidation({
@@ -29,6 +30,7 @@ function proposal(profile, sizes, summary, change) {
     holdouts: sizes.map(size => ({
       config: join(root, 'holdout-' + profile + '-' + size + '.json'),
       gateId: profile + '-' + size,
+      family: families[profile + '-' + size],
       minImprovement: 0.05,
     })),
   }, args.includes('--describe'));

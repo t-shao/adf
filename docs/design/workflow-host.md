@@ -76,6 +76,7 @@ process.exitCode = await executeCli(process.argv.slice(2), { workflows: [workflo
 **结果和证据**
 
 - `complete(values, evidence)` 在终态和每次重新读取时核验业务证据。无文件的正常完成返回 `completed`。其余未交付终态可选 `rejected`、`aborted`、`no_valid_candidate`。`verified` 要求至少一个输出，用 `{ role, key, port }` 指向已成功提交的执行回执。宿主核对角色、节点、端口和文件摘要。`outputs[0]` 是主交付物。
+- 引用入口的 `evidence.source` 标识固定的引用描述符，`evidence.sourceContentDigest` 给出清单固定的文件摘要。`compiler-opt` 核对 `prepare` 消费的入口和复制后的基线，普通入口直接使用 `source.digest`。
 - `objective` 声明指标、方向和可选目标，也可以用 `objective(parameters)` 在构建时计算一次，返回 `undefined` 表示无目标。宿主校验并将静态结果固定到清单中。`verified` 可提交 `metrics`，键为 1～64 个英文字母、数字、点、下划线或连字符，以英文字母开头，值为有限数。目标指标可由 `score` 或 `metrics` 提供，两者同时提供时必须相等。宿主合并指标并按目标方向计算 `targetMet`。`trend(values)` 只返回允许公开的轮次和指标。`ratioMetric` 可随已验证结果提供逐样本正数读数，样本 ID 和原始配对表留在宿主。样本、单位或方向不匹配时仅并列展示。
 - 默认按输入、工作流版本、参数、绑定节点与执行程序指纹判断可比性。若只有生成策略在变，`evaluation(parameters, nodes)` 可明确列出评测角色和其余固定条件。遗漏评测条件会令结果失去可比性。重跑从新运行开始。需要开启 `task.evidence` 与 `task.explore: ["artifact"]` 时，工作流通过可选 `evidence(values, evidence)` 返回受宿主核验的操作键与端口引用。
 
@@ -401,7 +402,7 @@ Agent 审批使用 `kind: "agent_execution"`，通过 `runner` 携带 `id` 和 `
 
 `bug-triage.verify` 约定退出码 0 表示验证通过，1 表示修复未通过，其他退出码使图以 `aborted` 结束，不重试修复、不写验证反馈。验证器须把依赖缺失、配置错误和脚本异常映射到 2 或更高的退出码。该约定也适用于未启用 Memory 的运行。配置 `nonZeroExitOutcome` 的 Shell 命令将退出码保留在新回执的可选 `exitCode` 字段。旧回执按原结果恢复，缺少退出码的 Shell 拒绝不生成新反馈。
 
-可选 `verify.regression: true` 声明一个名为 `regression` 的文件输出。验证命令通过 `{{output.regression}}` 接收目的路径，通过和拒绝时都需写出文件。工作流自行选择内容和格式，例如失败样例与实际输出。退出码仍是判定依据。工作台可按证据授权查看验证明细，后续修复需按[原件策略](workflow-memory.md#按需查阅归档原件)另行授权。
+可选 `verify.regression: true` 声明一个名为 `regression` 的文件输出。验证命令通过 `{{output.regression}}` 接收目的路径，通过和拒绝时都需写出文件。工作流自行选择内容和格式，例如失败样例与实际输出。退出码仍是判定依据。工作台仅通过逐轮证据提供该附件，下载须同时满足原始任务与当前预设的 `task.evidence` 授权。后续修复需按[原件策略](workflow-memory.md#按需查阅归档原件)另行授权。
 
 验证器可选用[短反例](workflow-memory.md#在启动目录里展示失败反例)格式，让获准的后续运行在查询原件前看到能复现差异的输入和期望值。验证结论仍由原有的报告或退出码确定。
 
