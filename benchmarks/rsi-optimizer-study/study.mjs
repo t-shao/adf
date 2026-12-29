@@ -34,11 +34,13 @@ const workloads = {
     'f3ad0a0faf77aefa6ab5cd0eff3bf970652e5f2dd0f612e438aa9f3022ef32a2',
   ],
   'matmul-128': [160, 192, 32, 'bdd8dc3f4ad79d94e16699a880e3ecca190246069c1ce505f154bc1fe86e2ed2'],
+  'conv1d-5': [1024, 4096, 16, '578f342408913448c343dec8f520acdddd4990a3a0b25e4f780ecd81919de775'],
+  'conv1d-9': [1024, 4096, 12, 'd6993a32f9d6a22ef1c66d6eca9aa399cce70621dc40b95b969ec1aee6069489'],
   'boxfilter-5': [512, 512, 18, '70b2e73cedd26719044961d574efa1ae5532ca145ae1a9b85fa9aab957433396'],
   'boxfilter-7': [512, 512, 10, '819e797ba8b6bf3aff8fa737c8ca1f40a7c5d09b099f4b9f2c61dd4cd023ad8a'],
 };
 
-// Keep these templates byte-for-byte aligned with workloads.py, including the newline.
+// Match workloads.py byte-for-byte for the original families. Exp-2 adds conv1d locally.
 const header = `#include <cstdint>
 
 // row-major, non-overlapping buffers. rows 1..2048. Inputs can be unaligned.
@@ -68,6 +70,24 @@ const kernels = {
                 total += input[row * width + inner] * weights[inner * columns + col];
             }
             output[row * columns + col] = total;
+        }
+    }
+`,
+  conv1d: `    // Horizontal triangular convolution with replicated edges. weights is unused.
+    // width 1..16384. The largest sum is 255 * 25 for nine taps.
+    constexpr int taps = @size@;
+    constexpr int radius = taps / 2;
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < width; ++col) {
+            uint32_t sum = 0;
+            for (int dx = -radius; dx <= radius; ++dx) {
+                int x = col + dx;
+                if (x < 0) x = 0;
+                if (x >= width) x = width - 1;
+                const int distance = dx < 0 ? -dx : dx;
+                sum += input[row * width + x] * (radius + 1 - distance);
+            }
+            output[row * width + col] = sum;
         }
     }
 `,

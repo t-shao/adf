@@ -95,25 +95,46 @@ async function evaluateAll(callbacks, prompt, tasks) {
   return examples;
 }
 
-async function search(host, config, callbacks) {
+function completionOrder(ledger, development, baselinePrompt, gepaBest) {
+  const candidates = new Map();
+  for (const { prompt, sequence } of ledger.proposals()) {
+    if (candidates.has(prompt) || prompt === gepaBest) continue;
+    const scores = development
+      .map(task => ledger.cached(prompt, task.taskDigest)?.asi.score)
+      .filter(score => score !== undefined);
+    const mean = scores.length
+      ? scores.reduce((sum, score) => sum + score, 0) / scores.length
+      : Number.NEGATIVE_INFINITY;
+    candidates.set(prompt, { prompt, sequence, mean });
+  }
+  const ranked = [...candidates.values()].sort(
+    (left, right) => right.mean - left.mean || left.sequence - right.sequence,
+  );
+  const priority = [baselinePrompt];
+  if (gepaBest && gepaBest !== baselinePrompt) priority.push(gepaBest);
+  return [...priority, ...ranked.map(candidate => candidate.prompt)];
+}
+
+async function search(host, config, callbacks, development) {
   const { arm, ledger, baselinePrompt } = host;
   const tasks = [...config.devFeedback, ...config.devPareto];
   if (arm === 'B3') {
     if (!config.reflectionRemaining || ledger.spent().dev >= ledger.limits.dev) return;
+    let completion;
     if (host.searchDriver) {
-      await host.searchDriver(config, callbacks);
+      completion = await host.searchDriver(config, callbacks);
     } else {
       assert(host.python, 'Expected an isolated GEPA Python');
-      await runOptimizer({
+      completion = await runOptimizer({
         python: host.python,
         config,
         callbacks,
         transcript: join(ledger.directory, `gepa-${randomUUID()}.ndjson`),
       });
     }
-    // A Pareto score or a reflection minibatch alone cannot rank a candidate.
-    const candidates = new Set(ledger.proposals().map(row => row.prompt));
-    for (const prompt of candidates) {
+    // Only full cohorts can compete for nomination.
+    const prompts = completionOrder(ledger, development, baselinePrompt, completion?.gepaBest?.prompt);
+    for (const prompt of prompts) {
       for (const task of tasks) await callbacks.evaluate(prompt, task);
     }
     return;
@@ -228,7 +249,7 @@ export async function runRsiOptimizerStudy(host) {
     const limit = arm === 'B1' ? Math.min(1, ledger.limits.reflect) : ledger.limits.reflect;
     const reflectionRemaining = limit - ledger.spent().reflect;
     try {
-      await search(host, { ...config, reflectionRemaining }, callbacks);
+      await search(host, { ...config, reflectionRemaining }, callbacks, development);
     } catch (error) {
       if (!(error instanceof BudgetExhausted)) throw error;
     }

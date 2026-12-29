@@ -32,7 +32,7 @@ export interface StudyHost {
     attemptSlot: number,
   ): Promise<Omit<AsiFeedback, 'attemptSlot'>>;
   reflect?(modelInput: unknown): Promise<string>;
-  searchDriver?(config: SearchConfig, callbacks: SearchCallbacks): Promise<void>;
+  searchDriver?(config: SearchConfig, callbacks: SearchCallbacks): Promise<void | { gepaBest?: { prompt: string } }>;
   python?: string;
   mode?: SearchConfig['mode'];
   reflectionMinibatchSize?: number;

@@ -10,6 +10,7 @@ export interface SplitOptions {
 }
 export interface NativeSample extends StudyCase {
   taskId: string;
+  family: 'histogram' | 'matmul' | 'boxfilter' | 'conv1d';
   size: number;
   rows: number;
   width: number;

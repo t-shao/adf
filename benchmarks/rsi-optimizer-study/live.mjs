@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   canonicalJson,
@@ -60,24 +61,28 @@ Return only the complete C++17 source in your final message without Markdown fen
 const objective = { metric: 'speedup', direction: 'maximize' };
 const topics = ['compiler'];
 
+export const sharedOptions = {
+  'state-dir': { type: 'string' },
+  python: { type: 'string' },
+  out: { type: 'string' },
+  model: { type: 'string', default: 'gpt-6.2-sol' },
+  'reflection-model': { type: 'string' },
+  'dev-budget': { type: 'string', default: '12' },
+  'reflect-budget': { type: 'string', default: '2' },
+  'dev-feedback': { type: 'string', default: 'histogram-64,matmul-64' },
+  'dev-pareto': { type: 'string', default: 'histogram-32,matmul-96' },
+  final: { type: 'string', default: 'boxfilter-5,boxfilter-7' },
+  minibatch: { type: 'string', default: '2' },
+  'min-improvement': { type: 'string', default: '0.05' },
+  preflight: { type: 'boolean', default: false },
+};
+
 function argumentsForStudy() {
   const { values } = parseArgs({
     options: {
+      ...sharedOptions,
       arm: { type: 'string', default: 'B3' },
-      'state-dir': { type: 'string' },
-      python: { type: 'string' },
-      out: { type: 'string' },
-      model: { type: 'string', default: 'gpt-6.2-sol' },
-      'reflection-model': { type: 'string' },
-      'dev-budget': { type: 'string', default: '12' },
-      'reflect-budget': { type: 'string', default: '2' },
-      'dev-feedback': { type: 'string', default: 'histogram-64,matmul-64' },
-      'dev-pareto': { type: 'string', default: 'histogram-32,matmul-96' },
-      final: { type: 'string', default: 'boxfilter-5,boxfilter-7' },
-      minibatch: { type: 'string', default: '2' },
       'use-merge': { type: 'boolean', default: false },
-      'min-improvement': { type: 'string', default: '0.05' },
-      preflight: { type: 'boolean', default: false },
     },
   });
   const { arm, model, preflight, out } = values;
@@ -186,7 +191,7 @@ function probe(options) {
   return { controls, blockers, compiler, verifierExecutable, executable, authHome };
 }
 
-function privateDirectory(path) {
+export function privateDirectory(path) {
   mkdirSync(path, { mode: 0o700, recursive: true });
   const state = lstatSync(path);
   assert(
@@ -197,8 +202,7 @@ function privateDirectory(path) {
 }
 
 function nativeAssets(tools) {
-  const read = name =>
-    readFileSync(new URL(`../../examples/native-compiler/${name}`, import.meta.url), 'utf8');
+  const read = name => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
   const verifier = read('verify.py');
   const harness = read('harness.cpp');
   const { compiler, verifierExecutable, controls } = tools;
@@ -243,7 +247,11 @@ function bindWorker(runner, receipts, blobs, controlsDigest, settings) {
       inputs: [],
       autonomous: ['generate'],
       check() {
-        assert.equal(sha256(readFileSync(settings.executable)), settings.codexDigest, 'Codex changed');
+        assert.equal(
+          sha256(readFileSync(settings.executable)),
+          settings.codexDigest,
+          'Codex changed',
+        );
       },
     });
   const archive = bind(controlsDigest);
@@ -479,15 +487,16 @@ async function prepareFinal(directory, assets, settings, target) {
 
 function developmentScores(ledger, development) {
   const candidates = [{ sequence: 0, prompt: baselinePrompt }, ...ledger.proposals()];
-  return candidates.map(({ sequence, prompt }) => ({
-    sequence,
-    scores: Object.fromEntries(
-      development.map(({ taskId, taskDigest }) => [
-        taskId,
-        ledger.cached(prompt, taskDigest)?.asi.score ?? null,
-      ]),
-    ),
-  }));
+  return candidates.map(({ sequence, prompt }) => {
+    const scores = {};
+    const hardPassed = {};
+    for (const { taskId, taskDigest } of development) {
+      const result = ledger.cached(prompt, taskDigest)?.asi;
+      scores[taskId] = result?.score ?? null;
+      hardPassed[taskId] = result?.hardPassed ?? null;
+    }
+    return { sequence, scores, hardPassed };
+  });
 }
 
 async function reportStudy(host, development, finals) {
@@ -543,6 +552,7 @@ async function reportStudy(host, development, finals) {
 }
 
 async function runStudy(options, tools) {
+  const start = performance.now();
   const directory = privateDirectory(resolve(options.directory));
   const { arm, splitOptions, roster, limits, reflectionMinibatchSize, useMerge } = options;
   const { development, split } = roster;
@@ -580,6 +590,8 @@ async function runStudy(options, tools) {
       reflectionMinibatchSize,
       useMerge,
     });
+    const completed = ledger.read('completedReport');
+    if (completed) return completed;
     project = MemoryHost.open({
       project: 'rsi-optimizer-study',
       directory: join(directory, 'project'),
@@ -644,7 +656,10 @@ async function runStudy(options, tools) {
       run: request => trial(request, false),
       recover: request => trial(request, true),
     };
-    return await reportStudy(host, development, finals);
+    const report = await reportStudy(host, development, finals);
+    report.elapsedMs = Math.round(performance.now() - start);
+    ledger.freeze('completedReport', report);
+    return ledger.read('completedReport');
   } finally {
     for (const task of finals) task.close();
     project?.close();
@@ -652,7 +667,7 @@ async function runStudy(options, tools) {
   }
 }
 
-function writeReport(path, json) {
+export function writeReport(path, json) {
   const destination = resolve(path);
   const scratch = mkdtempSync(join(dirname(destination), '.rsi-report-'));
   try {
@@ -665,22 +680,24 @@ function writeReport(path, json) {
   }
 }
 
-const options = argumentsForStudy();
-const tools = probe(options);
-const { blockers, controls } = tools;
-const report =
-  blockers.length || options.preflight
-    ? {
-        status: blockers.length ? 'blocked_before_search' : 'preflight_only',
-        arm: options.arm,
-        controls,
-        blockers,
-        modelInvoked: false,
-        budgetSpent: { dev: 0, reflect: 0 },
-        finalRuns: 0,
-      }
-    : await withWorkflowOtel(() => runStudy(options, tools));
-const json = JSON.stringify(report, null, 2) + '\n';
-if (options.out) writeReport(options.out, json);
-process.stdout.write(json);
-if (blockers.length) process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const options = argumentsForStudy();
+  const tools = probe(options);
+  const { blockers, controls } = tools;
+  const report =
+    blockers.length || options.preflight
+      ? {
+          status: blockers.length ? 'blocked_before_search' : 'preflight_only',
+          arm: options.arm,
+          controls,
+          blockers,
+          modelInvoked: false,
+          budgetSpent: { dev: 0, reflect: 0 },
+          finalRuns: 0,
+        }
+      : await withWorkflowOtel(() => runStudy(options, tools));
+  const json = JSON.stringify(report, null, 2) + '\n';
+  if (options.out) writeReport(options.out, json);
+  process.stdout.write(json);
+  if (blockers.length) process.exitCode = 1;
+}

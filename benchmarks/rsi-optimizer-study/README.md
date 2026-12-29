@@ -11,7 +11,7 @@ Exp-1 验证多任务 GEPA 能否用开发诊断生成候选，再由宿主完�
 
 ## 数据边界
 
-任务形状与源码 SHA-256 来自 `examples/native-compiler/workloads.py` 的 SEEDS 和 PAIRS。任务摘要绑定算子、形状、重复次数与源码摘要。每次搜索前由 `checkSplit` 校验并由 `registerSplit` 冻结。
+原有八项任务的形状与源码 SHA-256 来自 `examples/native-compiler/workloads.py` 的 SEEDS 和 PAIRS。任务摘要绑定算子、形状、重复次数与源码摘要。每次搜索前由 `checkSplit` 校验并由 `registerSplit` 冻结。
 
 - `dev_feedback` 默认包含 histogram-64、histogram-128、matmul-64、matmul-96。GEPA 用它们构造 ASI 反思输入。
 - `dev_pareto` 默认空，GEPA 回退到训练集。Exp-2 可设置 `splitOptions.devPareto = ['histogram-32', 'matmul-128']`。**两组都属于 `split.development`**。
@@ -20,7 +20,7 @@ Exp-1 验证多任务 GEPA 能否用开发诊断生成候选，再由宿主完�
 
 ## 接入与恢复
 
-参考 `packages/cli/tests/rsi-optimizer-study.test.ts` 的 `fixture`。每个实验臂使用独立项目目录和 `StudyLedger`，固定相同的 `dev` 与 `reflect` 上限。调用 `runRsiOptimizerStudy(host)`，结束后关闭项目和账本。
+参考 `packages/cli/tests/rsi-optimizer-study.test.ts` 的 `fixture`。每个实验臂使用独立项目目录和 `StudyLedger`，分别固定 `dev` 与 `reflect` 上限。调用 `runRsiOptimizerStudy(host)`，结束后关闭项目和账本。
 
 - 开发评测按 Prompt 与任务摘要双键缓存。每次实际评测和反思在调用前扣账，失败或中断保留消耗。GEPA 的 `maxMetricCalls` 计数包含缓存命中，实际支出以 `budgetSpent` 为准。
 - 宿主只对覆盖全部开发任务且**全部通过开发硬校验**的非基线候选计算均值，并且当基线全通过时要求候选均分严格高于基线，平分取最早提案。严格 RSI 校验引用的开发证据和 2048 字节连续编辑上限。超限会抛错，仍可用 `ledger.telemetry()` 读取记录。
@@ -68,6 +68,30 @@ node benchmarks/rsi-optimizer-study/live.mjs --arm B3 \
 
 终测准备只复制源码并保存检查点。通过严格提名后，每个终测任务分别生成基线和提案候选，`--min-improvement 0.05` 要求每项任务的加速比至少增加 0.05。报告中的 `finalRuns` 计数为已完成的双臂任务数。超出 2048 字节连续编辑限制时，报告标记 `rejected_by_strict_edit_budget`，保留候选、编辑统计和开发得分，终测次数为零。评审通过后仍需所有者决定是否发布。
 
+## Exp-2 四臂对照
+
+在仓库根目录运行。预检只执行一次，允许省略状态目录。第二条命令会在预算内调用模型。
+
+```sh
+node benchmarks/rsi-optimizer-study/exp2.mjs --preflight --python /tmp/adf-rsi-study-venv/bin/python
+
+node benchmarks/rsi-optimizer-study/exp2.mjs \
+  --state-dir /tmp/adf-rsi-exp2 --python /tmp/adf-rsi-study-venv/bin/python \
+  --out /tmp/adf-rsi-exp2/summary.json --markdown-out /tmp/adf-rsi-exp2/summary.md
+```
+
+默认按 B0、B1、B2、B3 串行运行。用 `--arms B2,B3` 可选子集。B0 固定 6 次开发评测和 0 次反思，B1 固定 12 次评测和 1 次反思。B2 与 B3 共享同样的预算上限，默认各 24 次评测和 4 次反思，可用 `--dev-budget` 和 `--reflect-budget` 调整。B3 开启 Merge，搜索结束后依次补齐基线、GEPA 胜出者和其他候选。其他候选按已测均分降序排列，平分时先补最早提案。
+
+默认生成模型为 `gpt-6.2-sol`，反思沿用生成模型。可通过 `--model` 和 `--reflection-model` 指定。默认 `--minibatch 2 --min-improvement 0.05`。
+
+- `--dev-feedback` 默认包含 histogram-64、histogram-128、matmul-64、matmul-96。`--dev-pareto` 默认包含 histogram-32、matmul-128。六项均登记在 `split.development`。
+- `--final` 默认包含 boxfilter-5、boxfilter-7、conv1d-5、conv1d-9。两个终测算子族及其任务和源码摘要均与开发集互斥。
+- `conv1d` 逐行执行水平卷积，边界复制最近像素。半径为 `taps / 2`，偏移 `dx` 的权重为 `radius + 1 - abs(dx)`。每个像素输出一个未经除法归一化的 `uint32_t` 和，九点卷积最大值为 6375。两项均使用 1024 × 4096 的 mixed 输入，五点重复 16 次，九点重复 12 次。本目录的 `harness.cpp` 和 `verify.py` 负责 40 组逐项校验、最小反例探测及 7 对交替计时。
+
+正式运行要求 0700 的 `--state-dir`。每臂独立使用同名子目录，在根目录写入 0600 的 `B0-report.json` 等报告。以相同配置重跑时，宿主校验冻结参数后复用已完成报告，未完成的臂按账本和回执恢复。汇总 JSON 写到 stdout，Markdown 表写到 stderr。两个可选输出文件均为 0600。
+
+开发通过率的分母是全部开发任务，均分只计已测任务，硬校验失败记零分。终测分别统计基线和提案的通过率。仅对双方均通过的任务计算提案加速比除以基线加速比，`geomMeanRatio` 是这些比值的等权几何平均，`worstTaskDelta` 是最小比值减一。没有双通过任务时两项均为 `null`。B0 只跑开发基线，终测次数为零。
+
 ## Exp-1 本机实测记录
 
 2026 年 12 月，Apple Silicon macOS ARM64、Apple Clang 21.0.0（`-O3 -std=c++17`）、Agent 与 Candidate 均启用 Seatbelt、`codex-cli 0.174.0`（`gpt-6.2-sol`）、`gepa==0.1.4`。两轮均采用默认分区（`dev_feedback = histogram-64, matmul-64`，`dev_pareto = histogram-32, matmul-96`，`final = boxfilter-5, boxfilter-7`）与预算（`dev = 12`，`reflect = 2`，`minibatch = 2`，`--use-merge`）。
@@ -80,3 +104,19 @@ node benchmarks/rsi-optimizer-study/live.mjs --arm B3 \
 - **第 1 轮观察**：未加约束时，GEPA 将 `histogram-64` / `matmul-64` 的具体公式与测速数字整篇写进 5 KB Prompt，在 `dev_feedback` 上双双提速（`5.33× → 5.45×`、`2.42× → 2.61×`），但一进入独立的 `dev_pareto` 即暴露过拟合（`histogram-32` 硬校验失败、`matmul-96` 退化至 `3.49×`），且被严格 2048 字节上限拦在终测之外。
 - **第 2 轮观察**：加入增量与防特化约束后，两个候选均为约 900–964 字节的单段通用修订，全部通过严格 2048 字节准入。入选候选（`proposalId = 68063ee5...`，`reviewId = f99b45fc...`）在 4 个开发任务全通过（均分 `4.29×`），随后经 `ProjectRsi.runTrial` 执行 `boxfilter-5`（基线失败 / 提案 `2.69×`）与 `boxfilter-7`（基线 `2.53×` / 提案失败），最终被 `EvalGate` 判定 `reject`，未发布至 `stable`。
 - **边界说明**：两轮实测验证了外部优化器与严格 `ProjectRsi` 的端到端兼容性以及 `editBytes <= 2048` 零误伤（0/4），同时暴露了单轮代码生成的正确性方差；样本量与单宿主条件不足以得出不同优化算法的统计收益结论。
+
+## Exp-2 本机实测记录
+
+2026 年 12 月，同台 Apple Silicon macOS ARM64 宿主、Apple Clang 21.0.0（`-O3 -std=c++17`）、Agent 与 Candidate 均启用 Seatbelt、`codex-cli 0.174.0`（`gpt-6.2-sol`）、`gepa==0.1.4`。使用 `exp2.mjs` 默认分区（6 项 `split.development` + 4 项跨族 `split.final`：`boxfilter-5, boxfilter-7, conv1d-5, conv1d-9`）与默认预算串行跑完四臂，总耗时 1 小时 26 分 47 秒。
+
+| 臂 | 预算（开发 / 反思） | 耗时 | 开发基线 → 入选 | 编辑字节（连续 / 多区段） | 误伤（`falsePositive`） | 终测通过率（基线 vs 提案） | 双通过几何均比 / 最差变化 | 严格 `EvalGate` 裁决 |
+| --- | ---: | ---: | --- | --- | ---: | --- | ---: | --- |
+| B0 | 6 / 0 | 4.9 min | 6/6 · 4.32× | — | — | — | — | `no_candidate` |
+| B1 | 12 / 1 | 10.3 min | 6/6 · 4.17× → 4.14×（未超基线） | `872 / 872` | 0 / 1 | 0 / 0 | — | `no_candidate` |
+| B2 | 24 / 4 | 29.7 min | 5/6 · 3.34× → 候选 3 6/6 · 4.09× | `750–890`（1 hunk） | 0 / 4 | 1/4 vs 1/4 | 0 对双通过 | `reject` |
+| B3 | 24 / 4 | 41.8 min | 5/6 · 3.82× → 候选 1 6/6 · 4.15× | `710–1,395`（1 hunk） | 0 / 4 | **2/4 vs 4/4** | **1.033× / +0.12%** | `reject` |
+
+- **B3 跨族逐项终测**：`boxfilter-5`（基线失败 → 提案 `2.62×`）、`boxfilter-7`（基线失败 → 提案 `2.59×`）、`conv1d-5`（基线 `3.152×` → 提案 `3.156×`，`+0.12%`）、`conv1d-9`（基线 `3.874×` → 提案 `4.128×`，`+6.58%`）。B2 同期在四项终测上仅通过 `conv1d-9`（`4.02×`），其余三项均未过硬校验。
+- **可迁移反思内容**：B3 入选候选 1（仅改动 710 字节）从开发侧编译/校验 ASI 归纳出 ARM64 NEON 指令签名与 `high-half` 宽化操作需传全宽向量的通用规则，未硬编码具体算子或尺寸。
+- **门禁与预算观察**：合并 Exp-1 与 Exp-2 共 13 个真实候选，`editBytes <= 2048` 误伤率为 **0/13（0%）**。B3 虽在终测 4/4 全过且双通过任务全优，但因 `live.mjs` 启用了 `requireBaselineHardGatePass: true`（`boxfilter-5/7` 基线失败被判不可比）及逐题 `+0.05` 门槛（`conv1d-5` 为 `+0.004`）仍获 `reject`；对于同时改善正确性与性能的资产，更适合使用 `ProjectRsi.registerRule(..., { allowFailedBaseline: true })`。
+- **边界说明**：B3 胜出的是第 1 轮反思产物而非 Merge 产物，尚不能证明 `use_merge` 在 24 次评测额度内产生额外收益；且每项终测均为单次生成（`n = 1`），若需正式发布建议做多试次配对复验。

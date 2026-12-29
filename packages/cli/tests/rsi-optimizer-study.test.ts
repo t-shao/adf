@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { computeCanonicalDigest as digest, type ExecStepNode } from '@adf/kernel';
 import { checkSplit, MemoryHost, withMemory } from '@adf/runtime/host';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { summarizeExp2 } from '../../../benchmarks/rsi-optimizer-study/exp2.mjs';
 import {
   classifyEditBudget,
   contiguousEditBytes,
@@ -158,18 +159,41 @@ it('counts UTF-8 bytes and classifies distant edits independently of strict admi
   expect(summarizeEditTelemetry([small]).recommendation).toBe('保持现状');
 });
 
-it('matches all eight native source digests and uses source identities for live holdouts', () => {
+it('matches all ten native source digests and uses source identities for live holdouts', () => {
+  const final = ['boxfilter-5', 'boxfilter-7', 'conv1d-5', 'conv1d-9'];
   const { development, split } = buildStudySplit({
     ...splitOptions,
+    final,
     useSourceDigestAsTaskDigest: true,
   });
-  const tasks = [...development, sample('boxfilter-5'), sample('boxfilter-7')];
-  expect(new Set(tasks.map(task => task.taskId)).size).toBe(8);
+  const tasks = [...development, ...final.map(sample)];
+  expect(development.map(task => task.taskId)).toEqual([
+    'histogram-64',
+    'histogram-128',
+    'matmul-64',
+    'matmul-96',
+    'histogram-32',
+    'matmul-128',
+  ]);
+  expect(split.final.map(task => task.family)).toEqual([
+    'boxfilter',
+    'boxfilter',
+    'conv1d',
+    'conv1d',
+  ]);
+  checkSplit(
+    split,
+    development.map(task => task.taskDigest),
+    split.final,
+  );
+  expect(sample('conv1d-5')).toMatchObject({ size: 5, rows: 1024, width: 4096, repeats: 16 });
+  expect(sample('conv1d-9')).toMatchObject({ size: 9, rows: 1024, width: 4096, repeats: 12 });
+  expect(new Set(tasks.map(task => task.taskId)).size).toBe(10);
   for (const { source, sourceDigest } of tasks) {
     expect(createHash('sha256').update(source).digest('hex')).toBe(sourceDigest);
   }
   expect(split.final.map(task => task.taskDigest)).toEqual(
-    tasks.slice(-2).map(task => task.sourceDigest),
+    tasks.slice(-4).map(task => task.sourceDigest),
   );
 });
 
@@ -273,6 +297,90 @@ it.each(['B1', 'B2', 'B3'] as const)(
     expect(rsi.select(target, 'stable')).toMatchObject({ node: target.node, texts: [] });
   },
 );
+
+it('completes the baseline and GEPA winner before earlier proposals on a tight budget', async () => {
+  const host = fixture('B3');
+  const early = 'Early proposal';
+  const evaluate = host.evaluate;
+  host.evaluate = vi.fn(async (prompt, task, slot) => {
+    const result = await evaluate(prompt, task, slot);
+    return prompt === early ? { ...result, score: 0.3 } : result;
+  });
+  host.searchDriver = async (config, callbacks) => {
+    const tasks = [...config.devFeedback, ...config.devPareto];
+    for (const prompt of [early, candidate, baselinePrompt, 'another proposal']) {
+      for (const task of tasks.slice(0, 5)) await callbacks.evaluate(prompt, task);
+    }
+    for (const task of tasks.slice(0, 2)) await callbacks.evaluate('partial', task);
+    return { gepaBest: { prompt: candidate } };
+  };
+  const report = await runRsiOptimizerStudy(host);
+  expect(report).toMatchObject({ sequence: 2, budgetSpent: { dev: 24 } });
+  expect(
+    vi
+      .mocked(host.evaluate)
+      .mock.calls.slice(-2)
+      .map(([prompt, task]) => [prompt, task]),
+  ).toEqual([
+    [baselinePrompt, 'matmul-128'],
+    [candidate, 'matmul-128'],
+  ]);
+});
+
+it('summarizes paired speedups separately from each side’s pass rate', () => {
+  const passed = (speedup: number) => ({ hardGatePassed: true, speedup });
+  const failed = { hardGatePassed: false, speedup: null };
+  const report = {
+    arm: 'B3' as const,
+    status: 'reviewed',
+    verdict: 'reject',
+    sequence: 1,
+    budgetSpent: { dev: 24, reflect: 4 },
+    elapsedMs: 1234,
+    editTelemetry: { entries: [], ...summarizeEditTelemetry([]) },
+    developmentResults: [
+      { sequence: 0, scores: { a: 2, b: 0 }, hardPassed: { a: true, b: false } },
+      { sequence: 1, scores: { a: 2, b: 3 }, hardPassed: { a: true, b: true } },
+    ],
+    finalRuns: 4,
+    finalResults: [
+      { taskId: 'boxfilter-5', baseline: passed(2), proposed: passed(4) },
+      { taskId: 'boxfilter-7', baseline: passed(4), proposed: passed(1) },
+      { taskId: 'conv1d-5', baseline: failed, proposed: passed(6) },
+      { taskId: 'conv1d-9', baseline: passed(3), proposed: failed },
+    ],
+  };
+  const [summary, empty] = summarizeExp2([
+    report,
+    {
+      ...report,
+      arm: 'B0',
+      status: 'no_candidate',
+      verdict: 'no_candidate',
+      developmentResults: report.developmentResults.slice(0, 1),
+      finalRuns: 0,
+      finalResults: [],
+    },
+  ]).arms;
+  expect(summary?.development.baseline).toMatchObject({ passRate: 0.5, mean: 1 });
+  expect(summary?.development.selected).toMatchObject({ passRate: 1, mean: 2.5 });
+  expect(summary?.final).toMatchObject({
+    baselinePassed: 3,
+    proposedPassed: 3,
+    total: 4,
+    paired: 2,
+    baselinePassRate: 0.75,
+    proposedPassRate: 0.75,
+    worstTaskDelta: -0.75,
+  });
+  expect(summary?.final.geomMeanRatio).toBeCloseTo(Math.sqrt(0.5));
+  expect(summary?.final.tasks.map(task => task.ratio)).toEqual([2, 0.25, null, null]);
+  expect(empty?.final).toMatchObject({
+    geomMeanRatio: null,
+    worstTaskDelta: null,
+    baselinePassRate: null,
+  });
+});
 
 it('ranks only complete cohorts by mean when the last candidate exhausts the budget', async () => {
   const host = fixture('B3');
