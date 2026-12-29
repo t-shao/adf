@@ -4,13 +4,13 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 
 以 **C++ 算子 Kernel 优化**为例，把 Agent 投入日常生产时，工程团队很快会面对两个问题：**这一次交付哪份候选代码？** 流程图按数值等价校验和实测加速比决定取舍，不靠模型自评。**下一次还要沿用这套做法吗？** 经核验的开发事实沉淀为按需调取的 Memory，再由独立测试集对照（RSI）决定要不要升级成稳定的 Prompt 或 Skill。
 
-[架构推导与分层设计](docs/architecture/overview.md) · [场景协作与排查](docs/architecture/scenarios.md) · [源码与扩展参考](docs/architecture/implementation.md) · [快速上手](#快速上手) · [本机审批示例](docs/design/quickstart.md) · [Python 客户端](clients/README.md)
+[外部工作流指南](docs/guides/external-workflows.md) · [架构推导与分层设计](docs/architecture/overview.md) · [场景协作与排查](docs/architecture/scenarios.md) · [源码与扩展参考](docs/architecture/implementation.md) · [快速上手](#快速上手) · [本机审批示例](docs/design/quickstart.md) · [Python 客户端](clients/README.md)
 
 ## 30 秒看懂 ADF 为什么这样设计
 
 把 Agent 从个人对话推进到生产自动化，工作流的核心意义是 **Lowering（从抽象计划下沉为确定性执行结构）**。ADF 的四条核心选型都由此导出（[完整推导过程](docs/architecture/overview.md)）：
 
-1. **直接采用原生 LangGraph `StateGraph` 作为唯一调度器**：流程路由、循环上限、并发和人工审批由图确定执行，不另造第二套 Workflow IR 或第二个调度器；团队既可用内置模板，也可将自有 `StateGraph` 登记进宿主，直接复用全套授权、隔离、恢复、工作台回放与评测底座。
+1. **直接采用原生 LangGraph `StateGraph` 作为唯一调度器**：流程路由、循环上限、并发和人工审批由图确定执行，不另造第二套 Workflow IR 或第二个调度器；框架本身零内置业务工作流，团队可直接参考 `examples/` 中的独立样例或将自有 `StateGraph` 登记进宿主，复用全套授权、隔离、恢复、工作台回放与评测底座。
 2. **框架守住确定性状态机，不内置无约束 P2P Multi-Agent**：节点内的探索和子任务协作由已准入的编码代理运行时（Agent Harness，如 Codex / AGY，即 Antigravity CLI）自行完成；若任务确实需要跨工作流动态选路或按需返工，则交由工作流外层的受控编排者（规划中的 [Goal 与 HyperAgent](docs/architecture/implementation.md#goal-与-hyperagent)），而不是让节点突破图约束。
 3. **单次运行主链路与跨运行服务解耦**：跑通一次受控工作流零外部服务依赖；按需开启高频更新的 **Memory**（启动冻结快照，通过本机只读 MCP 渐进式披露）与低频稳定的 **Skill / Prompt**，避免上下文膨胀与运行期漂移。
 4. **提案搜索与独立验收分离（RSI）**：当前阶段先从安全面最小的单节点 Prompt / Skill 纯文本改进切入（后续按更高审查门槛渐进扩展至 Skill 脚本与工作流版本演化）；提案可来自项目内开发事实筛选、标准 Agent 轨迹格式 **ATIF 2.0** 的开发反思或外部优化器（如 GEPA），但所有变更均须经过环境固定、独立测试集对照与负责人审批（注册工作流及严格模式另强制单假设与三分区约束），才能进入 `stable` 版本账本。
@@ -37,8 +37,8 @@ ADF 是面向生产自动化的本机 Agent 执行、评测与持续改进框架
 | 我想做什么 | 对应模块与能力 | 从这里开始 |
 |---|---|---|
 | **体验多任务自主运行、历史探索与跨任务工作台** | 工作区提交、运行中注入建议、图预览与路径回放、历史分叉探索、Memory 与 RSI 视图 | [自主运行与工作台示例](examples/autonomous-runs/README.md)（确定性演示，无需模型账号）· [快速上手](#快速上手) |
-| **接入自己的 LangGraph 工作流** | 受信宿主登记自有 `StateGraph`，复用审批、恢复、工作台预览/回放、开发反馈与独立验收 | [外部工作流示例](examples/registered-workflow/README.md) · [登记本机适配器](docs/design/workflow-host.md#登记本机适配器) |
-| **体验人工审批、单次 Inspector 与崩溃恢复** | `bug-triage` / `compiler-opt` 模板、审批中断、回执复用与安全取消 | [本机审批示例](docs/design/quickstart.md) · [调试与恢复指南](docs/architecture/scenarios.md#工作流调试) |
+| **接入自己的 LangGraph 工作流** | 受信宿主登记自有 `StateGraph`，复用审批、恢复、工作台预览/回放、开发反馈与独立验收 | [外部工作流接入指南](docs/guides/external-workflows.md) · [最小样例](examples/registered-workflow/README.md) · [登记本机适配器](docs/design/workflow-host.md#登记本机适配器) |
+| **体验人工审批、单次 Inspector 与崩溃恢复** | 独立样例 `examples/bug-triage` / `examples/compiler-opt`、审批中断、回执复用与安全取消 | [本机审批示例](docs/design/quickstart.md) · [调试与恢复指南](docs/architecture/scenarios.md#工作流调试) |
 | **在真实算子优化上试跑 Codex + Hindsight** | Apple Silicon + Clang 编译校验、真实 Codex 调用与可选跨运行记忆服务 Hindsight | [原生编译优化示例](examples/native-compiler/README.md) |
 | **不用模型账号跑通一次离线并行流程** | 独立 `StateGraph` 样例（工单校验与隔离），产出 `report.json` | [离线工单导入](#运行离线工单导入示例) · [并行验证说明](benchmarks/workflow-ticket-import/langgraph/README.md) |
 | **对接外部调度系统或嵌入自有 JS/TS 宿主** | Python stdio RPC（`adf.rpc/v1` + 幂等键）或直接组合 `@adf/runtime/host` | [Python 客户端](clients/README.md) · [宿主基础库 API](packages/runtime/src/host/index.ts) |
@@ -64,7 +64,7 @@ python3 examples/autonomous-runs/run.py --demo --open
 示例使用确定性生成器，无需模型账号或 API 密钥，但授权、OS 沙箱、检查点与回执全部真实运行。你可以在工作台中：
 
 - 预览 LangGraph 工作流结构、回放执行路径并对比逐轮指标；
-- 在运行中向解析器修复任务补充人工建议；示例默认已生成 `artifact` / `state` 两种历史分支，也可基于已完成轮次继续发起分叉探索（无界面单独体验分支可运行 `--explore`）；
+- 在运行中向解析器修复任务补充人工建议；示例默认已生成 `artifact` 历史产物分支，也可基于已完成轮次继续发起分叉探索（无界面单独体验分支可运行 `--explore`）；
 - 在「经验与改进」里追溯历史实测、查看留出对照结果与资产版本变更。
 
 ### 运行离线工单导入示例
@@ -74,9 +74,9 @@ python3 examples/autonomous-runs/run.py --demo --open
 ```bash
 npm ci --prefix benchmarks/workflow-ticket-import/langgraph
 state="$(mktemp -d)/state"
-node packages/cli/dist/bin.js run ticket-import --data-dir "$state"
+node examples/ticket-import/host.mjs --data-dir "$state"
 # 续跑或复核已有报告
-node packages/cli/dist/bin.js run ticket-import --data-dir "$state" --resume
+node examples/ticket-import/host.mjs --data-dir "$state" --resume
 ```
 
 默认样例会交付 2 条并隔离 2 条工单（`hardGatePassed: true`）。工单示例使用独立状态目录格式；要体验完整模板审批与 Inspector，请转到[本机审批示例](docs/design/quickstart.md)。

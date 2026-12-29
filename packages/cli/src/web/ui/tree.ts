@@ -238,8 +238,6 @@ export function relations(run: RunSummary, family: Family | undefined, fromResul
           run.origin ? label : time(parent.registered, 'full'),
           icon('arrow', 14),
         ),
-        run.origin?.mode === 'state' &&
-          el('small', 'muted', `继承 ${run.origin.offset} 轮，以下只统计新增轮次`),
       ),
     );
   } else if (label) panel.append(el('span', 'muted', label, ' · 来源暂不可见'));

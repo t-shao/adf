@@ -14,7 +14,7 @@ const view = readView({
 const matched = {
   title: 'test',
   workflow: 'compiler-opt',
-  phase: 'budget_exhausted',
+  phase: 'verified',
   iteration: 2,
   metadata: { domain: 'library', job: { id: 0 }, revision: 'beta' },
   metrics: { 'slow.path': 5 },
@@ -24,7 +24,7 @@ it('preserves missing, zero and nonnumeric results, without treating absent task
   const runs = [
     { ...matched, id: 'a', delivery: 'delivered' as const },
     { ...matched, id: 'b', phase: 'no_valid_candidate', metrics: {} },
-    { ...matched, id: 'c', workflow: 'bug-triage', metadata: {}, metrics: {} },
+    { ...matched, id: 'c', phase: 'aborted', workflow: 'bug-triage', metadata: {}, metrics: {} },
     { ...matched, id: 'd', phase: 'verified', metadata: {}, metrics: {} },
     { ...matched, id: 'z', missingState: true },
   ];
@@ -63,7 +63,7 @@ it('uses only an explicit original baseline when configured and keeps metrics fr
     id: 'abc',
     title: 'bytecode',
     workflow: 'compiler-opt' as const,
-    phase: 'budget_exhausted' as const,
+    phase: 'verified' as const,
     delivery: 'delivered' as const,
     labels: { instructions: { label: '指令数', baseline: 'start', unit: '条' } },
     objective: { metric: 'instructions', direction: 'minimize' as const },

@@ -11,13 +11,14 @@ import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
 import { expect, it } from 'vitest';
+import { bugTriageExecutionNodes } from '../../../examples/bug-triage/workflow.mjs';
 import { withRunArchive } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
 import { Workspace } from '../src/workspace.js';
 import { fixture, topics } from './memory-fixture.js';
+import { sampleConfig, samples, workflows } from './sample-workflows.js';
 
 it('[os-agent] links repair evidence to the verified round and freezes authorized originals for the next fix only', async () => {
   const root = mkdtempSync(join(tmpdir(), 'adf-archive-repair-'));
@@ -44,7 +45,7 @@ sys.exit(0 if passed else 1)`,
       },
     };
     const nodes = bugTriageExecutionNodes(template, new TemplateAssets({}));
-    writeFileSync(config, JSON.stringify(template));
+    writeFileSync(config, JSON.stringify(sampleConfig(template)));
     writeFileSync(
       options.policyPath,
       JSON.stringify({
@@ -106,7 +107,7 @@ fi
         },
       }),
     );
-    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const workspace = new Workspace(join(root, 'state'), registry, true, workflows);
     const submit = (key: string) => workspace.write(writer => writer.submit('repair', key));
     const complete = async (run: Awaited<ReturnType<typeof submit>>) => {
       const { owner } = workspace.binding(run.runId);
@@ -126,7 +127,7 @@ fi
       return { status, owner };
     };
     const { owner, status } = await complete(await submit('first'));
-    expect(status.status).toBe('budget_exhausted');
+    expect(status.status).toBe('rejected');
     const grants = { run: false, decide: false, cancel: false, resume: false };
     const app = new Workbench(workspace, { ...grants, memory: true });
     const first = (await app.dashboard()).runs[0]!.id;
@@ -195,8 +196,12 @@ fi
     expect(JSON.stringify(await limited.read(next, true))).not.toContain('Counterexample');
     expect(() => limited.learning({ run: next, scope })).toThrow();
     const result = await complete(second);
+    const delivered = await app.read(next, true);
+    const regression = delivered.history!.rounds![0]!.attachment!;
+    expect(delivered.outputs.map(output => output.kind)).toStrictEqual(['candidate']);
+    expect((await app.artifact(next, regression, 1024)).toString()).toBe('OK');
     expect(result.status.status).toBe('verified');
-    const request = { registry, dataDir: workspace.root, runId: second.runId };
+    const request = { workflows: samples, registry, dataDir: workspace.root, runId: second.runId };
     const verification = await withRunArchive(request, async (archive, run) => {
       expect(run.workflow).toBe('bug-triage');
       expect(run.task.profile).toBe('repair');
@@ -274,13 +279,16 @@ fi
     });
     // The workbench remains open while the owner narrows the authorized sources.
     const reduced = { ...template.fix, memory: { topics, sources: ['candidate'] } };
-    writeFileSync(config, JSON.stringify({ ...template, fix: reduced }));
+    writeFileSync(config, JSON.stringify(sampleConfig({ ...template, fix: reduced })));
     const updatedScope = (await app.learning({})).options.find(choice => choice.role === 'fix')!.id;
     await expect(app.learning({ run: next, scope: updatedScope })).rejects.toThrow();
-    writeFileSync(config, JSON.stringify(template));
+    writeFileSync(config, JSON.stringify(sampleConfig(template)));
     const withdrawn = JSON.parse(readFileSync(registry, 'utf8'));
     delete withdrawn.repair.task.evidence;
     writeFileSync(registry, JSON.stringify(withdrawn));
+    expect((await app.read(next, true)).history?.rounds).toBeUndefined();
+    await expect(app.artifact(next, regression, 1024)).rejects.toThrow();
+    expect((await app.artifact(next, delivered.outputs[0]!.digest, 1024)).toString()).toBe('fixed');
     expect((await app.read(first, true)).history?.rounds).toBeUndefined();
     await expect(
       app.artifact(first, detail.history!.rounds![0]!.attachment!, 1024),

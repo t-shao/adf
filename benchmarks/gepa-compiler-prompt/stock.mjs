@@ -7,8 +7,9 @@ import {
   computeCanonicalDigest,
 } from '../../packages/kernel/dist/index.js';
 import { BlobStore, Compiler, PluginRegistry } from '../../packages/runtime/dist/index.js';
-import { admittedAgent, ExecutionDeclined, ReceiptStore, createLocalWorker, compilerOptWorkerOperations, traceApproval } from '../../packages/runtime/dist/host/index.js';
+import { admittedAgent, ExecutionDeclined, ReceiptStore, createLocalWorker, traceApproval } from '../../packages/runtime/dist/host/index.js';
 import { digest } from '../digest.mjs';
+import { compilerOptWorkerOperations } from '../../examples/compiler-opt/operations.mjs';
 import { checkPrompt, compilerNodes, source, sourceDigest } from './workflow.mjs';
 
 const cliRequire = createRequire(new URL('../../packages/cli/package.json', import.meta.url));

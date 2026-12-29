@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
 import { RpcFault } from '@adf/protocol';
-import type { CompilerSeed, TaskInput, TaskPort, TaskPorts } from '@adf/runtime/host';
+import type { TaskInput, TaskPort, TaskPorts } from '@adf/runtime/host';
 import type { Metric } from './analysis/model.js';
 import { readMetrics } from './analysis/views.js';
 import { type ForkMode, modes, type Origin } from './exploration.js';
@@ -41,7 +41,6 @@ export interface TaskManifest {
   readonly authority?: { readonly scope: string; readonly grant: string };
   readonly explore?: { modes: readonly ForkMode[]; maxRounds: number; ports: string };
   readonly origin?: Origin;
-  readonly seed?: CompilerSeed;
   readonly inputs: readonly TaskInput[];
   readonly metadata: Record<string, unknown>;
   readonly budget: { rounds: number };

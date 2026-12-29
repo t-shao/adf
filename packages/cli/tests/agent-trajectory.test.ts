@@ -4,14 +4,15 @@ import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
 import { readDevelopmentTrajectory } from '@adf/runtime/host';
 import { expect, it } from 'vitest';
+import { bugTriageExecutionNodes } from '../../../examples/bug-triage/workflow.mjs';
 import { withCliArchive, withRunArchive } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost } from '../src/workflow-host.js';
 import { Workspace } from '../src/workspace.js';
 import { agyTranscript } from './agy-fixture.js';
 import { copy } from './memory-fixture.js';
+import { sampleConfig, samples, workflows } from './sample-workflows.js';
 
 function workflow(dir: string) {
   const codex = join(dir, 'codex');
@@ -120,7 +121,7 @@ ${agyTranscript}
       { mode: 0o700 },
     );
     const nodes = bugTriageExecutionNodes(template, new TemplateAssets({}));
-    writeFileSync(config, JSON.stringify(template));
+    writeFileSync(config, JSON.stringify(sampleConfig(template)));
     writeFileSync(
       policy,
       JSON.stringify({
@@ -139,7 +140,7 @@ ${agyTranscript}
       task: { evidence: true },
     };
     writeFileSync(registry, JSON.stringify({ repair: profile }));
-    const workspace = new Workspace(join(dir, 'state'), registry, true);
+    const workspace = new Workspace(join(dir, 'state'), registry, true, workflows);
     const run = await workspace.write(writer => writer.submit('repair', 'key'));
     const { owner } = workspace.binding(run.runId);
     let status = run.status;
@@ -172,8 +173,10 @@ ${agyTranscript}
     const handle = (await app.dashboard()).runs[0]!.id;
     const detail = await app.read(handle, true);
     expect(JSON.stringify(detail)).not.toContain('local-marker');
-    const query = { registry, dataDir: workspace.root, runId: run.runId };
-    await expect(withCliArchive({ ...owner, runId: run.runId }, () => true)).rejects.toThrow();
+    const query = { workflows: samples, registry, dataDir: workspace.root, runId: run.runId };
+    await expect(
+      withCliArchive({ ...owner, runId: run.runId }, () => true, samples),
+    ).rejects.toThrow();
     await withRunArchive(query, async archive => {
       const sources = [];
       for (const row of archive.attempts()) {

@@ -14,8 +14,9 @@ import { Workbench } from '../src/web/workbench.js';
 import { taskDefinition } from '../src/workflow-definition.js';
 import { executeWorkflowHost, suggestWorkflow, WorkflowInspector } from '../src/workflow-host.js';
 import { ownerProfiles, Workspace } from '../src/workspace.js';
+import { sampleConfig, workflows } from './sample-workflows.js';
 
-const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+const cli = fileURLToPath(new URL('../../../examples/autonomous-runs/host.mjs', import.meta.url));
 const demo = fileURLToPath(new URL('../../../examples/autonomous-runs/run.py', import.meta.url));
 
 it('preserves only reproducible counterexamples in the example verifiers', () => {
@@ -56,14 +57,16 @@ fi
   const agent = { runner: 'codex', executable, prompt: 'Use the supplied files.' };
   writeFileSync(
     config,
-    JSON.stringify({
-      template: 'bug-triage',
-      budget: { maxIterations: 3 },
-      reproduce: { executable: '/bin/cp', args: ['{{input.source}}', '{{output.reproduction}}'] },
-      diagnose: agent,
-      fix: guided ? { ...agent, strategy: true } : agent,
-      verify: { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
-    }),
+    JSON.stringify(
+      sampleConfig({
+        template: 'bug-triage',
+        budget: { maxIterations: 3 },
+        reproduce: { executable: '/bin/cp', args: ['{{input.source}}', '{{output.reproduction}}'] },
+        diagnose: agent,
+        fix: guided ? { ...agent, strategy: true } : agent,
+        verify: { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
+      }),
+    ),
   );
   const profile = {
     config,
@@ -95,7 +98,7 @@ fi
   writeFileSync(policy, JSON.stringify({ trustedExecution: [] }));
   function describe() {
     const owner = ownerProfiles(registry).get('repair')!;
-    return taskDefinition({ ...owner, task: owner.task! }).description;
+    return taskDefinition({ workflows, ...owner, task: owner.task! }).description;
   }
   writeFileSync(
     policy,
@@ -106,7 +109,7 @@ fi
   );
   const { revision } = describe();
   if (automatic) register(revision);
-  const state = new Workspace(dataDir, registry, true);
+  const state = new Workspace(dataDir, registry, true, workflows);
   const task = {
     inputs: { source: 'fixed', spec: { path: 'spec' }, options: { retry: true } },
     budget: { rounds: 1 },
@@ -161,7 +164,7 @@ it('[os-agent] preauthorizes only the declared roles, preserves diagnosis review
   const { status, runId } = first;
   expect(status).toMatchObject({
     status: 'waiting_approval',
-    approval: { diagnosis: { kind: 'file' } },
+    approval: { artifact: { digest: expect.any(String) } },
     task: { metadata: task.metadata, reproducible: false, autonomous: ['diagnose', 'fix'] },
     delivery: { state: 'running' },
   });
@@ -218,7 +221,7 @@ it('[os-agent] repairs a tokenizer after review, keeps failures and counts guida
   const fixed = '[A-Za-z][A-Za-z0-9_]*';
   expect(results).toStrictEqual([
     ['verified', ['failed', 'passed'], fixed],
-    ['budget_exhausted', ['failed'], null],
+    ['rejected', ['failed'], null],
     ['verified', ['passed'], fixed],
   ]);
   expect(analysis).toMatchObject({
@@ -236,7 +239,7 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
       timeout: 45000,
     }),
   );
-  expect(summary).toMatchObject({ tasks: 2, deliveredTasks: 2, runs: 6, visible: 3 });
+  expect(summary).toMatchObject({ tasks: 2, deliveredTasks: 2, runs: 5, visible: 3 });
   const existing = readFileSync(join(dir, 'registry.json'));
   const reopen = spawnSync(hostPython(), [demo, '--demo', '--directory', dir], {
     encoding: 'utf8',
@@ -247,7 +250,6 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
   expect(readFileSync(join(dir, 'registry.json'))).toEqual(existing);
   expect(explorations).toMatchObject([
     { mode: 'artifact', start: 'x 3 4 + + 1 *', metrics: { instructions: 5, baseline: 9 } },
-    { mode: 'state', start: 'x 0 + 3 4 + + 1 *', metrics: { instructions: 5, baseline: 9 } },
   ]);
   expect(results).toMatchObject([
     { case: 'offset', result: 'x 7 +', metrics: { instructions: 3, reduction: 66.67 } },
@@ -285,7 +287,7 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
   expect(submit('x 1 * 2 4 * *', 'u8.v1.scale')).toMatchObject({
     runId: results[1].runId,
     status: {
-      status: 'budget_exhausted',
+      status: 'verified',
       delivery: { state: 'delivered', usage: { rounds: 2 }, metrics: { instructions: 3 } },
     },
   });
@@ -294,8 +296,8 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
     status: 'no_valid_candidate',
     delivery: { state: 'failed', usage: { rounds: 2 } },
   });
-  expect(rejected.status).not.toHaveProperty('winner');
-  const workspace = new Workspace(join(dir, 'state'), join(dir, 'registry.json'), true);
+  expect(rejected.status.outputs ?? []).toEqual([]);
+  const workspace = new Workspace(join(dir, 'state'), join(dir, 'registry.json'), true, workflows);
   const app = new Workbench(workspace, { run: false, decide: false, cancel: false, resume: false });
   await app.dashboard();
   const scope = {
@@ -311,7 +313,7 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
       {
         variant: 'v1',
         retries: { runs: 1 },
-        branches: { runs: 2, rounds: 2, processes: 7 },
+        branches: { runs: 1, rounds: 1, processes: 4 },
         first: { runs: 2, agents: 0, processes: 14 },
       },
     ],
@@ -329,6 +331,12 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
   expect(ability.comparison).toStrictEqual(expected);
   const id = handle(results[0].runId);
   const view = await app.read(id, true);
+  const summaryRun = (await app.dashboard()).runs.find(run => run.id === id)!;
+  const winner = view.history!.rounds!.findLast(round => round.selected)!.strategy!;
+  expect(summaryRun).toMatchObject({
+    strategy: Array.from(winner.text).slice(0, 120).join(''),
+    strategySource: 'workflow',
+  });
   expect(view.history).toMatchObject({
     partial: false,
     rounds: [
@@ -355,16 +363,22 @@ it('[os-candidate] runs two inputs through the Python client and uses the CLI to
     request,
     results[0].runId,
     explorations,
-    view.outputs[0]!.digest,
+    view.outputs.find(output => output.kind === 'candidate')!.digest,
   );
   const receipts = new DatabaseSync(join(owner.dataDir, 'receipts.sqlite'));
   try {
     receipts.exec(`UPDATE process_receipts SET external_unknown=1 WHERE execution_seq=(
       SELECT MIN(execution_seq) FROM process_receipts WHERE runner_id='shell-evaluator')`);
-    expect((await app.read(id, true)).history).toMatchObject({ partial: true, rounds: [] });
-    await expect(branch({ idempotencyKey: 'lost' })).rejects.toThrow(/historical/);
+    // Terminal verification replays every round, including the first non-winning candidate.
+    const invalidReceipt = /Operation does not match its committed evidence/;
+    await expect(app.read(id, true)).rejects.toThrow(invalidReceipt);
+    await expect(branch({ idempotencyKey: 'lost' })).rejects.toThrow(invalidReceipt);
     expect((await branch({})).runId).toBe(replay.runId);
-    await expect(app.artifact(id, first.candidate, 1024)).rejects.toThrow(/blob_not_found/);
+    await expect(app.artifact(id, first.candidate, 1024)).rejects.toThrow(invalidReceipt);
+    await expect(app.artifact(id, view.outputs[0]!.digest, 1024)).rejects.toThrow(invalidReceipt);
+    expect((await app.dashboard()).runs.find(run => run.id === id)).toMatchObject({
+      phase: 'unavailable',
+    });
     receipts.exec(
       "UPDATE process_receipts SET external_unknown=1 WHERE runner_id='shell-evaluator'",
     );
@@ -415,7 +429,7 @@ with Client.local(executable=sys.argv[2:4],workspace=sys.argv[4],registry=sys.ar
   expect(feedback.trim()).toBe('fix');
   expect((await read()).approval).toEqual(status.approval);
   const review = await decide();
-  expect(review.approval?.diagnosis).toBeDefined();
+  expect(review.approval?.artifact).toBeDefined();
   expect(review.guidance?.messages).toMatchObject([{ role: 'fix', state: 'pending' }]);
   const approval = await decide();
   expect(approval.approval?.value).toMatchObject({ step: 'fix', guidance: ['smaller diff'] });
@@ -428,7 +442,6 @@ with Client.local(executable=sys.argv[2:4],workspace=sys.argv[4],registry=sys.ar
   const completed = await decide();
   expect(completed).toMatchObject({
     status: 'verified',
-    strategy: { source: 'agent', text: 'Changed only the output' },
     guidance: {
       closed: true,
       messages: [
@@ -480,7 +493,7 @@ async function checkBranches(
   const attempts = history(parent);
   for (const child of explorations) {
     const ids = history(child.runId);
-    expect(ids).toHaveLength(child.mode === 'state' ? 3 : 4);
+    expect(ids).toHaveLength(4);
     expect(ids.some(item => attempts.includes(item))).toBe(false);
     const { status } = await new WorkflowInspector().read(
       workspace.binding(child.runId).owner,
@@ -492,10 +505,10 @@ async function checkBranches(
     });
   }
   const requestFork = {
-    mode: 'state',
+    mode: 'artifact',
     runId: parent,
     round: 1,
-    idempotencyKey: 'u8.offset.round1.state',
+    idempotencyKey: 'u8.offset.round1.artifact',
     budget: { rounds: 1 },
   };
   writeFileSync(request, JSON.stringify(requestFork));
@@ -515,7 +528,7 @@ async function checkBranches(
       { encoding: 'utf8' },
     ),
   );
-  expect(replay.runId).toEqual(explorations[1]!.runId);
+  expect(replay.runId).toEqual(explorations[0]!.runId);
   const branch = (updates: Record<string, unknown>) =>
     workspace.write(writer => writer.fork(forkRequest({ ...requestFork, ...updates })));
   await expect(branch({ round: 2 })).rejects.toThrow(/idempotency_conflict/);
@@ -524,23 +537,23 @@ async function checkBranches(
   await expect(branch({ idempotencyKey: 'advice', guidance: { text: 'inline' } })).rejects.toThrow(
     /recipient/,
   );
-  expect(workspace.runs()).toHaveLength(7);
+  expect(workspace.runs()).toHaveLength(6);
   const inherited = await branch({ idempotencyKey: 'best', round: 3 });
   expect(inherited.status).toMatchObject({
-    winner: { score: 3 },
-    delivery: { usage: { rounds: 1 }, artifact: bestDigest },
+    delivery: { usage: { rounds: 1 }, metrics: { instructions: 3 } },
   });
   expect(
     (await new WorkflowInspector().read(workspace.binding(inherited.runId).owner, true)).inspection
       .history?.rounds,
-  ).toMatchObject([{ selected: false }]);
+  ).toMatchObject([{ selected: true, baseline: bestDigest }]);
 
   return { branch, replay };
 }
 
 it('validates fork requests and never accepts raw checkpoint state or role grants', () => {
-  const request = { idempotencyKey: 'a', round: 1, mode: 'state', runId: '1'.repeat(64) };
+  const request = { idempotencyKey: 'a', round: 1, mode: 'artifact', runId: '1'.repeat(64) };
   expect(forkRequest(request)).toEqual(request);
+  expect(() => forkRequest({ ...request, mode: 'state' })).toThrow();
   for (const change of [
     { checkpoint: {} },
     { mode: 'resume' },
@@ -551,10 +564,11 @@ it('validates fork requests and never accepts raw checkpoint state or role grant
   ]) {
     expect(() => forkRequest({ ...request, ...change })).toThrow(/Invalid exploration/);
   }
-  expect(() => ownerTask('example', '/', { explore: ['state'] })).toThrow(/evidence/);
+  expect(() => ownerTask('example', '/', { explore: ['state'] })).toThrow(/artifact/);
+  expect(() => ownerTask('example', '/', { explore: ['artifact'] })).toThrow(/evidence/);
 });
 
-it('[os-candidate] cannot turn a failed candidate into its own reference on either branch', async () => {
+it('[os-candidate] cannot turn a failed candidate into its own reference on an artifact branch', async () => {
   const root = directory();
   const registry = join(root, 'registry.json');
   const policy = join(root, 'policy.json');
@@ -567,7 +581,7 @@ it('[os-candidate] cannot turn a failed candidate into its own reference on eith
         policy,
         task: {
           evidence: true,
-          explore: ['artifact', 'state'],
+          explore: ['artifact'],
           inputs: { source: { kind: 'text', entry: true, roles: ['evaluate'] } },
         },
       },
@@ -595,33 +609,54 @@ it('[os-candidate] cannot turn a failed candidate into its own reference on eith
       referenceOutput: { text: 'task/source' },
     },
   };
-  writeFileSync(config, JSON.stringify(template));
+  writeFileSync(config, JSON.stringify(sampleConfig(template)));
   writeFileSync(policy, JSON.stringify({ trustedExecution: [] }));
   const profile = ownerProfiles(registry).get('rejected')!;
-  const { trustedExecution } = taskDefinition({ ...profile, task: profile.task! }).description;
+  const { trustedExecution } = taskDefinition({
+    workflows,
+    ...profile,
+    task: profile.task!,
+  }).description;
   writeFileSync(policy, JSON.stringify({ trustedExecution }));
-  const workspace = new Workspace(join(root, 'state'), registry, true);
+  const workspace = new Workspace(join(root, 'state'), registry, true, workflows);
   const parent = await workspace.write(writer =>
     writer.submit('rejected', 'bad', {
       task: { inputs: { source: 'x 42 +' }, metadata: { case: 'bad' } },
     }),
   );
   expect(parent.status.status).toBe('no_valid_candidate');
-  for (const mode of ['artifact', 'state'] as const) {
-    const branch = await workspace.write(writer =>
-      writer.fork({ runId: parent.runId, mode, round: 1, idempotencyKey: mode }),
-    );
-    expect(branch.status).toMatchObject({
-      status: 'no_valid_candidate',
-      delivery: { state: 'failed' },
-      task: { origin: { verdict: 'failed' } },
-    });
-  }
-  writeFileSync(config, JSON.stringify({ ...template, budget: { maxIterations: 2 } }));
-  await expect(
+  const branch = await workspace.write(writer =>
+    writer.fork({ runId: parent.runId, mode: 'artifact', round: 1, idempotencyKey: 'artifact' }),
+  );
+  expect(branch.status).toMatchObject({
+    status: 'no_valid_candidate',
+    delivery: { state: 'failed' },
+    task: { origin: { verdict: 'failed' } },
+  });
+  writeFileSync(
+    config,
+    JSON.stringify(sampleConfig({ ...template, budget: { maxIterations: 2 } })),
+  );
+  const fork = (idempotencyKey: string) =>
     workspace.write(writer =>
-      writer.fork({ runId: parent.runId, mode: 'state', round: 1, idempotencyKey: 'changed' }),
-    ),
-  ).rejects.toThrow(/revision/);
+      writer.fork({ runId: parent.runId, mode: 'artifact', round: 1, idempotencyKey }),
+    );
+  // A compatible revision can change the limit. The original evaluator input stays pinned.
+  const changed = await fork('changed');
+  expect(changed.status.task?.revision).not.toBe(parent.status.task?.revision);
+  expect(changed.status).toMatchObject({
+    status: 'no_valid_candidate',
+    delivery: { state: 'failed' },
+    task: { origin: { verdict: 'failed' }, explore: { maxRounds: 2 } },
+  });
+  const profiles = JSON.parse(readFileSync(registry, 'utf8'));
+  profiles.rejected.task.inputs.source.roles = [];
+  writeFileSync(registry, JSON.stringify(profiles));
+  await expect(fork('different-ports')).rejects.toThrow(
+    /Incompatible exploration or input contract/,
+  );
+  delete profiles.rejected.task.explore;
+  writeFileSync(registry, JSON.stringify(profiles));
+  await expect(fork('withdrawn')).rejects.toThrow(/does not admit exploration/);
   expect(workspace.runs()).toHaveLength(3);
 }, 30000);

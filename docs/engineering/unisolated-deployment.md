@@ -75,7 +75,7 @@ node examples/registered-workflow/host.mjs run --config examples/registered-work
 node examples/registered-workflow/host.mjs status --policy "$OWNER/policy.json" --data-dir "$RUN"
 ```
 
-审查输出后，使用同一入口、同一 `--policy` 和 `--data-dir`，以 `decide --approval ID --outcome approve` 或 `reject` 表达决定。恢复用 `resume`，停止用 `cancel`。自有注册图使用注册该图的启动程序，内置模板使用 `node packages/cli/dist/bin.js`。用到 Agent 时每次带同一 `--runner-executable ID=绝对路径`，比如 `codex` 或 `agy`。不要使用 `--registry` 或 `web`。
+审查输出后，使用同一入口、同一 `--policy` 和 `--data-dir`，以 `decide --approval ID --outcome approve` 或 `reject` 表达决定。恢复用 `resume`，停止用 `cancel`。运行自有图或官方样例时，均使用注册了对应图的启动程序（例如 `examples/registered-workflow/host.mjs`、`examples/bug-triage/host.mjs`、`examples/compiler-opt/host.mjs`）。用到 Agent 时每次带同一 `--runner-executable ID=绝对路径`，比如 `codex` 或 `agy`。不要使用 `--registry` 或 `web`。
 
 ## 审计、到期和迁移
 

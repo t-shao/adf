@@ -3,9 +3,9 @@ import { commandRunner, evaluationRunner, generatorIds, reviewAgent } from '@adf
 import { metricUnit, outcome } from '../analysis/model.js';
 import { historyTrend } from '../analysis/trend.js';
 import { TemplateAssets, templateInput } from '../templates/assets.js';
-import { presetBindings, runBindings } from '../templates/inspection.js';
-import { finalGeneration, parseWorkflowTemplate } from '../templates/registry.js';
-import { choice, object } from '../templates/validation.js';
+import { runBindings } from '../templates/inspection.js';
+import { parseWorkflowTemplate } from '../templates/registry.js';
+import { choice } from '../templates/validation.js';
 import {
   type WorkflowHostStatus,
   type WorkflowInspector,
@@ -43,7 +43,7 @@ export function inspectorSnapshot(status: WorkflowHostStatus) {
     ...(memory ? { memory } : {}),
     ...(status.nextStage ? { nextStage: status.nextStage } : {}),
     pendingApproval: 'approval' in status && Boolean(status.approval),
-    ...('winner' in status && status.winner ? { score: status.winner.score } : {}),
+    ...('delivery' in status && status.delivery?.metrics && { metrics: status.delivery.metrics }),
     outputs: workflowOutputs(status).map(({ kind, ref, name }) => ({
       label: name ?? labels[kind],
       digest: ref.digest,
@@ -53,10 +53,13 @@ export function inspectorSnapshot(status: WorkflowHostStatus) {
 
 export function availableApproval(status: WorkflowHostStatus): Review | undefined {
   if (!('approval' in status) || !status.approval?.id) return undefined;
-  const { id, diagnosis, value } = status.approval;
-  if (diagnosis) return { approval: id, diagnosis: diagnosis.digest };
+  const { id, artifact, value } = status.approval;
   if (value && typeof value === 'object' && 'kind' in value && value.kind === 'workflow_review')
-    return { approval: id, request: publicReview(value) };
+    return {
+      approval: id,
+      request: publicReview(value),
+      ...(artifact && { artifact: artifact.digest }),
+    };
   const runner = reviewAgent(value);
   if (!runner) return undefined;
   const preview = value as Record<string, unknown>;
@@ -107,35 +110,26 @@ class PresetAssets extends TemplateAssets {
 }
 
 function presetMetadata(source: string, workflows?: WorkflowRegistry) {
-  const { raw, kind, maxIterations, template } = parseWorkflowTemplate(source, workflows);
+  const { raw, maxIterations, template } = parseWorkflowTemplate(source, workflows);
   const input = templateInput(raw.input, 'input');
-  if ('id' in template) {
-    const releases = new Set<string>();
-    const assets = new PresetAssets({ registerRelease: role => releases.add(role) });
-    const steps = template.build(raw, assets);
-    const roles = Object.entries(steps.nodes)
-      .filter(([, node]) => node.runner.id !== evaluationRunner.id)
-      .map(([role, node]) => ({
-        runner: node.runner.id,
-        executable: node.config.executable,
-        memory: node.config.memory,
-        release: releases.has(role) ? true : undefined,
-      }));
-    const bindings = runBindings({ steps, maxIterations });
-    return {
-      workflow: steps.id,
-      limit: maxIterations,
-      input,
-      roles,
-      bindings: { ...bindings, source: 'preset' as const },
-    };
-  }
+  const releases = new Set<string>();
+  const assets = new PresetAssets({ registerRelease: role => releases.add(role) });
+  const steps = template.build(raw, assets);
+  const roles = Object.entries(steps.nodes)
+    .filter(([, node]) => node.runner.id !== evaluationRunner.id)
+    .map(([role, node]) => ({
+      runner: node.runner.id,
+      executable: node.config.executable,
+      memory: node.config.memory,
+      release: releases.has(role) ? true : undefined,
+    }));
+  const bindings = runBindings({ steps, maxIterations });
   return {
-    workflow: kind,
-    bindings: presetBindings(kind, raw, maxIterations),
+    workflow: steps.id,
     limit: maxIterations,
     input,
-    roles: template.generators.map(name => object(raw[name], name)),
+    roles,
+    bindings: { ...bindings, source: 'preset' as const },
   };
 }
 
@@ -187,10 +181,7 @@ export interface ViewedRun extends Inspected {
 export { summarize } from '../analysis/catalog.js';
 
 function publishedOutputs({ summary, status }: ViewedRun) {
-  const deliver =
-    summary.phase === 'verified' ||
-    summary.phase === 'budget_exhausted' ||
-    summary.phase === 'target_met';
+  const deliver = summary.phase === 'verified';
   return deliver
     ? workflowOutputs(status).map(({ kind, ref, name }) => ({
         kind,
@@ -222,7 +213,6 @@ export function detail(run: ViewedRun, grants: Grants): RunDetail {
       ? {
           guidance: {
             ...status.guidance,
-            ...(finalGeneration(summary, status.guidance.roles) && { finalCall: true }),
             messages: status.guidance.messages.map(({ text, ...item }) =>
               grants.guidance ? { text, ...item } : item,
             ),
@@ -239,7 +229,7 @@ export function detail(run: ViewedRun, grants: Grants): RunDetail {
     canResume:
       grants.resume &&
       summary.phase === 'interrupted' &&
-      Boolean(inspection.decisionRecorded || inspection.pending || inspection.next),
+      Boolean(inspection.decisionRecorded || inspection.pending),
     ...(review ? { review } : {}),
     ...(memory ? { memory } : {}),
     ...(releases ? { releases } : {}),

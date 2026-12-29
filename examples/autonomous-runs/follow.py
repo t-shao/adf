@@ -20,7 +20,7 @@ def follow(directory):
         status = run["status"]
         applied = status["releases"]["generate"]
         return {"runId": run["runId"], "release": applied, "delivery": status["delivery"],
-                "result": client.artifact(run["runId"], status["consumed"]["digest"]).decode().strip()}
+                "result": client.artifact(run["runId"], status["delivery"]["artifact"]).decode().strip()}
 
 
 if __name__ == "__main__":

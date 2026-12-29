@@ -1,12 +1,65 @@
+import { fileURLToPath } from 'node:url';
+import type { EvaluationCandidate } from '@adf/experiment';
 import { MemorySaver } from '@langchain/langgraph';
 import { expect, it, vi } from 'vitest';
-import {
-  type CompilerOptExecutor,
-  type CompilerOptSpec,
+import type {
+  CompilerOptExecutor,
+  CompilerOptSpec,
+  Winner,
+} from '../../../examples/compiler-opt/graph.mjs';
+
+const graphModule = fileURLToPath(
+  new URL('../../../examples/compiler-opt/graph.mjs', import.meta.url),
+);
+const pairModule = fileURLToPath(
+  new URL('../../../examples/compiler-opt/prompt-pair.mjs', import.meta.url),
+);
+type Preview = {
+  nodes: Record<string, { metadata?: unknown }>;
+  edges: readonly unknown[];
+  drawMermaid(): string;
+};
+
+// The sample declarations cover the executor but omit the graph and cohort factories.
+const {
   createCompilerOptGraph,
   previewCompilerOpt,
-} from '../src/workflow/compiler-opt.js';
-import { createCompilerPromptCohort } from '../src/workflow/compiler-prompt-pair.js';
+}: {
+  createCompilerOptGraph(
+    executor: CompilerOptExecutor,
+    saver: MemorySaver,
+    options?: { interruptBeforeEvaluate?: boolean },
+  ): {
+    invoke(
+      input: { spec: CompilerOptSpec } | null,
+      options: typeof config,
+    ): Promise<{
+      endReason: string;
+      iteration: number;
+      incumbent: Winner | null;
+    }>;
+    getState(options: typeof config): Promise<{ next: readonly string[] }>;
+    getGraphAsync(): Promise<Preview>;
+  };
+  previewCompilerOpt(): Promise<Preview>;
+} = await import(graphModule);
+
+type Arm = { candidate: EvaluationCandidate };
+const {
+  createCompilerPromptCohort,
+}: {
+  createCompilerPromptCohort(
+    identity: string,
+    spec: CompilerOptSpec,
+    saver: MemorySaver,
+    prepare: CompilerOptExecutor['prepare'],
+    memoryDigest: string,
+  ): {
+    prepareSource(): Promise<string>;
+    runArm(label: string, checkpoint: string, executor: () => CompilerOptExecutor): Promise<Arm>;
+    readArm(label: string, checkpoint: string): Promise<Arm>;
+  };
+} = await import(pairModule);
 
 const ref = (id: string, digest = 'a'.repeat(64)) => ({ id, version: 1, digest });
 const spec: CompilerOptSpec = {
@@ -44,23 +97,6 @@ function fixture(scores: readonly number[], hardFailure: readonly number[] = [])
   };
 }
 
-it('describes inherited preparation as a state update without invoking the worker', async () => {
-  const executor = fixture([]);
-  const graph = createCompilerOptGraph(executor, new MemorySaver(), {
-    start: { baseline: ref('inherited'), incumbent: null },
-    interruptAfterPrepare: true,
-  });
-  const prepared = await graph.invoke({ spec }, config);
-  expect(prepared.baseline.id).toBe('inherited');
-  expect(executor.prepare).not.toHaveBeenCalled();
-  const native = await graph.getGraphAsync();
-  expect(native.nodes.prepare?.metadata).toMatchObject({ adfStep: { kind: 'state' } });
-  const preview = await previewCompilerOpt();
-  expect(preview.nodes.prepare?.metadata).toMatchObject({
-    adfStep: { kind: 'worker', role: 'prepare' },
-  });
-});
-
 it('previews the native compiler topology without invoking an operation or reading a run', async () => {
   const executor = fixture([]);
   const graph = createCompilerOptGraph(executor, new MemorySaver());
@@ -68,6 +104,9 @@ it('previews the native compiler topology without invoking an operation or readi
   const preview = await previewCompilerOpt();
   expect(Object.keys(preview.nodes)).toEqual(Object.keys(native.nodes));
   expect(preview.edges).toEqual(native.edges);
+  expect(preview.nodes.prepare?.metadata).toMatchObject({
+    adfStep: { kind: 'worker', role: 'prepare' },
+  });
   expect(preview.drawMermaid()).toBe(native.drawMermaid());
   for (const operation of Object.values(executor)) expect(operation).not.toHaveBeenCalled();
 });
@@ -178,6 +217,10 @@ it('requires a single read-only development snapshot before dispatching any cont
   };
   const result = await cohort.runArm('baseline', checkpoint, () => shared);
   expect(result.candidate.memoryDigest).toBe(memoryDigest);
+  expect(executor.prepare).toHaveBeenCalledTimes(1);
+  expect(executor.generate.mock.calls[0]?.[0].baseline).toEqual(ref('baseline'));
+  await expect(cohort.runArm('proposed', 'stale', () => shared)).rejects.toThrow(/checkpoint/);
+  expect(executor.generate).toHaveBeenCalledTimes(1);
   expect(executor.evaluate).toHaveBeenCalledTimes(1);
   expect((await cohort.readArm('baseline', checkpoint)).candidate.memoryDigest).toBe(memoryDigest);
 });

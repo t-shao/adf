@@ -28,7 +28,6 @@ import {
   createHostCompiler,
   createLocalWorker,
   pinDeployment,
-  prepareCompilerHoldout,
   prepareLocalCodex,
   ReceiptStore,
   RunArchive,
@@ -36,16 +35,21 @@ import {
 } from '@adf/runtime/host';
 import { Annotation, END, MemorySaver, START, StateGraph } from '@langchain/langgraph';
 import { expect, it, onTestFinished } from 'vitest';
+import { bugTriageWorkflow } from '../../../examples/bug-triage/workflow.mjs';
+import { prepareCompilerHoldout } from '../../../examples/compiler-opt/validation.mjs';
+import { compilerOptExecution } from '../../../examples/compiler-opt/workflow.mjs';
 import { authorize } from '../src/authorize.js';
 import { copyNode, type RegisteredWorkflow } from '../src/index.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
-import { compilerOptExecution } from '../src/templates/compiler-opt.js';
 import { executeWorkflowHost, withCliArchive } from '../src/workflow-host.js';
 import { WorkflowRegistry } from '../src/workflows/registry.js';
 import { Workspace } from '../src/workspace.js';
+import { sampleConfig, samples, workflows } from './sample-workflows.js';
 
 const example = fileURLToPath(new URL('../../../examples/registered-workflow/', import.meta.url));
+const bugTriageHost = fileURLToPath(
+  new URL('../../../examples/bug-triage/host.mjs', import.meta.url),
+);
 const standalone = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 const stamp = {
   deployment: 'unisolated',
@@ -379,7 +383,7 @@ printf diagnosis > codex-last-message.txt
     permissions: 'read-only',
   };
   const config = join(root, 'input.json');
-  const workflow = {
+  const workflow = sampleConfig({
     template: 'bug-triage',
     input: { text: 'repro' },
     budget: { maxIterations: 1 },
@@ -387,9 +391,9 @@ printf diagnosis > codex-last-message.txt
     diagnose: agent,
     fix: agent,
     verify: { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
-  };
+  });
   write(config, workflow);
-  const nodes = bugTriageExecutionNodes(workflow, new TemplateAssets({}));
+  const nodes = bugTriageWorkflow.bind!(workflow.parameters, new TemplateAssets({}));
   write(policyPath, {
     deployment: 'unisolated',
     debugCredentials: { codex },
@@ -415,13 +419,13 @@ printf diagnosis > codex-last-message.txt
     7200000,
   );
   const run = (action: string, ...args: string[]) =>
-    command(standalone, dataDir, action, '--runner-executable', `codex=${executable}`, ...args);
+    command(bugTriageHost, dataDir, action, '--runner-executable', `codex=${executable}`, ...args);
   const approve = (id: string) => run('decide', '--approval', id, '--outcome', 'approve');
   const pending = run('run', '--config', config);
   expect(pending.approval.value).toMatchObject({ kind: 'agent_execution', step: 'diagnose' });
   expect(run('resume')).toEqual(pending);
   const review = approve(pending.approval.id);
-  expect(review.approval.value.diagnosis).toBeTruthy();
+  expect(review.approval.artifact?.digest).toBeTruthy();
   const fix = approve(review.approval.id);
   expect(fix.approval.value).toMatchObject({ kind: 'agent_execution', step: 'fix' });
   expect(readFileSync(login, 'utf8')).toBe('{"synthetic":"test-login"}');
@@ -599,7 +603,7 @@ result.write_text(json.dumps({"hardGatePassed":True,"metrics":{"size":len(output
       },
     };
     const config = join(root, 'workflow.yaml');
-    write(config, workflow);
+    write(config, sampleConfig(workflow));
     const assets = new TemplateAssets({});
     const source = assets.entry(workflow.input);
     const nodes = compilerOptExecution(workflow, assets);
@@ -619,7 +623,7 @@ result.write_text(json.dumps({"hardGatePassed":True,"metrics":{"size":len(output
       },
     };
     write(policyPath, policy);
-    const owner = { policyPath, dataDir, runners: { [runner]: { executable } } };
+    const owner = { workflows, policyPath, dataDir, runners: { [runner]: { executable } } };
     if (runner === 'codex') {
       const dir = join(root, 'sdk');
       mkdirSync(dir, { mode: 0o700 });
@@ -687,7 +691,7 @@ result.write_text(json.dumps({"hardGatePassed":True,"metrics":{"size":len(output
     }
     const call = (action: string, ...args: string[]) =>
       command(
-        standalone,
+        fileURLToPath(new URL('../../../examples/compiler-opt/host.mjs', import.meta.url)),
         join(root, 'approved'),
         action,
         '--runner-executable',
@@ -705,13 +709,14 @@ result.write_text(json.dumps({"hardGatePassed":True,"metrics":{"size":len(output
     expect(() => approve(pending.approval.id)).toThrow(/policy changed/);
     writeFileSync(executable, script);
     const done = approve(pending.approval.id);
-    expect(done).toMatchObject({ ...stamp, status: 'budget_exhausted' });
+    expect(done).toMatchObject({ ...stamp, status: 'verified' });
     expect(done.executions.entries).toEqual(Array(4).fill('completed'));
     expect(call('status')).toEqual(done);
     expect(
       await withCliArchive(
         { ...owner, dataDir: join(root, 'approved'), runId: done.runId },
         archive => archive.deployment,
+        samples,
       ),
     ).toBe('unisolated');
   },

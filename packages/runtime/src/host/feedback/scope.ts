@@ -102,6 +102,8 @@ export interface SourceGrant {
   readonly ports: readonly string[];
   /** Allow a short, verifier-selected failure example in the local startup catalog. */
   readonly includeCounterexample?: true;
+  /** Explicitly authorize global context and strategyMetrics for this workflow and role. */
+  readonly includeEvaluation?: true;
 }
 
 export function sourcePorts(value: unknown, allowed?: readonly string[]): string[] {
@@ -128,8 +130,9 @@ export function sourceGrants(value: unknown): SourceGrant[] {
   const seen = new Set<string>();
   return value.map(grant => {
     if (
-      !fields(grant, ['workflow', 'role', 'ports', 'includeCounterexample']) ||
+      !fields(grant, ['workflow', 'role', 'ports', 'includeCounterexample', 'includeEvaluation']) ||
       (grant.includeCounterexample !== undefined && grant.includeCounterexample !== true) ||
+      (grant.includeEvaluation !== undefined && grant.includeEvaluation !== true) ||
       !memoryName(grant.workflow) ||
       !memoryName(grant.role)
     )
@@ -143,6 +146,7 @@ export function sourceGrants(value: unknown): SourceGrant[] {
       role,
       ports: sourcePorts(grant.ports),
       ...(grant.includeCounterexample && { includeCounterexample: true as const }),
+      ...(grant.includeEvaluation && { includeEvaluation: true as const }),
     };
   });
 }
@@ -155,10 +159,9 @@ export function grantedPorts(owner: FeedbackPolicy, workflow: string, role: stri
   return sourceGrant(owner, workflow, role)?.ports ?? [];
 }
 
-/** Existing context and feature grants were defined only for the compiler generator.
- * Port grants are independent of this legacy mapping. */
+// Require an explicit evaluation opt-in for this workflow and role; port grants alone do not expose context/strategyMetrics.
 export function evaluationGrants(owner: FeedbackPolicy, workflow: string, role: string) {
-  if (workflow !== 'compiler-opt' || role !== 'generate') return {};
+  if (!sourceGrant(owner, workflow, role)?.includeEvaluation) return {};
   const { context, strategyMetrics } = owner;
   return { ...(context && { context }), ...(strategyMetrics && { strategyMetrics }) };
 }

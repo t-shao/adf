@@ -1,7 +1,6 @@
-import { legacyFeedback } from '../../templates/presentation.js';
 import type { LearningPage, RunSummary } from '../contracts.js';
 
-export { materialName } from '../../templates/presentation.js';
+export { materialName } from '../labels.js';
 
 import { number } from './language.js';
 
@@ -31,25 +30,8 @@ function strategyName(key: string, labels: Labels) {
   return labels?.[`adf.strategy.${key}`]?.label ?? key;
 }
 
-export function feedbackSummary(summary: string, run?: Pick<RunSummary, 'workflow' | 'labels'>) {
-  const fact = legacyFeedback(run?.workflow, summary);
-  if (!fact) return summary;
-  const { label, key, value, tags } = fact;
-  const labels = run?.labels;
-  const metric = key ? labels?.[key] : undefined;
-  const parts = [label];
-  if (key && value) {
-    if (!Number.isFinite(Number(value))) return summary;
-    parts.push(`${metric?.label ?? key} ${number(Number(value))}${metric?.unit ?? ''}`);
-  }
-  if (tags)
-    parts.push(
-      tags
-        .split(', ')
-        .map(name => strategyName(name, labels))
-        .join('、'),
-    );
-  return parts.join(' · ');
+export function feedbackSummary(summary: string, _run?: Pick<RunSummary, 'workflow' | 'labels'>) {
+  return summary;
 }
 
 // Only the reading view uses short decimals and workflow-provided feature names.

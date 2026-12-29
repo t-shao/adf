@@ -24,12 +24,16 @@ export interface WorkflowInput {
 export interface WorkflowReview {
   title: string;
   detail: string;
+  artifact?: WorkflowOutput;
 }
 
 /** Scoped evidence for custom verifiers. The archive can resolve only this run's attempts. */
 export interface WorkflowEvidence extends WorkflowInput {
+  /** Pinned file bytes when source identifies a reference descriptor. */
+  readonly sourceContentDigest?: string;
   readonly manifestDigest: string;
   readonly archive: RunArchive;
+  readonly nodes: RegisteredSteps['nodes'];
   readonly read: BlobStore['read'];
 }
 
@@ -61,19 +65,27 @@ export interface WorkflowOutput {
 /** Optional owner-authored development note. The host resolves both receipts itself. */
 export interface WorkflowFeedback {
   candidate: Pick<WorkflowOutput, 'role' | 'key' | 'port'>;
+  /** Upstream Memory role and its exact committed attempt ID. */
+  recipient?: string;
+  recipientAttempt?: string;
   verification: Pick<WorkflowOutput, 'role' | 'key'>;
   summary: string;
   fact: string;
+  /** Exact earlier wording for matching an already committed event on replay only. */
+  previousFact?: string;
 }
 
+type TerminalFeedback = WorkflowFeedback | readonly WorkflowFeedback[];
+
 export type WorkflowCompletion =
-  | { status: 'completed' | 'aborted' | 'no_valid_candidate' }
-  | { status: 'rejected'; feedback?: WorkflowFeedback }
+  | { status: 'aborted'; feedback?: never }
+  | { status: 'completed' | 'rejected' | 'no_valid_candidate'; feedback?: TerminalFeedback }
   | {
       status: 'verified';
-      feedback?: WorkflowFeedback;
+      feedback?: TerminalFeedback;
       outputs: readonly WorkflowOutput[];
       score?: number;
+      metrics?: Readonly<Record<string, number>>;
       /** Verified per-sample readings. Only aggregate comparisons leave the host. */
       ratioMetric?: RatioMetric;
     };
@@ -89,10 +101,15 @@ export interface RegisteredWorkflow {
   readonly title?: string;
   readonly publicRoutes?: readonly string[];
   readonly nodeLabels?: Readonly<Record<string, string>>;
-  readonly objective?: WorkflowBindings['objective'];
+  readonly objective?:
+    | WorkflowBindings['objective']
+    | ((parameters: Readonly<Config>) => WorkflowBindings['objective'] | undefined);
   bind?(parameters: Readonly<Config>, assets: TemplateAssets): Workers;
   /** Optional narrower comparison scope. Include every evaluator role and non-worker condition. */
-  evaluation?(parameters: Readonly<Config>): {
+  evaluation?(
+    parameters: Readonly<Config>,
+    nodes: Workers,
+  ): {
     roles: readonly string[];
     conditions: Readonly<Config>;
     /** Override the command verifier's default 'candidate' input, per bound role. */
@@ -101,9 +118,11 @@ export interface RegisteredWorkflow {
   graph(operations: WorkflowOperations): {
     compile(options: { checkpointer?: BaseCheckpointSaver }): Runnable;
   };
-  initial?(input: WorkflowInput): Config | Promise<Config>;
+  initial?(input: WorkflowInput & Pick<WorkflowEvidence, 'nodes'>): Config | Promise<Config>;
   review?(value: unknown, values: Readonly<Config>, evidence: WorkflowEvidence): WorkflowReview;
   complete(values: Readonly<Config>, evidence: WorkflowEvidence): WorkflowCompletion;
+  /** Return a selection only at the checkpoint that commits the round. */
+  evidence?(values: Readonly<Config>, evidence: WorkflowEvidence): WorkflowRound | undefined;
   trend?(values: Readonly<Config>): TrendSeries | undefined;
 }
 
@@ -121,8 +140,18 @@ export interface RegisteredSteps {
   objective?: NonNullable<WorkflowBindings['objective']>;
 }
 
-export function workflowId(steps: RegisteredSteps | { kind: 'bug-triage' | 'compiler-opt' }) {
-  return steps.kind === 'registered' ? steps.id : steps.kind;
+export interface WorkflowRound {
+  round: number;
+  candidate: WorkflowOutput;
+  verification?: WorkflowFeedback['verification'];
+  baseline?: WorkflowOutput;
+  attachment?: WorkflowOutput;
+  strategy?: WorkflowOutput;
+  selected?: boolean;
+}
+
+export function workflowId(steps: RegisteredSteps) {
+  return steps.id;
 }
 
 function unavailable(): never {

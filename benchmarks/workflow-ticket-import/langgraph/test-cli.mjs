@@ -6,17 +6,21 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { taskAdapter } from './task-adapter.mjs';
 
-const cli = fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url));
+const cli = fileURLToPath(new URL('../../../examples/ticket-import/host.mjs', import.meta.url));
 const parent = mkdtempSync(join(tmpdir(), 'adf-cli-'));
 const state = join(parent, 'fresh');
 const legacy = join(parent, 'legacy');
 const run = (directory, options = [], testFlags = {}) =>
-  spawnSync(process.execPath, [cli, 'run', 'ticket-import', '--data-dir', directory, ...options], {
+  spawnSync(process.execPath, [cli, '--data-dir', directory, ...options], {
     encoding: 'utf8',
     timeout: 25000,
     env: { ...process.env, ...testFlags },
   });
 try {
+  const help = run(state, ['--help']);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /examples\/ticket-import\/host.mjs/);
+  assert(!existsSync(state));
   const killed = run(state, ['--parallel-validation'], { ADF_TEST_KILL_AFTER_ACCEPT: '1' });
   assert.notEqual(killed.status, 0, killed.stderr);
   assert(!existsSync(join(state, 'report.json')));

@@ -1,9 +1,9 @@
-import { createBugTriageGraph } from '@adf/runtime/host';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { expect, it } from 'vitest';
+import { createBugTriageGraph } from '../../../examples/bug-triage/graph.mjs';
+import { visitAncestry } from '../src/analysis/checkpoint-history.js';
 import { type WorkflowMap, WorkflowTrace } from '../src/analysis/workflow-map.js';
 import { visits } from '../src/web/ui/workflow-path.js';
-import { inspectHistory } from '../src/workflow-inspection.js';
 
 it.each(['approve', 'reject'])(
   'distinguishes pending writes from committed transitions on %s',
@@ -23,14 +23,11 @@ it.each(['approve', 'reject'])(
     async function readTrace() {
       const head = await graph.getState(config);
       const trace = await WorkflowTrace.open(graph);
-      const history = await inspectHistory(
-        head,
-        graph.getStateHistory(config),
-        undefined,
-        undefined,
-        trace,
-      );
-      return trace!.finish(head, history.partial);
+      const complete = await visitAncestry(head, graph.getStateHistory(config), (parent, child) => {
+        trace!.record(parent, child);
+        return true;
+      });
+      return trace!.finish(head, !complete);
     }
 
     // Observe the actual getState / getStateHistory difference after a pending
@@ -51,15 +48,16 @@ it.each(['approve', 'reject'])(
     await graph.invoke(new Command({ resume: { [gate.id!]: { ...value, decision } } }), config);
 
     expect(during?.partial).toBe(true);
-    expect(during?.steps.find(step => step.nodes.includes('diagnose'))?.result).toBe('completed');
+    expect(during?.steps.find(step => step.nodes.includes('diagnose'))?.nodes).toEqual([
+      'diagnose',
+    ]);
     expect(during?.steps.at(-1)?.nodes).toEqual([decision === 'approve' ? 'review' : 'diagnose']);
     expect(visits(during!, during!.steps.length).nodes.has('__end__')).toBe(false);
 
     const committed = await readTrace();
     expect(committed.partial).toBe(false);
-    expect(committed.steps.find(step => step.nodes.includes('review'))?.result).toBe(
-      decision === 'approve' ? 'approved' : 'declined',
-    );
+    expect(committed.steps.find(step => step.nodes.includes('review'))?.reviewed).toBe(true);
+    expect(committed.steps.some(step => step.nodes.includes('fix'))).toBe(decision === 'approve');
     expect(visits(committed, committed.steps.length).nodes.has('__end__')).toBe(true);
   },
 );

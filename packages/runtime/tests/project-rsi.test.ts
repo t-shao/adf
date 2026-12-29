@@ -106,6 +106,14 @@ function open() {
     project: 'rsi',
     directory,
     topics: ['histogram', 'sort'],
+    sources: [
+      {
+        workflow: scope.workflow,
+        role: scope.role,
+        ports: ['candidate'],
+        includeEvaluation: true as const,
+      },
+    ],
     strategyMetrics: ['stripes'],
   });
 }
@@ -201,6 +209,14 @@ it('deduplicates feedback, freezes a shared snapshot and publishes only one comp
     project: 'rsi',
     directory,
     topics: ['histogram', 'sort'],
+    sources: [
+      {
+        workflow: scope.workflow,
+        role: scope.role,
+        ports: ['candidate'],
+        includeEvaluation: true as const,
+      },
+    ],
     strategyMetrics: ['stripes'],
   };
   const fact = {

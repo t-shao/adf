@@ -6,7 +6,7 @@ import type { WorkflowDefinition, WorkflowMap } from '../analysis/workflow-map.j
 /** JSON boundary. Browser modules import only these types, never host runtime objects. */
 import type { ForkMode, ForkRequest } from '../exploration.js';
 
-export type { History, Stage, StepEvidence } from '../analysis/run.js';
+export type { History, StepEvidence } from '../analysis/run.js';
 export type RoundEvidence = NonNullable<History['rounds']>[number];
 export type { Phase, RunSummary } from '../analysis/run.js';
 export type Action = 'run' | 'decide' | 'cancel' | 'resume';
@@ -76,8 +76,7 @@ export interface AgentPreview {
 }
 export type Review =
   | { approval: string; agent: AgentPreview }
-  | { approval: string; request: { title: string; detail: string } }
-  | { approval: string; diagnosis: string };
+  | { approval: string; request: { title: string; detail: string }; artifact?: string };
 
 export interface Experience {
   partial: boolean;

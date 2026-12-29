@@ -4,13 +4,13 @@ import { baseView } from '../src/analysis/model.js';
 
 const view = { ...baseView, groupBy: ['metadata.task'], compareBy: 'metadata.version' };
 const noHistory = async () => undefined;
-function observation(task: number, version = 'first', phase = 'budget_exhausted'): Observation {
+function observation(task: number, version = 'first', phase = 'verified'): Observation {
   return {
     run: {
       id: String(task),
       title: '',
       workflow: 'custom-evaluator',
-      delivery: phase === 'budget_exhausted' ? 'delivered' : 'failed',
+      delivery: phase === 'verified' ? 'delivered' : 'failed',
       phase,
       reproducible: true,
       iteration: 2,
@@ -24,7 +24,7 @@ function observation(task: number, version = 'first', phase = 'budget_exhausted'
 }
 it('uses pre-guidance delivery, counts interventions even after a pass and never promotes successful retries', async () => {
   const rows = Array.from({ length: 10 }, (_, i) =>
-    observation(i, 'first', i >= 8 ? 'no_valid_candidate' : 'budget_exhausted'),
+    observation(i, 'first', i >= 8 ? 'no_valid_candidate' : 'verified'),
   );
   rows[4]!.advice = [{ state: 'undelivered' }];
   rows[5]!.advice = [{ state: 'entered', call: 2 }];
@@ -34,7 +34,7 @@ it('uses pre-guidance delivery, counts interventions even after a pass and never
     { state: 'entered', call: 1 },
   ];
   const branch = observation(9);
-  branch.run.origin = { parent: '9', round: 1, mode: 'state', offset: 1 };
+  branch.run.origin = { parent: '9', round: 1, mode: 'artifact', offset: 0 };
   const before = vi.fn(async () => ({ qualified: true, score: 8 }));
   const report = await analyze(
     [branch, ...rows, observation(9)],

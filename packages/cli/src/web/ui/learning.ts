@@ -1,5 +1,5 @@
-import { roleName } from '../../templates/presentation.js';
 import type { Dashboard, FeedbackChange, Learning, LearningPage } from '../contracts.js';
+import { roleName } from '../labels.js';
 import { confirmText } from './dialogs.js';
 import { el, empty, fold, icon, link, writeButton } from './elements.js';
 import {

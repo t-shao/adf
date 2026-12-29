@@ -1,6 +1,4 @@
 import { type Compiled, topology } from '../analysis/workflow-map.js';
-import { branchLabels } from '../templates/presentation.js';
-import { templatePreviews } from '../templates/registry.js';
 import type { WorkflowPreview } from './contracts.js';
 
 /** A trusted embedding host supplies a graph view, never a path from a client
@@ -44,12 +42,8 @@ function preview(source: WorkflowPreviewSource) {
 
 /** Only the successfully projected public definitions are cached, per workbench. */
 export function previewCatalog(additional: readonly WorkflowPreviewSource[] = []) {
-  const builtins: WorkflowPreviewSource[] = templatePreviews().map(entry => ({
-    ...entry,
-    publicRoutes: Object.keys(branchLabels),
-  }));
   const ids = new Set<string>();
-  const entries = [...builtins, ...additional].map(source => {
+  const entries = additional.map(source => {
     // Preset revisions occupy the 64-character namespace on this route.
     if (
       typeof source.id !== 'string' ||

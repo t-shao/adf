@@ -2,8 +2,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { compilerValidation, serveWorkbench } from '../../packages/cli/dist/index.js';
+import { serveWorkbench } from '../../packages/cli/dist/index.js';
 
+import { sampleValidation } from '../compiler-opt/validation.mjs';
+import { compilerOptWorkflow } from '../compiler-opt/workflow.mjs';
+import { explorationSubmitter } from '../compiler-opt/submitter.mjs';
 const args = process.argv.slice(2);
 const index = args.indexOf('--registry');
 if (index < 0 || !args[index + 1]) throw new Error('Expected --registry FILE');
@@ -12,11 +15,13 @@ const root = dirname(registry);
 const describe = args.includes('--describe');
 const policyPath = join(root, describe ? 'validation-draft.json' : 'validation.json');
 const revision = createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex');
+const families = JSON.parse(readFileSync(join(root, 'holdout-families.json'), 'utf8'));
 
 function proposal(profile, sizes, summary, change) {
-  return compilerValidation({
+  return sampleValidation({
     registry,
     profile,
+    developmentInputs: JSON.parse(readFileSync(join(root, 'development-inputs.json'), 'utf8'))[profile],
     policyPath,
     revision,
     basis: 'observations',
@@ -25,12 +30,13 @@ function proposal(profile, sizes, summary, change) {
     holdouts: sizes.map(size => ({
       config: join(root, 'holdout-' + profile + '-' + size + '.json'),
       gateId: profile + '-' + size,
+      family: families[profile + '-' + size],
       minImprovement: 0.05,
     })),
-  });
+  }, args.includes('--describe'));
 }
 
-const previous = JSON.parse(readFileSync(join(root, 'histogram.json'), 'utf8')).generator.prompt;
+const previous = JSON.parse(readFileSync(join(root, 'histogram.json'), 'utf8')).parameters.generator.prompt;
 const proposals = [
   proposal('histogram', [48, 96], '高频零值按块统计，保留稠密数据的处理路径', {
     kind: 'prompt',
@@ -51,5 +57,5 @@ if (describe) {
     trustedEvaluators: [...new Set(grants.flatMap(grant => grant.trustedEvaluators))],
   }));
 } else {
-  await serveWorkbench(args, undefined, proposals.map(entry => entry.plan));
+  await serveWorkbench(args, { workflows: [compilerOptWorkflow], submitter: explorationSubmitter(args, new URL('../compiler-opt/host.mjs', import.meta.url)), plans: proposals.map(entry => entry.plan) });
 }

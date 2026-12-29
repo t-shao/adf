@@ -267,7 +267,7 @@ export async function runExperiment(host) {
   try {
     if (!existsSync(format)) writeFileSync(format, version, { flag: 'wx', mode: 0o600, flush: true });
     return await traceOperation('workflow', 'gepa-compiler-prompt', async () => {
-      linkWorkflowRun(host.directory, 'gepa-compiler-prompt');
+      linkWorkflowRun(host.directory, 'experiment');
       const ledger = new Ledger(budget);
       try {
         return await execute(host, ledger);

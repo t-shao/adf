@@ -17,7 +17,7 @@ from workloads import INTERACTIVE, PAIRS, SEEDS, TITLES
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-CLI = [shutil.which("node") or "node", str(REPO / "packages/cli/dist/bin.js")]
+CLI = [shutil.which("node") or "node", str(HERE.parent / "compiler-opt/host.mjs")]
 FLAGS = ["-O3", "-std=c++17"]
 TOPICS = {"histogram": ["histogram", "hot-counters"],
           "matmul": ["matmul", "matrix-product"],
@@ -93,7 +93,7 @@ def memory_policy(root):
     return dict(project=project, directory=str(root / "memory"), allowExport=True,
                 topics=[topic for group in TOPICS.values() for topic in group],
                 sources=[dict(workflow="compiler-opt", role="generate", ports=["report"],
-                              includeCounterexample=True)],
+                              includeCounterexample=True, includeEvaluation=True)],
                 context=dict(includeStrategy=True, metrics=["bins", "columns", "window", "rows", "width"]),
                 strategyMetrics=list(STRATEGIES), limits=dict(entries=8, catalogBytes=4096),
                 hindsight=dict(baseUrl=url, apiKeyEnv="HINDSIGHT_API_KEY", timeoutMs=15000, compareInputs=True,
@@ -135,11 +135,11 @@ def configure(root, model):
                   timeoutMs=300_000, prompt=PROMPT)
 
     def register(name, title, cases, generator, manual=False):
-        template = dict(template="compiler-opt", budget={"maxIterations": 3},
-                        generator=generator, evalSpec=evaluation(compiler, cases))
+        template = dict(template="compiler-opt", revision="v1", budget={"maxIterations": 3}, parameters=dict(
+                        generator=generator, evalSpec=evaluation(compiler, cases)))
         write(root / f"{name}.json", template)
         task = dict(inputs={"source": {"kind": "text", "entry": True, "roles": ["evaluate"]}},
-                    evidence=True, metrics=METRICS, explore=["artifact", "state"],
+                    evidence=True, metrics=METRICS, explore=["artifact"],
                     autonomous=[] if manual else ["generate"], guidance=["generate"])
         owner = dict(trustedExecution=[], debugCredentials={"codex": {"CODEX_HOME": str(home)}},
                      trustedEvaluators=[hashlib.sha256((HERE / "verify.py").read_bytes()).hexdigest()])
@@ -178,15 +178,25 @@ def prepare_validation(root):
     draft = root / "validation-draft.json"
     for case in HOLDOUTS:
         config = json.loads((root / f"{case.family}.json").read_text())
-        original = config["evalSpec"]
+        original = config["parameters"]["evalSpec"]
         tests = json.loads(original["testSet"]["text"])
         compiler = {key: tests[key] for key in ("compiler", "compilerDigest", "version")}
         if original != evaluation(compiler, [item for item in SEEDS + PAIRS
                                             if item.family == case.family]):
             raise RuntimeError("Evaluation changed since registration")
         write(root / f"holdout-{case.key}.json", dict(
-            template="compiler-opt", budget={"maxIterations": 1}, generator=config["generator"],
-            input={"text": case.source}, evalSpec=evaluation(compiler, [case], case.source)))
+            template="compiler-opt", revision="v1", budget={"maxIterations": 1},
+            input={"text": case.source}, parameters=dict(generator=config["parameters"]["generator"],
+            evalSpec=evaluation(compiler, [case], case.source))))
+    def workload_family(case):
+        return f"{case.family}-{case.rows}x{case.width}"
+
+    write(root / "development-inputs.json", {
+        family: [{"text": case.source, "family": workload_family(case)}
+                 for case in SEEDS + PAIRS if case.family == family]
+        for family in TOPICS
+    })
+    write(root / "holdout-families.json", {case.key: workload_family(case) for case in HOLDOUTS})
     write(draft, owner)
     grants = json.loads(subprocess.check_output(
         [CLI[0], HERE / "validation.mjs", "--describe", "--registry", root / "registry.json"]))

@@ -71,7 +71,7 @@ with Client.open(command, info) as cli_client:
     assert len(list((Path(directory) / "runs").iterdir())) == 1
     after = attempts(run_id)
     assert len(after) == 4 and before == after[:2]
-    sha = final["candidate"]["digest"]
+    sha = next(item["ref"]["digest"] for item in final["outputs"] if item["kind"] == "candidate")
     artifact = cli_client.call("workflow.artifact", {"runId": run_id, "digest": sha})
     data = base64.b64decode(artifact["contentBase64"], validate=True)
     verify_blob(data, sha, artifact["byteLength"])

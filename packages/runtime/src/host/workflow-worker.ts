@@ -1,18 +1,29 @@
-import { type ArtifactRef, canonicalJson, computeCanonicalDigest as digest } from '@adf/kernel';
+import {
+  type ArtifactPointer,
+  type ArtifactRef,
+  canonicalJson,
+  computeCanonicalDigest as digest,
+} from '@adf/kernel';
 import { interrupt } from '@langchain/langgraph';
 import { unisolatedFacts } from '../policy.js';
 import type { BlobStore } from '../storage/blob-store.js';
 import type { GuidanceStore } from '../storage/guidance.js';
 import type { ReceiptStore } from '../storage/receipt-store.js';
 import { describeArtifact, pointerKey, taskIdentity } from '../worker/identity.js';
-import type { WorkerPort, WorkerStep } from '../worker/worker-port.js';
-import { compilerProposal } from '../workflow/feedback.js';
-import type { WorkflowWorker } from '../workflow/worker-operations.js';
+import type { SucceededWorkerStep, WorkerPort, WorkerStep } from '../worker/worker-port.js';
 import { RunArchive } from './archive.js';
 import type { MemoryRun } from './memory/run.js';
 import { ExecutionDeclined } from './review.js';
 import { admitsAgentInput, admittedAgent } from './runner-identities.js';
 import { type TaskInput, taskArtifact, taskBindings } from './task-inputs.js';
+
+export interface WorkflowWorker {
+  readonly archive?: RunArchive;
+  executeStep(input: WorkerStep): Promise<SucceededWorkerStep>;
+  resolveArtifact(pointer: ArtifactPointer): Promise<ArtifactRef>;
+  resolveIdentity(identity: string): Promise<ArtifactRef>;
+  recordIdentity(artifact: ArtifactRef): Promise<string>;
+}
 
 export function withGuidance(node: WorkerStep['node']): WorkerStep['node'] {
   const { stdinInputs = [] } = node.config;
@@ -100,8 +111,6 @@ export function workflowWorker(
     throw new Error('Memory and preauthorization require standard deployment');
   const worker: WorkflowWorker = {
     archive,
-    proposal: async (iteration, candidate, node) =>
-      compilerProposal(archive, iteration, candidate, node),
     executeStep: singleSlot(async step => {
       task?.check();
       if (reference) {

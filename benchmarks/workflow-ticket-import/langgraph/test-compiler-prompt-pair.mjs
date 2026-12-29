@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
-import { createCompilerPromptPair } from '../../../packages/runtime/dist/workflow/compiler-prompt-pair.js';
+import { createCompilerPromptPair } from '../../../examples/compiler-opt/prompt-pair.mjs';
 
 const ref = (id, digest = 'a'.repeat(64)) => ({ id, version: 1, digest });
 const directory = mkdtempSync(join(tmpdir(), 'adf-prompt-pair-'));

@@ -18,7 +18,7 @@ const state: WorkflowHostStatus = {
   runId: 'internal-run-id',
   status: 'verified',
   executions: { truncated: false, entries: ['completed'] },
-  candidate: artifact,
+  outputs: [{ kind: 'candidate', ref: artifact }],
 };
 
 async function route(

@@ -14,7 +14,7 @@ import {
   projectDocument,
   type SourcedFeedback,
 } from './evidence.js';
-import { type ArchiveMaterial, checkedMaterial } from './materials.js';
+import { type ArchiveMaterial, checkedMaterial, type RegisteredReplay } from './materials.js';
 import {
   evaluationGrants,
   type FeedbackPolicy,
@@ -59,8 +59,31 @@ function isResolution(value: unknown): value is TransferResolution {
 
 const documentId = (body: string) => createHash('sha256').update(body).digest('hex');
 
+function matchesMaterials(
+  stored: ArchiveMaterial[] | null,
+  materials: readonly ArchiveMaterial[],
+  replay?: RegisteredReplay,
+) {
+  if (canonicalJson(stored) === canonicalJson(materials)) return true;
+  if (!replay || stored?.length !== 1) return false;
+  const { candidate } = replay;
+  const original = materials.find(
+    item =>
+      item.port === candidate.port &&
+      item.attemptId === candidate.attemptId &&
+      item.digest === candidate.digest,
+  );
+  return original !== undefined && canonicalJson(stored[0]) === canonicalJson(original);
+}
+
 function legacySpec(document: FeedbackDocument) {
-  if (document.workflow !== 'compiler-opt' || document.role !== 'generate') return;
+  if (
+    document.contractDigest ||
+    document.trial ||
+    document.workflow !== 'compiler-opt' ||
+    document.role !== 'generate'
+  )
+    return;
   return / EvalSpec ([0-9a-f]{64}), generator envelope [0-9a-f]{64}\.$/.exec(document.fact)?.[1];
 }
 
@@ -228,10 +251,21 @@ export class FeedbackLedger {
   }
 
   /** A development dispatch exposes its input even when the worker never reports a fact. */
-  developmentInput(task: string, source?: string) {
+  developmentInput(
+    task: string | undefined,
+    source: string | undefined,
+    specs: readonly string[] = [],
+  ) {
     this.transaction(() => {
       assertDevelopment(this.db, task, source);
-      this.linkInput(task, source);
+      if (task) this.linkInput(task, source);
+      // Exposure has no feedback document. Reserve a stable, domain-separated identity.
+      for (const spec of new Set(specs)) {
+        assertDevelopment(this.db, task, source, spec);
+        this.db
+          .prepare('INSERT OR IGNORE INTO feedback_eval_specs VALUES (?,?)')
+          .run(digest(['development-eval-spec', spec]), spec);
+      }
     });
   }
 
@@ -262,6 +296,7 @@ export class FeedbackLedger {
         json_extract(body,'$.implementation.evalSpecDigest') IN (SELECT value FROM json_each($specs)) OR
         (workflow='compiler-opt' AND role='generate' AND json_extract(body,'$.kind')='fact'
           AND json_extract(body,'$.attemptId') IS NOT NULL AND json_extract(body,'$.implementation') IS NULL
+          AND json_extract(body,'$.contractDigest') IS NULL AND json_extract(body,'$.trial') IS NULL
           AND EXISTS (SELECT 1 FROM json_each($specs) AS spec
             WHERE instr(json_extract(body,'$.fact'), ' EvalSpec ' || spec.value || ', generator envelope ')>0))
         LIMIT 1`)
@@ -275,6 +310,31 @@ export class FeedbackLedger {
     supersedes?: string,
     materials?: readonly ArchiveMaterial[],
   ): Pick<Retention, 'id' | 'state'> {
+    return this.transaction(() => this.appendEntry(input, provider, supersedes, materials));
+  }
+
+  appendBatch(
+    entries: readonly {
+      input: MemoryObservation;
+      materials?: readonly ArchiveMaterial[];
+      replay?: RegisteredReplay;
+    }[],
+    provider?: string,
+  ) {
+    return this.transaction(() =>
+      entries.map(({ input, materials, replay }) =>
+        this.appendEntry(input, provider, undefined, materials, replay),
+      ),
+    );
+  }
+
+  private appendEntry(
+    input: MemoryObservation,
+    provider?: string,
+    supersedes?: string,
+    materials?: readonly ArchiveMaterial[],
+    replay?: RegisteredReplay,
+  ): Pick<Retention, 'id' | 'state'> {
     const document = projectDocument(this.policy, input, supersedes);
     const spec = document.implementation ? undefined : input.evalSpecDigest;
     const body = canonicalJson(document);
@@ -282,45 +342,59 @@ export class FeedbackLedger {
     const { workflow, role, runId, reportDigest, attemptId } = document;
     const proof = attemptId && input.manifestDigest && digest([id, input.manifestDigest]);
     const event = digest([workflow, role, runId, attemptId ?? reportDigest, supersedes ?? null]);
-    return this.transaction(() => {
-      assertDevelopment(
-        this.db,
-        document.taskDigest,
-        input.sourceDigest,
-        input.evalSpecDigest ?? document.implementation?.evalSpecDigest ?? legacySpec(document),
-      );
-      if (input.sourceDigest && document.taskDigest)
-        this.linkInput(document.taskDigest, input.sourceDigest);
-      const prior = this.db.prepare('SELECT id, state FROM feedback WHERE event=?').get(event);
-      if (prior) {
-        if (prior.id !== id) throw new Error('Conflicting feedback for the same event');
-        // Never backfill an old event from an archive presented on replay.
-        if (proof) {
-          const pinned = this.db.prepare('SELECT proof FROM feedback_manifests WHERE id=?').get(id);
-          if (pinned && pinned.proof !== proof) throw new Error('Conflicting feedback manifest');
-        }
-        if (materials && canonicalJson(this.materials(id)) !== canonicalJson(materials))
-          throw new Error('Conflicting archive materials for the same event');
-        const stored = this.evaluationSpec(id);
-        if (stored !== spec && (stored !== undefined || legacySpec(document) !== spec))
-          throw new Error('Conflicting feedback evaluation specification');
-        return { id, state: prior.state as Retention['state'] };
+    assertDevelopment(
+      this.db,
+      document.taskDigest,
+      input.sourceDigest,
+      input.evalSpecDigest ?? document.implementation?.evalSpecDigest ?? legacySpec(document),
+    );
+    if (input.sourceDigest && document.taskDigest)
+      this.linkInput(document.taskDigest, input.sourceDigest);
+    const prior = this.db.prepare('SELECT id, state FROM feedback WHERE event=?').get(event);
+    if (prior) {
+      const storedId = String(prior.id);
+      // Never backfill an old event from an archive presented on replay.
+      const replayProof =
+        attemptId && input.manifestDigest && digest([storedId, input.manifestDigest]);
+      let pinnedReplay = false;
+      if (replayProof) {
+        const pinned = this.db
+          .prepare('SELECT proof FROM feedback_manifests WHERE id=?')
+          .get(storedId);
+        if (pinned && pinned.proof !== replayProof)
+          throw new Error('Conflicting feedback manifest');
+        pinnedReplay = Boolean(pinned);
       }
-      if (supersedes) this.retire(supersedes, { correction: id });
-      this.db
-        .prepare(`INSERT INTO feedback(id,event,workflow,role,body,provider,state)
+      const compatibility = pinnedReplay ? replay : undefined;
+      if (storedId !== id) {
+        const previousFact = compatibility?.previousFact;
+        if (
+          !previousFact ||
+          documentId(canonicalJson({ ...document, fact: previousFact })) !== storedId
+        )
+          throw new Error('Conflicting feedback for the same event');
+      }
+      if (materials && !matchesMaterials(this.materials(storedId), materials, compatibility))
+        throw new Error('Conflicting archive materials for the same event');
+      const stored = this.evaluationSpec(storedId);
+      if (stored !== spec && (stored !== undefined || legacySpec(document) !== spec))
+        throw new Error('Conflicting feedback evaluation specification');
+      return { id: storedId, state: prior.state as Retention['state'] };
+    }
+    if (supersedes) this.retire(supersedes, { correction: id });
+    this.db
+      .prepare(`INSERT INTO feedback(id,event,workflow,role,body,provider,state)
         VALUES (?,?,?,?,?,?,?)`)
-        .run(id, event, workflow, role, body, provider ?? null, provider ? 'queued' : 'local');
-      if (materials?.length) {
-        const data = canonicalJson(materials);
-        this.db
-          .prepare('INSERT INTO feedback_materials VALUES (?,?,?)')
-          .run(id, data, digest([id, data]));
-      }
-      if (proof) this.db.prepare('INSERT INTO feedback_manifests VALUES (?,?)').run(id, proof);
-      if (spec) this.db.prepare('INSERT INTO feedback_eval_specs VALUES (?,?)').run(id, spec);
-      return { id, state: provider ? 'queued' : 'local' };
-    });
+      .run(id, event, workflow, role, body, provider ?? null, provider ? 'queued' : 'local');
+    if (materials?.length) {
+      const data = canonicalJson(materials);
+      this.db
+        .prepare('INSERT INTO feedback_materials VALUES (?,?,?)')
+        .run(id, data, digest([id, data]));
+    }
+    if (proof) this.db.prepare('INSERT INTO feedback_manifests VALUES (?,?)').run(id, proof);
+    if (spec) this.db.prepare('INSERT INTO feedback_eval_specs VALUES (?,?)').run(id, spec);
+    return { id, state: provider ? 'queued' : 'local' };
   }
 
   /** Optional local copies for authorized Recall, excluded from export and provider documents.

@@ -10,6 +10,7 @@ import type { ValidationPlan } from '../src/improvement/validation.js';
 import { Workbench } from '../src/web/workbench.js';
 import { Workspace } from '../src/workspace.js';
 import { fixture, topics } from './memory-fixture.js';
+import { sampleScope, workflows } from './sample-workflows.js';
 
 it('links feedback only to unique reports, retaining a zero score and ignoring guesses', () => {
   const first = {
@@ -71,7 +72,7 @@ it('[os-agent] limits corrections to a registered role and shows the frozen cont
       registry,
       JSON.stringify({ repair: { config, policy: options.policyPath, runners: options.runners } }),
     );
-    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const workspace = new Workspace(join(root, 'state'), registry, true, workflows);
     const app = new Workbench(workspace, {
       run: false,
       resume: false,
@@ -83,6 +84,7 @@ it('[os-agent] limits corrections to a registered role and shows the frozen cont
     const id = await project.observe({
       role: 'diagnose',
       workflow: 'bug-triage',
+      ...sampleScope(config, options),
       topics,
       partition: 'development',
       reportDigest: digest('result'),
@@ -162,6 +164,7 @@ it('[os-agent] surfaces recent inferences only while their exact sources are act
       project.observe({
         role: 'diagnose',
         workflow: 'bug-triage',
+        ...sampleScope(config, options),
         partition: 'development',
         topics,
         runId: 'private-run',
@@ -175,7 +178,7 @@ it('[os-agent] surfaces recent inferences only while their exact sources are act
       { sources: [first], text: 'Consider the end of input.', uncertainty: 'high' },
       { sources: [first, second], text: 'Check token boundaries.', uncertainty: 'unknown' },
     ]);
-    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const workspace = new Workspace(join(root, 'state'), registry, true, workflows);
     await workspace.write(writer => writer.submit('repair', 'first'));
     await workspace.write(writer => writer.submit('repair', 'next'));
     expect(provider.recall).toHaveBeenCalled();
@@ -238,10 +241,11 @@ async function validationFixture(root: string) {
       registry,
       JSON.stringify({ repair: { config, policy: options.policyPath, runners: options.runners } }),
     );
-    const workspace = new Workspace(join(root, 'state'), registry, true);
+    const workspace = new Workspace(join(root, 'state'), registry, true, workflows);
     const record = {
       role: 'diagnose',
       workflow: 'bug-triage',
+      ...sampleScope(config, options),
       topics,
       partition: 'development' as const,
       reportDigest: digest('result'),
@@ -267,8 +271,8 @@ async function validationFixture(root: string) {
 }
 
 it.each([true, false])(
-  'locks mixed plans across workbench restarts (strict first: %s)',
-  async strictFirst => {
+  'locks competing registered plans across workbench restarts (reversed: %s)',
+  async reverse => {
     const root = mkdtempSync(join(tmpdir(), 'adf-mixed-'));
     const { workspace, grants, project, record, source } = await validationFixture(root);
     try {
@@ -280,7 +284,7 @@ it.each([true, false])(
       });
       let receipt: ReturnType<typeof syntheticPair> | undefined;
       const recover = vi.fn(async () => receipt);
-      function plan(name: string, strict: boolean): ValidationPlan {
+      function plan(name: string, alternate: boolean): ValidationPlan {
         const holdout = syntheticHoldout(name);
         return {
           profile: 'repair',
@@ -290,20 +294,19 @@ it.each([true, false])(
           basis: 'observations',
           summary: 'Check bounds',
           change: { kind: 'prompt', text: 'Check token bounds.' },
-          ...(strict && {
-            hypothesis: {
-              mechanism: 'Check bounds',
-              prediction: 'Reduce cost',
-              guard: 'Retain quality',
-              evidence: [source],
-              asset: { kind: 'prompt', id: 'diagnose-prompt' },
-            },
-            split: {
-              development: [sample('dev', record.taskDigest)],
-              selection: [],
-              final: [sample('final', holdout.taskDigest)],
-            },
-          }),
+
+          hypothesis: {
+            mechanism: alternate ? 'Inspect the boundary' : 'Check bounds',
+            prediction: 'Reduce cost',
+            guard: 'Retain quality',
+            evidence: [source],
+            asset: { kind: 'prompt', id: 'diagnose-prompt' },
+          },
+          split: {
+            development: [sample('dev', record.taskDigest)],
+            selection: [],
+            final: [sample('final', holdout.taskDigest)],
+          },
           async prepare({ target }) {
             return {
               trials: [
@@ -336,11 +339,11 @@ it.each([true, false])(
         if (!('id' in row)) throw new Error(row.reason);
         return { scope, id: row.id };
       }
-      const first = plan('first', strictFirst);
+      const first = plan('first', reverse);
       const one = app(first);
       const original = await request(one);
       await expect(one.validate(original)).rejects.toThrow(/Lost confirmation/);
-      const two = app(plan('second', !strictFirst));
+      const two = app(plan('second', !reverse));
       const alternate = await request(two);
       await expect(two.validate(alternate)).rejects.toThrow(/already reserved/);
       await app(first).validate(original);
@@ -372,7 +375,25 @@ it('holds an exact workbench plan across an interrupted validation and separates
     let calls = 0;
     let closed = 0;
     let committed: ReturnType<typeof syntheticPair> | undefined;
+    const final = (taskDigest: string) => [
+      { family: 'final', taskDigest, sourceDigest: taskDigest },
+    ];
+    const split = {
+      development: [
+        { family: 'development', taskDigest: record.taskDigest, sourceDigest: record.taskDigest },
+      ],
+      selection: [],
+      final: final(syntheticHoldout().taskDigest),
+    };
     const plan: ValidationPlan = {
+      split,
+      hypothesis: {
+        mechanism: 'Check bounds',
+        prediction: 'Correct the token',
+        guard: 'Preserve valid inputs',
+        evidence: [source],
+        asset: { kind: 'prompt', id: 'diagnose-prompt' },
+      },
       profile: 'repair',
       role: 'diagnose',
       revision: digest('fixture'),
@@ -452,14 +473,22 @@ it('holds an exact workbench plan across an interrupted validation and separates
       [{ ...plan.cases[0]!, taskDigest: digest('substituted') }],
     ]) {
       const mismatch = new Workbench(workspace, { ...grants, validate: true }, undefined, [
-        { ...plan, cases },
+        {
+          ...plan,
+          cases,
+          split: { ...split, final: cases.flatMap(item => final(item.taskDigest)) },
+        },
       ]);
       const invalid = (await page(mismatch)).candidates[0]!;
+      if (cases.length > 1) {
+        expect(invalid).toMatchObject({ reason: 'unavailable' });
+        continue;
+      }
       if (!('id' in invalid)) throw new Error('Expected candidate');
       await expect(mismatch.validate({ ...request, id: invalid.id })).rejects.toThrow();
     }
     expect(calls).toBe(0);
-    expect(closed).toBe(2);
+    expect(closed).toBe(1);
     closed = 0;
     const mixed = new Workbench(workspace, { ...grants, validate: true }, undefined, [
       { ...plan, revision: 'invalid' },
@@ -519,6 +548,8 @@ it('holds an exact workbench plan across an interrupted validation and separates
     const next: ValidationPlan = {
       ...plan,
       revision: digest('next'),
+      change: { kind: 'prompt', text: 'Check token bounds at both ends.' },
+      split: { ...split, final: final(fresh.taskDigest) },
       cases: [
         { taskDigest: fresh.taskDigest, gate: { evalSpecDigest: fresh.gate.evalSpecDigest } },
       ],

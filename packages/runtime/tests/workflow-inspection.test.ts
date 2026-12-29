@@ -1,11 +1,14 @@
-import { Command, MemorySaver } from '@langchain/langgraph';
-import { expect, it, vi } from 'vitest';
 import {
-  type BugTriageOperations,
-  createBugTriageGraph,
-  previewBugTriage,
-} from '../src/workflow/bug-triage.js';
-import { previewCompilerOpt } from '../src/workflow/compiler-opt.js';
+  Annotation,
+  Command,
+  END,
+  interrupt,
+  MemorySaver,
+  START,
+  StateGraph,
+} from '@langchain/langgraph';
+import { expect, it, vi } from 'vitest';
+import { stepMetadata } from '../src/workflow/inspection.js';
 
 const config = { configurable: { thread_id: 'inspection-test', checkpoint_ns: '' } };
 const gate = {
@@ -60,14 +63,80 @@ async function pendingReview() {
 
 it('inspects a pre-label review without changing its pending interrupt or replaying prior work', async () => {
   const saver = await pendingReview();
-  const operations: BugTriageOperations = {
-    reproduce: vi.fn(),
-    diagnose: vi.fn(),
-    fix: vi.fn(async () => 'replacement'),
-    verify: async () => 'pass',
+  const operations = {
+    reproduce: vi.fn(() => 'reproduced'),
+    diagnose: vi.fn(() => 'diagnosis'),
+    fix: vi.fn(
+      async (_input: { key: string; iteration: number; diagnosis: string; reproduction: string }) =>
+        'replacement',
+    ),
   };
-  const graph = createBugTriageGraph(operations, saver);
-  const preview = await previewBugTriage();
+  const state = Annotation.Root({
+    runId: Annotation<string>(),
+    source: Annotation<string>(),
+    maxIterations: Annotation<number>(),
+    reproduction: Annotation<string>(),
+    diagnosis: Annotation<string>(),
+    iteration: Annotation<number>(),
+    candidate: Annotation<string>(),
+    outcome: Annotation<string>(),
+  });
+  const step = stepMetadata<typeof state.State>();
+  const definition = new StateGraph(state)
+    .addNode(
+      'reproduce',
+      () => ({ reproduction: operations.reproduce(), iteration: 0 }),
+      step({ worker: 'reproduce' }, ['source'], ['reproduction', 'iteration']),
+    )
+    .addNode(
+      'diagnose',
+      () => ({ diagnosis: operations.diagnose() }),
+      step({ worker: 'diagnose' }, ['reproduction'], ['diagnosis']),
+    )
+    .addNode(
+      'review',
+      ({ runId, diagnosis }) => {
+        const id = JSON.stringify(['adf-bug-triage/v1', runId, 'review', 0]);
+        const answer = interrupt({ id, diagnosis });
+        return { outcome: answer.decision };
+      },
+      step('interrupt', ['runId', 'diagnosis'], ['outcome']),
+    )
+    .addNode(
+      'fix',
+      async ({ runId, iteration, diagnosis, reproduction }) => {
+        const key = JSON.stringify(['adf-bug-triage/v1', runId, 'fix', iteration + 1]);
+        const candidate = await operations.fix({
+          key,
+          iteration: iteration + 1,
+          diagnosis,
+          reproduction,
+        });
+        return { candidate, outcome: 'verified' };
+      },
+      step(
+        { worker: 'fix' },
+        ['runId', 'iteration', 'diagnosis', 'reproduction'],
+        ['candidate', 'outcome'],
+      ),
+    )
+    .addEdge(START, 'reproduce')
+    .addEdge('reproduce', 'diagnose')
+    .addEdge('diagnose', 'review')
+    .addConditionalEdges(
+      'review',
+      ({ outcome }) => (outcome === 'approve' ? 'approved' : 'stopped'),
+      {
+        approved: 'fix',
+        stopped: END,
+      },
+    )
+    .addEdge('fix', END);
+  const graph = definition.compile({ checkpointer: saver });
+  const preview = await definition.compile().getGraphAsync();
+  expect(preview.nodes.review?.metadata).toEqual({
+    adfStep: { kind: 'interrupt', reads: ['runId', 'diagnosis'], writes: ['outcome'] },
+  });
   expect(preview.edges).toEqual((await graph.getGraphAsync()).edges);
   expect(preview.edges).toContainEqual({
     source: 'review',
@@ -97,8 +166,31 @@ it('inspects a pre-label review without changing its pending interrupt or replay
   expect((await graph.getState(config)).next).toEqual([]);
 });
 
-it('names the three distinct compiler selection exits on the native preview', async () => {
-  const graph = await previewCompilerOpt();
+it('exposes named exits and public channel metadata without executing the graph', async () => {
+  const state = Annotation.Root({ choice: Annotation<string>(), result: Annotation<string>() });
+  const step = stepMetadata<typeof state.State>();
+  const generate = vi.fn(() => ({ choice: 'deliver_winner' }));
+  const graph = await new StateGraph(state)
+    .addNode('generate', generate, step({ worker: 'author' }, [], ['choice']))
+    .addNode('select', () => ({}), step('state', ['choice'], []))
+    .addNode('consume', ({ choice }) => ({ result: choice }), step('state', ['choice'], ['result']))
+    .addEdge(START, 'generate')
+    .addEdge('generate', 'select')
+    .addConditionalEdges('select', ({ choice }) => choice, {
+      no_winner: END,
+      next_round: 'generate',
+      deliver_winner: 'consume',
+    })
+    .addEdge('consume', END)
+    .compile()
+    .getGraphAsync();
+  expect(generate).not.toHaveBeenCalled();
+  expect(graph.nodes.generate?.metadata).toEqual({
+    adfStep: { kind: 'worker', role: 'author', reads: [], writes: ['choice'] },
+  });
+  expect(graph.nodes.select?.metadata).toEqual({
+    adfStep: { kind: 'state', reads: ['choice'], writes: [] },
+  });
   const branches = graph.edges.filter(edge => edge.source === 'select' && edge.conditional);
   expect(branches).toHaveLength(3);
   expect(Object.fromEntries(branches.map(edge => [edge.data, edge.target]))).toEqual({

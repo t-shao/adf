@@ -19,17 +19,20 @@ import { computeCanonicalDigest } from '@adf/kernel';
 import { hostPython } from '@adf/runtime';
 import { FileLock, ReceiptStore } from '@adf/runtime/host';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { repairKey } from '../../../examples/bug-triage/graph.mjs';
+import { bugTriageExecutionNodes } from '../../../examples/bug-triage/workflow.mjs';
+import { explorationSubmitter } from '../../../examples/compiler-opt/submitter.mjs';
 import { handle } from '../src/analysis/catalog.js';
 import { baseView } from '../src/analysis/model.js';
 import { saveView } from '../src/analysis/views.js';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
 import type { Dashboard, RunDetail, WorkflowPreview } from '../src/web/contracts.js';
 import { inspectorRequest } from '../src/web/inspector.js';
 import { client } from '../src/web/ui/client.js';
 import { Workbench } from '../src/web/workbench.js';
 import { executeWorkflowHost, WorkflowInspector } from '../src/workflow-host.js';
 import { Workspace } from '../src/workspace.js';
+import { sampleConfig, workflows } from './sample-workflows.js';
 
 const grants = { run: true, decide: true, cancel: true, resume: true };
 const readonly = { run: false, decide: false, cancel: false, resume: false };
@@ -78,7 +81,7 @@ function fixture(barrier = false) {
     verify: { executable: '/bin/test', args: ['-s', '{{input.candidate}}'] },
   };
   const nodes = bugTriageExecutionNodes(workflow, new TemplateAssets({}));
-  writeFileSync(config, JSON.stringify(workflow));
+  writeFileSync(config, JSON.stringify(sampleConfig(workflow)));
   writeFileSync(
     policy,
     JSON.stringify({
@@ -133,7 +136,7 @@ it('serves the compiled browser dependency graph without exposing host modules',
   const built: typeof import('../src/web/inspector.js') = await import(url.href);
   const { workspace, registry } = fixture();
   const { origin } = await serve(
-    new Workbench(new Workspace(workspace, registry, true), readonly),
+    new Workbench(new Workspace(workspace, registry, true, workflows), readonly),
     built.inspectorRequest,
   );
   const files = new Set(['/ui/app.js']);
@@ -146,15 +149,15 @@ it('serves the compiled browser dependency graph without exposing host modules',
       files.add(new URL(specifier!, response.url).pathname);
     }
   }
-  expect(files.has('/templates/presentation.js')).toBe(true);
+  expect(files.has('/labels.js')).toBe(true);
   expect((await fetch(`${origin}/templates/registry.js`)).status).toBe(404);
 });
 
 it('does not initialize a read-only directory or dispatch invalid, stale or unauthorized work', async () => {
   const { root, workspace, registry, policy, config } = fixture();
-  expect(() => new Workspace(workspace, registry, false)).toThrow();
+  expect(() => new Workspace(workspace, registry, false, workflows)).toThrow();
   expect(existsSync(workspace)).toBe(false);
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const host = await serve(new Workbench(state, grants));
   expect((await fetch(host.url)).status).toBe(403);
   expect((await host.post('/learning', {})).status).toBe(405);
@@ -206,7 +209,17 @@ it('does not initialize a read-only directory or dispatch invalid, stale or unau
   expect(JSON.stringify(changed)).not.toContain('private-file');
   writeFileSync(
     config,
-    JSON.stringify({ ...template, fix: { runner: 'codex', executable: 'private-runner' } }),
+    JSON.stringify({
+      ...template,
+      parameters: {
+        ...template.parameters,
+        fix: {
+          runner: 'codex',
+          executable: join(root, 'private-runner'),
+          prompt: 'Repair the input.',
+        },
+      },
+    }),
   );
   expect((await host.dashboard()).presets[0]?.issue).toBe('runner');
   expect(state.runs()).toStrictEqual([]);
@@ -219,7 +232,7 @@ it('does not initialize a read-only directory or dispatch invalid, stale or unau
 
 it('refreshes withdrawn presets in an open workspace before accepting a new run', async () => {
   const { workspace, registry } = fixture();
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const host = new Workbench(state, grants);
   const preset = (await host.dashboard()).presets[0]!;
   writeFileSync(registry, '{}');
@@ -232,7 +245,7 @@ it.each(['config', 'policy', 'registry'] as const)(
   'refuses a %s edit between registration and dispatch',
   async field => {
     const files = fixture();
-    const state = new Workspace(files.workspace, files.registry, true);
+    const state = new Workspace(files.workspace, files.registry, true, workflows);
     const host = new Workbench(state, grants);
     const preset = (await host.dashboard()).presets[0]!;
     // The registration callback runs after the durable receipt is claimed, before any node executes.
@@ -253,7 +266,7 @@ it.each(['config', 'policy', 'registry'] as const)(
 
 it('keeps a registered but uninitialized run visible, without duplicating it after startup fails', async () => {
   const { workspace, registry, config } = fixture();
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const template = JSON.parse(readFileSync(config, 'utf8'));
   writeFileSync(config, JSON.stringify({ ...template, input: { path: 'missing-input' } }));
   const client = await serve(new Workbench(state, grants));
@@ -273,7 +286,7 @@ it('tracks explicit independent reruns across readers without guessing or replay
   const { workspace, registry } = fixture();
   const profiles = JSON.parse(readFileSync(registry, 'utf8'));
   writeFileSync(registry, JSON.stringify({ ...profiles, other: profiles.repair }));
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const app = await serve(new Workbench(state, grants));
   const profile = (await app.dashboard()).presets.find(item => item.name === 'repair')!;
   const original = await state.write(writer => writer.submit('repair', randomUUID()));
@@ -293,7 +306,9 @@ it('tracks explicit independent reruns across readers without guessing or replay
   expect(response.status).toBe(202);
   const { id } = await response.json();
   expect(id).not.toBe(source);
-  const reader = await serve(new Workbench(new Workspace(workspace, registry, false), readonly));
+  const reader = await serve(
+    new Workbench(new Workspace(workspace, registry, false, workflows), readonly),
+  );
   await vi.waitFor(
     async () =>
       expect((await reader.dashboard()).runs.find(run => run.id === id)).toMatchObject({
@@ -321,8 +336,10 @@ it('tracks explicit independent reruns across readers without guessing or replay
 
 it('loads both histories via HTTP for a comparable pair without disclosing artifacts', async () => {
   const { workspace, registry } = fixture();
-  const state = new Workspace(workspace, registry, true);
-  const reader = await serve(new Workbench(new Workspace(workspace, registry, false), readonly));
+  const state = new Workspace(workspace, registry, true, workflows);
+  const reader = await serve(
+    new Workbench(new Workspace(workspace, registry, false, workflows), readonly),
+  );
   const run = async () => {
     const { runId, status } = await state.write(writer => writer.submit('repair', randomUUID()));
     await state.write(writer =>
@@ -338,17 +355,8 @@ it('loads both histories via HTTP for a comparable pair without disclosing artif
   expect(result).not.toHaveProperty('delta');
   expect(result.trends).toHaveLength(2);
   for (const series of result.trends) {
-    expect(series.metrics).toEqual([
-      { key: 'fix', node: 'fix', label: '修复耗时', unit: 'ms' },
-      { key: 'verify', node: 'verify', label: '验证耗时', unit: 'ms' },
-    ]);
-    expect(series.points).toEqual([
-      {
-        round: 1,
-        note: '验证通过',
-        metrics: { fix: expect.any(Number), verify: expect.any(Number) },
-      },
-    ]);
+    expect(series.metrics).toEqual([{ key: 'passed', node: 'verify', label: '验证通过' }]);
+    expect(series.points).toEqual([{ round: 1, metrics: { passed: 1 }, selected: true }]);
   }
   expect(JSON.stringify(result)).not.toMatch(
     /private diagnosis|checkpoint_id|recipe.yaml|outputs|approval/,
@@ -357,7 +365,7 @@ it('loads both histories via HTTP for a comparable pair without disclosing artif
 
 it('resumes a durable decision after interruption without exposing the old approval', async () => {
   const { workspace, registry } = fixture();
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const { runId, status } = await state.write(writer => writer.submit('repair', randomUUID()));
   if (!('approval' in status) || !status.approval?.id) throw new Error('Expected review');
   const { id: approval, value } = status.approval;
@@ -387,7 +395,10 @@ it('resumes a durable decision after interruption without exposing the old appro
     receipts.recordDecision(
       {
         key: runId,
-        inputDigest: computeCanonicalDigest(value),
+        inputDigest: computeCanonicalDigest({
+          ...value,
+          artifact: { role: 'diagnose', key: repairKey({ runId }, 'diagnose'), port: 'diagnosis' },
+        }),
         manifestDigest: computeCanonicalDigest(manifest),
       },
       approval,
@@ -420,17 +431,19 @@ it('resumes a durable decision after interruption without exposing the old appro
   expect((await client.post(`${path}/resume`, {})).status).toBe(200);
   const completed: RunDetail = await (await client.get(`${path}/history`)).json();
   expect(completed.phase).toBe('verified');
-  expect(completed.history?.events.filter(event => event.stage === 'review')).toMatchObject([
-    { result: 'approved', intervalMs: expect.any(Number) },
+  expect(completed.flow?.steps.filter(step => step.nodes.includes('review'))).toMatchObject([
+    { reviewed: true, intervalMs: expect.any(Number) },
   ]);
   expect((await client.post(`${path}/resume`, {})).status).toBe(409);
 }, 10000);
 
 it('shares the stdio ledger, restricts approval and returns only the verified run output', async () => {
   const { workspace, registry, policy } = fixture();
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const host = await serve(new Workbench(state, grants));
-  const reader = await serve(new Workbench(new Workspace(workspace, registry, false), readonly));
+  const reader = await serve(
+    new Workbench(new Workspace(workspace, registry, false, workflows), readonly),
+  );
   const profile = (await host.dashboard()).presets[0]!;
   expect(profile.workflow).toBe('bug-triage');
   expect(profile.bindings).toMatchObject({
@@ -464,10 +477,9 @@ it('shares the stdio ledger, restricts approval and returns only the verified ru
   );
   const view = await read();
   const review = view.review;
-  if (!review || !('diagnosis' in review)) throw new Error('Missing pending diagnosis');
-  const file = `${path}/artifact/${review.diagnosis}`;
-  expect(view.stage).toBe('review');
-  expect(view.history?.events.map(item => item.stage)).toEqual(['reproduce', 'diagnose']);
+  if (!review || !('artifact' in review)) throw new Error('Missing pending diagnosis');
+  const file = `${path}/artifact/${review.artifact}`;
+  expect(view.activity).toBe('确认诊断');
   expect(view.flow).toMatchObject({
     ...previews.find(item => item.id === profile.workflow)!.definition,
     partial: false,
@@ -517,13 +529,7 @@ it('shares the stdio ledger, restricts approval and returns only the verified ru
   const result = await read();
   expect(result.phase).toBe('verified');
   expect(result.history?.partial).toBe(false);
-  expect(result.history?.events.map(item => item.result)).toEqual([
-    'completed',
-    'completed',
-    'approved',
-    'completed',
-    'passed',
-  ]);
+  expect(result.flow?.steps.find(step => step.nodes.includes('review'))?.reviewed).toBe(true);
   expect(result).not.toHaveProperty('review');
   expect(result.flow?.steps.map(step => step.nodes)).toEqual([
     ['__start__'],
@@ -537,11 +543,8 @@ it('shares the stdio ledger, restricts approval and returns only the verified ru
   expect(result.trend?.points).toEqual([
     {
       round: 1,
-      note: '验证通过',
-      metrics: {
-        fix: result.history?.events[3]?.intervalMs,
-        verify: result.history?.events[4]?.intervalMs,
-      },
+      metrics: { passed: 1 },
+      selected: true,
     },
   ]);
   expect(result.outputs).toHaveLength(1);
@@ -563,7 +566,7 @@ it('advances independent stdio processes past a shared barrier and fences a comp
     [
       file('../../../clients/conformance/parallel_runs.py'),
       process.execPath,
-      file('../dist/bin.js'),
+      file('../../../examples/bug-triage/host.mjs'),
       registry,
       workspace,
     ],
@@ -574,7 +577,7 @@ it('advances independent stdio processes past a shared barrier and fences a comp
 
 it('reuses the committed verifier when the host exits before the graph checkpoint', async () => {
   const { registry, workspace } = fixture();
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const result = await state.write(writer => writer.submit('repair', randomUUID()));
   const { owner } = state.binding(result.runId);
   const approval = result.status.approval?.id;
@@ -601,7 +604,7 @@ it('reuses the committed verifier when the host exits before the graph checkpoin
 
 it('keeps named base views and personal copies independent, respects origin and never dispatches a run', async () => {
   const { registry, workspace } = fixture();
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const base = saveView(workspace, baseView);
   const reader = await serve(new Workbench(state, readonly));
   expect((await reader.post('/views', { view: baseView })).status).toBe(405);
@@ -619,7 +622,7 @@ it('keeps named base views and personal copies independent, respects origin and 
 
 it('refreshes only changed rows and falls back to full data after another tab advances', async () => {
   const { workspace, registry } = fixture();
-  const app = new Workbench(new Workspace(workspace, registry, true), readonly);
+  const app = new Workbench(new Workspace(workspace, registry, true, workflows), readonly);
   const { origin, token, dashboard } = await serve(app);
   const first = { id: 'one', title: 'first', phase: 'verified' } as const;
   const second = { ...first, id: 'two' };
@@ -672,7 +675,7 @@ it('refreshes only changed rows and falls back to full data after another tab ad
 
 it('caches closed summaries starting on the first refresh, and invalidates when source records change', async () => {
   const { workspace, registry } = fixture();
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const { runId, status } = await state.write(writer => writer.submit('repair', randomUUID()));
   await state.write(writer => writer.decide(runId, status.approval!.id!, 'reject', randomUUID()));
   const inspect = vi.spyOn(WorkflowInspector.prototype, 'read');
@@ -696,7 +699,7 @@ it('launches built-out explorations or submits externally without registering a 
     registry,
     JSON.stringify({ repair: { config, policy, task: { explore: ['artifact'], evidence: true } } }),
   );
-  const state = new Workspace(workspace, registry, true);
+  const state = new Workspace(workspace, registry, true, workflows);
   const parent = await state.write(writer => writer.submit('repair', 'parent'));
   await state.write(writer =>
     writer.decide(parent.runId, parent.status.approval!.id!, 'approve', 'review'),
@@ -713,7 +716,7 @@ it('launches built-out explorations or submits externally without registering a 
   expect(
     (await external.post(launch, { ...request, guidance: { text: 'not permitted' } })).status,
   ).toBe(400);
-  expect((await external.post(launch, { ...request, mode: 'state' })).status).toBe(409);
+  expect((await external.post(launch, { ...request, mode: 'state' })).status).toBe(400);
   expect((await external.post(launch, { ...request, budget: { rounds: 3 } })).status).toBe(400);
   expect(queued).not.toHaveBeenCalled();
   expect(await (await external.post(launch, request)).json()).toEqual({ queued: true });
@@ -725,9 +728,17 @@ it('launches built-out explorations or submits externally without registering a 
     idempotencyKey: `web/v1/${request.key}`,
   });
   expect(state.runs()).toHaveLength(1);
-  const url = new URL('../dist/web/launch.js', import.meta.url);
-  const { localSubmitter }: typeof import('../src/web/launch.js') = await import(url.href);
-  const local = await serve(new Workbench(state, access, localSubmitter(workspace, registry)));
+  const entry = new URL('../../../examples/autonomous-runs/host.mjs', import.meta.url);
+  const local = await serve(
+    new Workbench(
+      state,
+      access,
+      explorationSubmitter(
+        ['--allow-explore', '--data-dir', workspace, '--registry', registry],
+        entry.href,
+      ),
+    ),
+  );
   const submitted = await local.post(launch, request);
   expect(submitted.status).toBe(202);
   const child = await submitted.json();
@@ -738,7 +749,7 @@ it('launches built-out explorations or submits externally without registering a 
       const row = (await local.dashboard()).runs.find(item => item.id === child.id);
       expect(row).toMatchObject({
         phase: 'waiting_approval',
-        stage: 'review',
+        activity: '确认诊断',
         origin: { mode: 'artifact', parent: handle(parent.runId), round: 1 },
       });
     },
@@ -750,7 +761,7 @@ it('launches built-out explorations or submits externally without registering a 
 
 it('serves registered histories as read-only instances without creating a local binding', async () => {
   const { workspace, registry } = fixture();
-  const state = await Workspace.open(workspace, registry, true);
+  const state = await Workspace.open(workspace, registry, true, workflows);
   const history = {
     key: 'private-reference',
     title: 'Report',

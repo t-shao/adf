@@ -59,9 +59,9 @@ def submit(client, case, mode):
                 report = client.artifact(run, row["attachment"])
                 if b"40/40" not in report:
                     raise RuntimeError("Missing equivalence results")
-        if status.get("consumed"):
+        if status["delivery"]["state"] == "delivered":
             selected = next(item for item in reversed(history["rounds"]) if item["selected"])
-            if selected["candidate"] != status["consumed"]["digest"]:
+            if selected["candidate"] != status["delivery"]["artifact"]:
                 raise RuntimeError("Delivery differs from the verifier-selected candidate")
             client.artifact(run, selected["candidate"])
     print(json.dumps(data, ensure_ascii=False), flush=True)

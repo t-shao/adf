@@ -1,8 +1,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalDigest as digest } from '@adf/kernel';
+import { bugTriageExecutionNodes } from '../../../examples/bug-triage/workflow.mjs';
 import { TemplateAssets } from '../src/templates/assets.js';
-import { bugTriageExecutionNodes } from '../src/templates/bug-triage.js';
+import { sampleConfig, sampleScope, workflows } from './sample-workflows.js';
 
 export const topics = ['parser'];
 export const copy = (input: string, output: string) => ({
@@ -56,8 +57,13 @@ fi
     debugCredentials: { codex: { CODEX_HOME: credentials } },
     memory,
   };
-  writeFileSync(config, JSON.stringify(workflow));
+  writeFileSync(config, JSON.stringify(sampleConfig(workflow)));
   writeFileSync(policyPath, JSON.stringify(policy));
-  const options = { policyPath, runners: { codex: { executable } }, dataDir: join(root, 'run') };
-  return { config, options, policy, workflow };
+  const options = {
+    workflows,
+    policyPath,
+    runners: { codex: { executable } },
+    dataDir: join(root, 'run'),
+  };
+  return { config, options, policy, workflow, scope: sampleScope(config, options) };
 }

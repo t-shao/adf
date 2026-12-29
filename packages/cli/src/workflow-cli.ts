@@ -12,7 +12,6 @@ const usage =
   'adf web --data-dir DIR --policy FILE [--open] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
   'adf web --registry FILE --data-dir DIR [--allow-run] [--allow-views] [--allow-guidance] [--allow-explore] [--allow-memory] [--allow-feedback] [--allow-rsi] [--allow-validate] [--allow-publish] [--allow-resume] [--allow-decisions] [--allow-cancel]\n' +
   'adf serve-stdio --registry FILE --data-dir DIR\n' +
-  'adf run ticket-import --data-dir DIR [--resume] [--parallel-validation]\n' +
   `Agents require --runner-executable ID=ABSOLUTE_PATH.\n`;
 
 export function parseRunnerFlags(flags: readonly string[] = []): RunnerGrants {

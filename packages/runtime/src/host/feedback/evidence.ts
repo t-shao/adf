@@ -98,6 +98,8 @@ export interface TrialLink {
 export interface MemoryObservation extends MemorySelection, Omit<DevelopmentEvidence, 'project'> {
   readonly summary: string;
   readonly trial?: TrialLink;
+  /** Downstream verification of a candidate that consumed this role's work. */
+  readonly upstream?: { readonly recipientAttempt: string; readonly outcome: 'pass' | 'reject' };
   readonly context?: AttemptContext;
   readonly taskDigest?: string;
   /** Local holdout exclusion for an entry resource whose task has other inputs. */
@@ -114,6 +116,7 @@ export type RunFeedback = Pick<
   MemoryObservation,
   | 'context'
   | 'trial'
+  | 'upstream'
   | 'attemptId'
   | 'reportDigest'
   | 'summary'
@@ -217,10 +220,19 @@ export function projectDocument(
     attemptId,
     contractDigest,
     trial,
+    upstream,
   } = input;
   if (
     partition !== 'development' ||
     (contractDigest !== undefined && !isDigest(contractDigest)) ||
+    (upstream !== undefined &&
+      (trial !== undefined ||
+        !contractDigest ||
+        !attemptId ||
+        !taskDigest ||
+        !fields(upstream, ['recipientAttempt', 'outcome']) ||
+        !validText(upstream.recipientAttempt, 160) ||
+        !['pass', 'reject'].includes(upstream.outcome))) ||
     (trial !== undefined &&
       (!contractDigest ||
         !attemptId ||
@@ -266,6 +278,7 @@ export function projectDocument(
     fact,
     ...(contractDigest && { contractDigest }),
     ...(trial && { trial }),
+    ...(upstream && { upstream }),
     ...(context ? { context } : {}),
     ...(implementation === undefined ? {} : { implementation }),
     ...(taskDigest === undefined ? {} : { taskDigest }),
