@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { release } from 'node:os';
+import { release, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   canonicalJson,
   computeCanonicalDigest,
@@ -14,6 +15,15 @@ import { verifyEvalManifest } from './execution/eval-manifest.js';
 import { withWorkerConsent } from './execution/isolation.js';
 import { declaredTopics } from './host/agent-inputs.js';
 import { type MemoryPolicy, memoryPolicy } from './host/memory/policy.js';
+import {
+  type LocalCodexBinding,
+  localCodexCredentials,
+  localCodexNotice,
+  localLoginVersion,
+  localPolicyBinding,
+  maxLocalHours,
+  withLocalConsentLock,
+} from './local-codex.js';
 import {
   type AdapterDebugCredentials,
   agentAdapter,
@@ -107,9 +117,10 @@ export const unisolatedNotice =
   'ADF unisolated: Agent and Candidate commands run with the Driver OS user and no OS isolation. Every credential, file and service reachable by that user is exposed to model output, and results are never isolation evidence. Use a dedicated non-root account and an exclusive data directory. ' +
   'Use private development materials only in a dedicated trusted environment. For your own materials, confirm you hold the rights for the intended use. For organizational or third-party materials, obtain the required authorization. This consent grants no data access or transfer rights. Obtain separate permission for executors, models, endpoints, devices, data transfers, archiving and retention.';
 
-/** Digest of the consent text above; a consent file must name this exact version. */
-export function unisolatedRiskTextVersion(): string {
-  return createHash('sha256').update(unisolatedNotice).digest('hex');
+/** A local login and a dedicated deployment have separate risk notices. */
+export function unisolatedRiskTextVersion(login?: 'current-user'): string {
+  const notice = login === 'current-user' ? localCodexNotice : unisolatedNotice;
+  return createHash('sha256').update(notice).digest('hex');
 }
 
 /** Binds a consent file to this platform, kernel and machine identity. */
@@ -127,6 +138,8 @@ export function unisolatedHostFingerprint(): string {
 
 /** Owner-signed consent for execution without OS isolation. */
 export interface UnisolatedDeployment {
+  /** Binds a local login grant to the owner, directory and reviewed policy bytes. */
+  readonly localCodex?: LocalCodexBinding;
   readonly scope: readonly ('agent' | 'candidate')[];
   readonly operator: string;
   readonly riskTextVersion: string;
@@ -136,6 +149,7 @@ export interface UnisolatedDeployment {
 }
 
 const consentKeys = [
+  'localCodex',
   'scope',
   'operator',
   'riskTextVersion',
@@ -201,7 +215,23 @@ function readUnisolatedConsent(policyPath: string, source: string): UnisolatedDe
   if (typeof operator !== 'string' || operator.trim().length === 0 || operator.length > 200) {
     return refuse('operator must be a non-empty string of at most 200 characters');
   }
-  if (parsed.riskTextVersion !== unisolatedRiskTextVersion()) {
+  let local: LocalCodexBinding | undefined;
+  if (parsed.localCodex !== undefined) {
+    const binding = parsed.localCodex;
+    if (
+      scope.length !== 1 ||
+      scope[0] !== 'agent' ||
+      operator !== userInfo().username ||
+      !record(binding) ||
+      Object.keys(binding).length !== 2 ||
+      binding.policy !== localPolicyBinding(policyPath, source) ||
+      !isDigest(binding.login)
+    ) {
+      return refuse('local Codex grant does not match this owner, scope or policy');
+    }
+    local = Object.freeze({ policy: binding.policy, login: binding.login });
+  }
+  if (parsed.riskTextVersion !== unisolatedRiskTextVersion(local ? 'current-user' : undefined)) {
     return refuse('riskTextVersion does not match the current risk text');
   }
   if (parsed.hostFingerprint !== unisolatedHostFingerprint()) {
@@ -214,7 +244,10 @@ function readUnisolatedConsent(policyPath: string, source: string): UnisolatedDe
     Date.parse(acceptedAt) >= Date.parse(expiresAt)
   )
     return refuse('expected acceptedAt < expiresAt in UTC');
+  if (local && Date.parse(expiresAt) - Date.parse(acceptedAt) > maxLocalHours * 3600000)
+    return refuse('local Codex grant exceeds maximum lifetime');
   return Object.freeze({
+    ...(local && { localCodex: local }),
     scope: Object.freeze(scope as ('agent' | 'candidate')[]),
     operator,
     riskTextVersion: parsed.riskTextVersion,
@@ -336,15 +369,11 @@ export function deploymentOf(policy: HostPolicy): 'standard' | Deployment {
   return 'standard';
 }
 
-/** Bind the policy to the exact file text. Only inspection and cancellation may outlive consent. */
-export function loadHostPolicy(
-  path: string,
-  action?: 'status' | 'cancel',
-): HostPolicy & { readonly sourceDigest: string } {
+function readPolicy(path: string, privateOnly = false) {
   let source: string;
   let raw: unknown;
   try {
-    source = readFileSync(path, 'utf8');
+    source = privateOnly ? ownerFile(path, 1024 * 1024) : readFileSync(path, 'utf8');
     raw = JSON.parse(source);
   } catch {
     throw new Error('Unable to read host policy JSON');
@@ -381,12 +410,90 @@ export function loadHostPolicy(
     throw new Error('Invalid host execution policy');
   }
   const rules: readonly TrustedNode[] = raw.trustedExecution;
+  return { source, raw, rules };
+}
+
+/** Serialize owner file changes with dispatch. Revocation needs neither a live login nor the original policy text. */
+export function updateLocalConsent(
+  path: string,
+  action: LocalCodexBinding | 'revoke',
+  persist: () => void,
+) {
+  const consent = join(dirname(path), 'consent.json');
+  ownerFile(action === 'revoke' ? consent : path, action === 'revoke' ? 8192 : 1024 * 1024);
+  withLocalConsentLock(path, () => {
+    if (action === 'revoke') {
+      const grant: unknown = JSON.parse(ownerFile(consent, 8192));
+      if (!record(grant) || !record(grant.localCodex) || grant.operator !== userInfo().username)
+        throw new Error('No matching local Codex grant in this directory');
+    } else {
+      const { binding, stableAt } = inspectLocalCodex(path);
+      if (
+        stableAt > Date.now() ||
+        action.policy !== binding.policy ||
+        action.login !== binding.login
+      )
+        throw new Error('Local Codex authorization changed during confirmation');
+    }
+    persist();
+  });
+}
+
+// A local login may supply the final message only. Never collect arbitrary workspace paths.
+function localCodexNode(node: ExecStepNode) {
+  const { outputSpecs, sandbox } = node.config;
+  return (
+    node.runner.id === 'codex' &&
+    sandbox === 'read-only' &&
+    record(outputSpecs) &&
+    Object.values(outputSpecs).every(spec => record(spec) && spec.fromLastMessage === true)
+  );
+}
+
+function inspectLocalCodex(path: string) {
+  const { source, raw, rules } = readPolicy(path, true);
+  if (
+    raw.deployment !== 'unisolated' ||
+    !rules.some(rule => rule.runner.id === 'codex' && agentAdapter(rule.runner))
+  ) {
+    throw new Error('Expected an unisolated policy with an explicitly approved Codex node');
+  }
+  const { codex } = localCodexCredentials(raw.debugCredentials);
+  const login = localLoginVersion(path, codex.CODEX_HOME);
+  return {
+    home: codex.CODEX_HOME,
+    proxy: codex.HTTPS_PROXY,
+    stableAt: login.stableAt,
+    binding: { policy: localPolicyBinding(path, source), login: login.digest },
+  };
+}
+
+/** Only present a stable version for review. Do not open the login file or delay normal runs. */
+export async function prepareLocalCodex(path: string) {
+  const initial = inspectLocalCodex(path);
+  const wait = initial.stableAt - Date.now();
+  if (wait <= 0) return initial;
+  if (wait <= 1001) {
+    await delay(wait + 1);
+    const current = inspectLocalCodex(path);
+    if (current.stableAt <= Date.now()) return current;
+  }
+  throw new Error('Login file has not stabilized. Retry after updates finish.');
+}
+
+/** Bind the policy to the exact file text. Only inspection and cancellation may outlive consent. */
+export function loadHostPolicy(
+  path: string,
+  action?: 'status' | 'cancel',
+): HostPolicy & { readonly sourceDigest: string } {
+  const { source, raw, rules } = readPolicy(path);
   const evaluators = raw.trustedEvaluators as readonly string[] | undefined;
-  const debugCredentials = readCredentials(raw.debugCredentials);
   const memory = raw.memory === undefined ? undefined : memoryPolicy(raw.memory);
   const policyPath = resolve(path);
   const unisolated =
     raw.deployment === 'unisolated' ? readUnisolatedConsent(policyPath, source) : undefined;
+  const local = unisolated?.localCodex ? localCodexCredentials(raw.debugCredentials) : undefined;
+  const debugCredentials = local ?? readCredentials(raw.debugCredentials);
   const allowsExecutionNode = (node: ExecStepNode, blobs: BlobStore | undefined): boolean => {
     if (node.runner.id === 'builtin:router' && node.runner.version === 1) return true;
     if (!trustedNode(node, rules)) return false;
@@ -395,6 +502,7 @@ export function loadHostPolicy(
       if (
         agentAdapter(node.runner) &&
         (!unisolated.scope.includes('agent') ||
+          (local && !localCodexNode(node)) ||
           node.config.browserLogin ||
           node.config.loginProfile ||
           node.config.archiveSession)
@@ -457,16 +565,27 @@ export function loadHostPolicy(
       const now = Date.now();
       if (now < Date.parse(unisolated.acceptedAt) || now >= Date.parse(unisolated.expiresAt))
         throw new Error('Unisolated consent expired or not yet active');
+      if (local) {
+        const login = localLoginVersion(policyPath, local.codex.CODEX_HOME);
+        if (
+          login.digest !== unisolated.localCodex?.login ||
+          login.stableAt > Date.parse(unisolated.acceptedAt)
+        )
+          throw new Error('Local Codex login changed. Review a new policy directory.');
+      }
     };
     if (action !== 'status' && action !== 'cancel') active();
     Object.freeze(loaded);
-    consentChecks.set(loaded, () => {
-      active();
-      if (
-        computeCanonicalDigest(readUnisolatedConsent(policyPath, source)) !==
-        computeCanonicalDigest(unisolated)
-      )
-        throw new Error('Unisolated consent changed');
+    consentChecks.set(loaded, {
+      ...(local && { localPolicy: policyPath }),
+      validate() {
+        if (
+          computeCanonicalDigest(readUnisolatedConsent(policyPath, source)) !==
+          computeCanonicalDigest(unisolated)
+        )
+          throw new Error('Unisolated consent changed');
+        active();
+      },
     });
   }
   return loaded;
@@ -474,17 +593,20 @@ export function loadHostPolicy(
 
 // Only a loaded policy can select this deployment. Copies of its public facts
 // (including archived consent) cannot authorize a worker.
-const consentChecks = new WeakMap<HostPolicy, () => void>();
+const consentChecks = new WeakMap<HostPolicy, { validate(): void; localPolicy?: string }>();
 
 export function withWorkerDeployment<T>(policy: HostPolicy, dataDir: string, work: () => T): T {
   if (!policy.unisolated) return withWorkerConsent(undefined, work);
-  const validate = consentChecks.get(policy);
-  if (!validate) throw new Error('Missing owner consent');
+  const consent = consentChecks.get(policy);
+  if (!consent) throw new Error('Missing owner consent');
   const check = () => {
-    validate();
+    consent.validate();
     pinDeployment(policy, dataDir);
   };
-  return withWorkerConsent({ selection: policy.unisolated, check }, work);
+  return withWorkerConsent(
+    { selection: policy.unisolated, check, localPolicy: consent.localPolicy },
+    work,
+  );
 }
 
 /** Existing standard v1 directories have no separate deployment record. */

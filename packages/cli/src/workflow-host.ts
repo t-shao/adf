@@ -6,6 +6,7 @@ import {
   createHostCompiler,
   createLocalWorker,
   type GraphAction,
+  localCodexNotice,
   ReceiptStore,
   RunArchive,
   readMemoryActivity,
@@ -182,7 +183,7 @@ async function performWorkflow(request: WorkflowHostRequest, inspect?: Inspectio
     const runMetadata = (terminal = false, archive?: RunArchive) => ({
       ...(policy.unisolated && {
         ...unisolatedFacts,
-        notice: unisolatedNotice,
+        notice: policy.unisolated.localCodex ? localCodexNotice : unisolatedNotice,
         scope: policy.unisolated.scope,
         expiresAt: policy.unisolated.expiresAt,
       }),

@@ -6,6 +6,8 @@
 
 第一次使用可从[本机审批示例](quickstart.md)或[外部工作流指南](../guides/external-workflows.md)开始。默认 `adf`（`node packages/cli/dist/bin.js`）不包含内置业务工作流，运行任何流程都需要使用[所有者登记了图的启动程序](#登记本机适配器)（例如 `node examples/bug-triage/host.mjs`、`node examples/compiler-opt/host.mjs` 或 `node examples/registered-workflow/host.mjs`）。[工单脚本](../../examples/ticket-import/README.md)使用独立的 `--resume` 参数。
 
+若本机无法提供标准隔离，只运行受信的只读 Codex 任务时，可以按[本机一次授权](../engineering/unisolated-deployment.md#本机-codex-一次授权)准备私有策略。首次执行 `adf authorize --policy FILE`，同一宿主、账户、策略和登录文件版本可在有效期内复用。每次 Agent 执行仍需审批。用 `adf authorize --policy FILE --revoke` 撤销后续派发。
+
 先准备模板与独立的宿主策略。下例假设使用 Shell 节点，`state` 路径尚不存在。宿主会在已有父目录下创建仅当前用户可访问的运行目录。
 
 ```sh

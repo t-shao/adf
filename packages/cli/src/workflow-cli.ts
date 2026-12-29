@@ -5,6 +5,7 @@ import { executeWorkflowHost } from './workflow-host.js';
 import { WorkflowRegistry } from './workflows/registry.js';
 
 const usage =
+  'adf authorize --policy FILE [--hours N | --revoke]\n' +
   'adf run --config FILE --data-dir DIR --policy FILE [--run-id ID]\n' +
   'adf status|resume|cancel --data-dir DIR --policy FILE\n' +
   'adf decide --data-dir DIR --policy FILE --approval ID --outcome approve|reject\n' +
