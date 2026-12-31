@@ -104,4 +104,4 @@ pnpm test         # 强制双隔离预检通过后执行全量门禁与回归测
 
 - [场景协作与排查手册](docs/architecture/scenarios.md) · [源码与扩展参考](docs/architecture/implementation.md) · [编码规范](docs/engineering/coding-standards.md)
 - [Run Archive 设计](docs/design/run-archive.md) · [自主运行工程说明](docs/engineering/autonomous-runs.md) · [OTel 时间线](docs/engineering/tracing.md)
-- [编译器 GEPA 基准](benchmarks/gepa-compiler-prompt/README.md) · [Memory 与 RSI 实验记录](benchmarks/memory-hindsight/README.md) · [离线试验边界](docs/design/workflow-rsi.md#离线试验边界)
+- [编译器 GEPA 基准](benchmarks/gepa-compiler-prompt/README.md) · [外部优化器 RSI 对照](benchmarks/rsi-optimizer-study/README.md) · [Memory 与 RSI 实验记录](benchmarks/memory-hindsight/README.md) · [离线试验边界](docs/design/workflow-rsi.md#离线试验边界)
