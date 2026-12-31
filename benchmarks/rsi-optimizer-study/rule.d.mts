@@ -1,6 +1,7 @@
 import type { ArtifactRef, ExecStepNode } from '../../packages/kernel/dist/index.js';
 import type {
   BlobStore,
+  BoundRun,
   Holdout,
   HoldoutPair,
   HoldoutSource,
@@ -20,8 +21,8 @@ export function prepareRuleCompilerHoldout(input: {
     readonly archive?: Pick<NonNullable<WorkflowWorker['archive']>, 'deployment'>;
   };
   blobs: BlobStore;
-  checkpointer: object;
-  memory?: { readonly readOnly: boolean };
+  checkpointer: BoundRun['checkpointer'];
+  memory?: BoundRun['memory'];
   controlsDigest: string;
   source: ArtifactRef;
   nodes: Record<'prepareBaseline' | 'generate' | 'evaluate' | 'consumeWinner', ExecStepNode>;

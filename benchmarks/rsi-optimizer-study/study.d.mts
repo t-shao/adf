@@ -37,6 +37,10 @@ export class StudyLedger {
   close(): void;
   read(name: string): unknown;
   freeze(name: string, value: unknown): void;
+  recordElapsed(ms: number): void;
+  elapsedMs(): number;
+  recordSearchRestart(): void;
+  searchRestarts(): number;
   spent(): Budget;
   cached<T>(prompt: string, taskDigest: string): T | undefined;
   evaluate<T>(prompt: string, taskDigest: string, run: (slot: number) => Promise<T>): Promise<T>;

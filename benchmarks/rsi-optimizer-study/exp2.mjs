@@ -69,6 +69,8 @@ export function summarizeExp2(armReports) {
       arm,
       status,
       verdict: verdict ?? null,
+      searchRestarts: report.searchRestarts,
+      searchRestarted: report.searchRestarted,
       budgetSpent,
       elapsedMs,
       development: { baseline: development[0], selected, candidates: development.slice(1) },
@@ -165,14 +167,15 @@ function percent(rate) {
 
 function markdown({ arms }) {
   const rows = [
-    '| 臂 | 状态 / 裁决 | 开发 / 反思 | 秒 | 开发基线 | 开发入选 | 连续 / 多区段字节 | 误伤率 | 终测基线 | 终测提案 | 双通过 | 几何均比 | 最差变化 |',
-    '| --- | --- | --- | ---: | --- | --- | --- | ---: | --- | --- | ---: | ---: | ---: |',
+    '| 臂 | 状态 / 裁决 | 搜索重启 | 开发 / 反思 | 秒 | 开发基线 | 开发入选 | 连续 / 多区段字节 | 误伤率 | 终测基线 | 终测提案 | 双通过 | 几何均比 | 最差变化 |',
+    '| --- | --- | ---: | --- | ---: | --- | --- | --- | ---: | --- | --- | ---: | ---: | ---: |',
   ];
   const dev = row => (row ? `${row.passed}/${row.total} · ${row.mean?.toFixed(2) ?? '—'}` : '—');
   for (const {
     arm,
     status,
     verdict,
+    searchRestarts,
     budgetSpent,
     elapsedMs,
     development,
@@ -185,6 +188,7 @@ function markdown({ arms }) {
     const values = [
       arm,
       verdict ? `${status} / ${verdict}` : status,
+      searchRestarts,
       `${budgetSpent.dev}/${budgetSpent.reflect}`,
       (elapsedMs / 1000).toFixed(1),
       dev(development.baseline),

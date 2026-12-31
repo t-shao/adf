@@ -172,6 +172,12 @@ export class StudyLedger {
       this.db.exec(`
         PRAGMA synchronous = FULL;
         CREATE TABLE IF NOT EXISTS frozen (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS run_stats (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          elapsedMs INTEGER NOT NULL DEFAULT 0,
+          searchRestarts INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT OR IGNORE INTO run_stats(id) VALUES (1);
         CREATE TABLE IF NOT EXISTS charges (
           slot INTEGER PRIMARY KEY, kind TEXT NOT NULL, promptDigest TEXT, taskDigest TEXT, result TEXT
         );
@@ -210,6 +216,23 @@ export class StudyLedger {
       encoded,
       `Frozen study changed: ${name}`,
     );
+  }
+
+  recordElapsed(ms) {
+    assert(Number.isSafeInteger(ms) && ms >= 0, 'Invalid elapsed time');
+    this.db.prepare('UPDATE run_stats SET elapsedMs = elapsedMs + ?').run(ms);
+  }
+
+  elapsedMs() {
+    return this.db.prepare('SELECT elapsedMs FROM run_stats').get().elapsedMs;
+  }
+
+  recordSearchRestart() {
+    this.db.exec('UPDATE run_stats SET searchRestarts = searchRestarts + 1');
+  }
+
+  searchRestarts() {
+    return this.db.prepare('SELECT searchRestarts FROM run_stats').get().searchRestarts;
   }
 
   spent() {

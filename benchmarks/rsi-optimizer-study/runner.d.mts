@@ -48,6 +48,8 @@ export interface StudyHost {
 
 export type StudyReport = {
   arm: StudyHost['arm'];
+  searchRestarts: number;
+  searchRestarted: boolean;
   budgetSpent: Budget;
   editTelemetry: ReturnType<typeof summarizeEditTelemetry> & {
     entries: ReturnType<StudyLedger['telemetry']>;

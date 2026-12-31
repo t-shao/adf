@@ -153,6 +153,8 @@ node benchmarks/rsi-optimizer-study/exp2.mjs \
 
 ## Exp-2.1 本机三轮实测记录与结论
 
+此前归档的 Exp-2.1 `r3/B3` 耗时 `1788.4s` 仅计入超时后的续跑段，表中 B3 总耗时也沿用这一口径。后续运行会累计中断前和续跑段的耗时。
+
 2026 年 12 月，同台 Apple Silicon macOS ARM64 宿主、Apple Clang 21.0.0（`-O3 -std=c++17`）、Agent 与 Candidate 均启用 Seatbelt、`codex-cli 0.174.0`（`gpt-6.2-sol`）、`gepa==0.1.4`。使用 `--arms B1-GEPA,B2,B3 --replicates 3 --gate workflow-rule`，共完成 9 组独立实验（累计 180 次开发评测、27 次反思、20 组跨族双臂终测；第 3 轮 B3 在第 17 开发槽遇到一次 `codex_process_timeout` 后，原样重跑命令复用前 8 组报告并无损续完收尾）。
 
 | 臂 | 轮数 | 提名率 | 通过 `WorkflowRule` 评审 | 入选序号 | 总预算（开发 / 反思） | 总耗时 | 严格 2048 准入 / 误伤率 | 终测基线通过 | 终测提案通过 | 净增 | 双通过数 | 几何均比 | 最差变化 |

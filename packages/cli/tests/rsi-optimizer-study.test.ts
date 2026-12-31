@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   type ArtifactRef,
   computeCanonicalDigest as digest,
@@ -16,6 +18,10 @@ import {
   summarizeExp2,
   summarizeReplicates,
 } from '../../../benchmarks/rsi-optimizer-study/exp2.mjs';
+import {
+  buildReflectionPrompt,
+  searchPolicyDigest,
+} from '../../../benchmarks/rsi-optimizer-study/live.mjs';
 import {
   classifyEditBudget,
   contiguousEditBytes,
@@ -230,6 +236,53 @@ it('allocates both GEPA cohorts exclusively to development and rejects cross-par
   expect(() => buildStudySplit({ selection: ['matmul-128'] })).toThrow();
 });
 
+it('keeps final tasks out of both reflection formats after swapping partitions', () => {
+  const { devFeedback } = buildStudySplit({
+    devFeedback: ['boxfilter-5', 'conv1d-5'],
+    final: ['histogram-64', 'matmul-64'],
+  });
+  const feedback = devFeedback.map(taskId => ({ taskId, diagnostics: 'Check bounds' }));
+  const input = {
+    candidate: { prompt: baselinePrompt },
+    feedback: { prompt: feedback },
+    finalSummary: marker,
+  };
+  for (const prompt of [
+    buildReflectionPrompt(input),
+    buildReflectionPrompt(JSON.stringify(feedback)),
+  ]) {
+    expect(prompt).toContain('boxfilter-5');
+    expect(prompt).toContain('conv1d-5');
+    expect(prompt).not.toMatch(/histogram|matmul|bit 7|byte >> 2|0x8080/i);
+    expect(prompt).not.toContain(marker);
+  }
+});
+
+it('pins the search policy across ledger reopen and rejects changed guardrails', () => {
+  const searchPolicy = searchPolicyDigest();
+  expect(searchPolicy).toMatch(/^[0-9a-f]{64}$/);
+  expect(searchPolicyDigest()).toBe(searchPolicy);
+  ledger.freeze('live', { searchPolicyDigest: searchPolicy });
+  ledger.close();
+  ledger = openLedger();
+  ledger.freeze('live', { searchPolicyDigest: searchPolicyDigest() });
+  const changed = searchPolicyDigest('Revise the entire prompt.');
+  expect(changed).not.toBe(searchPolicy);
+  expect(() => ledger.freeze('live', { searchPolicyDigest: changed })).toThrow(
+    /Frozen study changed/,
+  );
+});
+
+it('accumulates interrupted and resumed elapsed time across ledger opens', () => {
+  expect(ledger.elapsedMs()).toBe(0);
+  ledger.recordElapsed(1234);
+  ledger.close();
+  ledger = openLedger();
+  ledger.recordElapsed(567);
+  expect(ledger.elapsedMs()).toBe(1801);
+  expect(() => ledger.recordElapsed(-1)).toThrow();
+});
+
 it('durably charges failed attempts and reuses only the same prompt and task', async () => {
   expect(openLedger).toThrow();
   const tasks = buildStudySplit().split.development;
@@ -313,6 +366,46 @@ it.each(['B1', 'B2', 'B3'] as const)(
   },
 );
 
+it.each(['B1', 'B2'] as const)(
+  'resumes the first %s proposal before any new reflection',
+  async arm => {
+    const host = fixture(arm);
+    const tasks = buildStudySplit(splitOptions).development;
+    const evaluate = ledger.evaluate.bind(ledger);
+    vi.spyOn(ledger, 'evaluate').mockImplementation(async (prompt, taskDigest, run) => {
+      const result = await evaluate(prompt, taskDigest, run);
+      if (prompt === candidate) throw new Error('interrupted after first cached task');
+      return result;
+    });
+    host.reflect = vi.fn(async () => 'Later candidate').mockResolvedValueOnce(candidate);
+    await expect(runRsiOptimizerStudy(host)).rejects.toThrow('interrupted after first cached task');
+    expect(ledger.spent()).toEqual({ dev: 7, reflect: 1 });
+    expect(ledger.cached(candidate, tasks[0]!.taskDigest)).toBeDefined();
+    ledger.close();
+    ledger = openLedger();
+    const report = await runRsiOptimizerStudy({ ...host, ledger });
+    const rounds = arm === 'B1' ? 1 : 2;
+    expect(report).toMatchObject({
+      verdict: 'requires_owner_review',
+      sequence: 1,
+      budgetSpent: { dev: 6 * (rounds + 1), reflect: rounds },
+      searchRestarts: 0,
+      searchRestarted: false,
+    });
+    expect(host.reflect).toHaveBeenCalledTimes(rounds);
+    expect(host.run).toHaveBeenCalledTimes(2);
+    const calls = vi.mocked(host.evaluate).mock.calls;
+    expect(calls.slice(7, 12).map(([prompt, task]) => [prompt, task])).toEqual(
+      tasks.slice(1).map(task => [candidate, task.taskId]),
+    );
+    if (arm === 'B2') {
+      expect(vi.mocked(host.reflect!).mock.invocationCallOrder[1]).toBeGreaterThan(
+        vi.mocked(host.evaluate).mock.invocationCallOrder[11]!,
+      );
+    }
+  },
+);
+
 it('completes the baseline and GEPA winner before earlier proposals on a tight budget', async () => {
   const host = fixture('B3');
   const early = 'Early proposal';
@@ -352,6 +445,8 @@ it('summarizes paired speedups separately from each side’s pass rate', () => {
     sequence: 1,
     budgetSpent: { dev: 24, reflect: 4 },
     elapsedMs: 1234,
+    searchRestarts: 1,
+    searchRestarted: true,
     editTelemetry: { entries: [], ...summarizeEditTelemetry([]) },
     developmentResults: [
       { sequence: 0, scores: { a: 2, b: 0 }, hardPassed: { a: true, b: false } },
@@ -377,6 +472,7 @@ it('summarizes paired speedups separately from each side’s pass rate', () => {
       finalResults: [],
     },
   ]).arms;
+  expect(summary).toMatchObject({ searchRestarts: 1, searchRestarted: true });
   expect(summary?.development.baseline).toMatchObject({ passRate: 0.5, mean: 1 });
   expect(summary?.development.selected).toMatchObject({ passRate: 1, mean: 2.5 });
   expect(summary?.final).toMatchObject({
@@ -710,6 +806,53 @@ function ruleFixture(arm: StudyHost['arm'], outcomes: readonly (readonly [Outcom
 }
 
 const repaired = ['correctness_failed', 2] as const;
+it('classifies harness exits at every phase and rejects a crashed baseline under WorkflowRule', async () => {
+  const verifier = fileURLToPath(
+    new URL('../../../benchmarks/rsi-optimizer-study/verify.py', import.meta.url),
+  );
+  const script = `
+import json, runpy, sys
+from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import patch
+
+compare = runpy.run_path(sys.argv[1])["compare"]
+success = CompletedProcess([], 0, b"42\\n")
+def classify(phase, code):
+    def execute(folder, *args, diagnostic=False):
+        if folder.name == "proposal":
+            calls.append(args)
+            if len(calls) == phase:
+                return CompletedProcess([], code, b"")
+        return success
+
+    calls = []
+    def build(name, *args):
+        return Path(name), success
+
+    with patch.dict(compare.__globals__, build=build, execute=execute):
+        report, detail = compare({}, {"rows": 1, "width": 1}, b"", b"", [])
+    if code != 1:
+        assert report["summary"] == "execution_aborted"
+        assert "execution_aborted" in detail and str(code) in detail
+    return report["failureCategory"]
+
+print(json.dumps([[classify(phase, code) for code in (139, -11, 2, 42, 1)] for phase in (1, 2, 3)]))
+`;
+  const categories = JSON.parse(
+    execFileSync(python ?? 'python3', ['-B', '-c', script, verifier], { encoding: 'utf8' }),
+  );
+  const expected = [...Array(4).fill('other'), 'correctness_failed'];
+  expect(categories).toEqual([expected, expected, expected]);
+  expect(createCompilerWorkflowRule().allowFailedBaseline).toBe(true);
+  const host = ruleFixture('B1', [[categories[0][0], 2]]);
+  const report = await runRsiOptimizerStudy(host);
+  if (report.verdict !== 'reject') throw new Error(report.verdict);
+  expect(project.rsi.inspect(report.reviewId)).toMatchObject({
+    results: [{ reason: 'baseline_hard_gate_failed' }],
+  });
+});
+
 it.each([
   [
     'repaired_without_regression',
@@ -780,6 +923,38 @@ it.each([
   },
 );
 
+it('reports a fresh B3 search after interruption and reuses completed evaluations', async () => {
+  const host = fixture('B3');
+  host.searchDriver = vi.fn(async (config, callbacks) => {
+    const task = config.devFeedback[0]!;
+    const feedback = await callbacks.evaluate(baselinePrompt, task);
+    if (config.reflectionRemaining === 2) {
+      callbacks.proposal(await callbacks.reflect(feedback));
+      await callbacks.evaluate(candidate, task);
+      throw new Error('interrupted after first reflection');
+    }
+    expect(config.reflectionRemaining).toBe(1);
+    await callbacks.evaluate(candidate, task);
+    return { gepaBest: { prompt: candidate } };
+  });
+  await expect(runRsiOptimizerStudy(host)).rejects.toThrow('interrupted after first reflection');
+  expect(ledger.spent()).toEqual({ dev: 2, reflect: 1 });
+  ledger.close();
+  ledger = openLedger();
+  const report = await runRsiOptimizerStudy({ ...host, ledger });
+  expect(report).toMatchObject({
+    verdict: 'requires_owner_review',
+    sequence: 1,
+    searchRestarts: 1,
+    searchRestarted: true,
+    budgetSpent: { dev: 12, reflect: 1 },
+  });
+  expect(host.searchDriver).toHaveBeenCalledTimes(2);
+  expect(host.evaluate).toHaveBeenCalledTimes(12);
+  expect(await runRsiOptimizerStudy({ ...host, ledger })).toEqual(report);
+  expect(host.run).toHaveBeenCalledTimes(2);
+});
+
 it('limits injected B1-GEPA to one reflection and completes the development roster after restart', async () => {
   const host = ruleFixture('B1-GEPA', [repaired, [1, 1.01]]);
   host.useMerge = true;
@@ -807,6 +982,7 @@ it('limits injected B1-GEPA to one reflection and completes the development rost
   });
   expect(host.reflect).toHaveBeenCalledTimes(1);
   expect(host.searchDriver).toHaveBeenCalledTimes(1);
+  expect(report).toMatchObject({ searchRestarts: 0, searchRestarted: false });
   expect(host.run).toHaveBeenCalledTimes(2);
   const prompts = vi.mocked(host.evaluate).mock.calls.map(([prompt]) => prompt);
   expect(prompts).toEqual([...Array(6).fill(baselinePrompt), ...Array(6).fill(candidate)]);
@@ -851,6 +1027,8 @@ it('pools task ratios and edit counts across replicates and retains missing nomi
     sequence: 1,
     budgetSpent: { dev: 12, reflect: 1 },
     elapsedMs: 100,
+    searchRestarts: 0,
+    searchRestarted: false,
     editTelemetry: { entries: [], ...summarizeEditTelemetry([classifyEditBudget('a', 'b')]) },
     developmentResults: [baseline, { ...baseline, sequence: 1 }],
     finalRuns: 2,
@@ -1033,9 +1211,15 @@ it('freezes a compiler rule checkpoint and recovers verified terminal arms witho
       worker: { ...input.worker, archive: { deployment: 'unisolated' } },
     }),
   ).rejects.toThrow(/standard/);
-  await expect(
-    prepareRuleCompilerHoldout({ ...input, memory: { readOnly: false } }),
-  ).rejects.toThrow(/writable/);
+  const memory = await project.freeze(
+    {
+      runId: 'writable-memory',
+      workflow: target.workflow,
+      roles: { [target.role]: target.node },
+    },
+    blobs,
+  );
+  await expect(prepareRuleCompilerHoldout({ ...input, memory })).rejects.toThrow(/writable/);
   const traced = { ...generate, config: { ...generate.config, trajectory: 'development' } };
   await expect(
     prepareRuleCompilerHoldout({ ...input, nodes: { ...input.nodes, generate: traced } }),

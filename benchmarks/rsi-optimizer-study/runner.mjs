@@ -138,6 +138,7 @@ async function search(host, config, callbacks, development) {
       if (!config.reflectionRemaining && !ledger.proposals().length) return;
       let completion;
       if (config.reflectionRemaining) {
+        if (ledger.spent().reflect > 0) ledger.recordSearchRestart();
         try {
           completion = await searchGepa(host, config, callbacks);
         } catch (error) {
@@ -155,6 +156,9 @@ async function search(host, config, callbacks, development) {
   }
   const examples = await evaluateAll(callbacks, baselinePrompt, tasks);
   if (arm === 'B0') return;
+  for (const { prompt } of ledger.proposals()) {
+    await evaluateAll(callbacks, prompt, tasks);
+  }
   for (let round = 0; round < config.reflectionRemaining; round++) {
     const prompt = await callbacks.reflect({
       candidate: { prompt: baselinePrompt },
@@ -278,8 +282,11 @@ export async function runRsiOptimizerStudy(host) {
     }
   }
   const entries = ledger.telemetry();
+  const searchRestarts = ledger.searchRestarts();
   const report = {
     arm,
+    searchRestarts,
+    searchRestarted: searchRestarts > 0,
     budgetSpent: ledger.spent(),
     editTelemetry: { entries, ...summarizeEditTelemetry(entries) },
   };

@@ -134,6 +134,16 @@ def counterexample(case, original, proposed, difference):
             f"pattern={PATTERNS[pattern]} output[{row},{col}] expected={expected} observed={observed}")
 
 
+def execution_failure(result):
+    # The harness reserves 1 for an explicit check failure. Signals can arrive
+    # directly from subprocess or as 128 + signal from the candidate runner.
+    if result.returncode not in (0, 1):
+        report, detail = reject("other", f"execution_aborted: 候选执行异常退出，返回码 {result.returncode}")
+        report["summary"] = "execution_aborted"
+        return report, detail
+    return None
+
+
 def compare(tests, case, reference, candidate, flags):
     original, compiled = build("control", reference, tests, case, flags)
     if compiled.returncode:
@@ -147,11 +157,15 @@ def compare(tests, case, reference, candidate, flags):
     if compiled.returncode:
         return reject("candidate_compile_error", compiled.stderr[:2048].decode(errors="replace"))
     checked = check(proposed, suite)
+    if failure := execution_failure(checked):
+        return failure
     if checked.returncode or checked.stdout != expected.stdout:
         failure = smallest_difference(case, suite, expected, checked)
         example = counterexample(case, original, proposed, failure)
         return reject("correctness_failed", "逐项结果、输入保护或输出边界检查未通过", example)
     trial, _ = timed(proposed)
+    if failure := execution_failure(trial):
+        return failure
     if trial.returncode or trial.stdout != warmup.stdout:
         return reject("correctness_failed", "预热校验失败")
     samples = {original: [], proposed: []}
@@ -162,6 +176,8 @@ def compare(tests, case, reference, candidate, flags):
             if result.returncode or result.stdout != warmup.stdout:
                 if folder == original:
                     raise RuntimeError("Baseline workload changed")
+                if failure := execution_failure(result):
+                    return failure
                 return reject("correctness_failed", f"第 {index+1} 对计时结果与原版不一致")
             samples[folder].append(elapsed)
     baseline = statistics.median(samples[original])

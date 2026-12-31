@@ -13,7 +13,7 @@ interface Measurement {
   speedup: number | null;
 }
 
-interface ArmReport {
+interface ArmReport extends Pick<StudyReport, 'searchRestarts' | 'searchRestarted'> {
   arm: StudyHost['arm'];
   status: string;
   verdict?: string;
@@ -38,7 +38,14 @@ interface DevelopmentSummary {
 interface ArmSummary
   extends Pick<
     ArmReport,
-    'arm' | 'status' | 'budgetSpent' | 'elapsedMs' | 'editTelemetry' | 'finalRuns'
+    | 'arm'
+    | 'status'
+    | 'searchRestarts'
+    | 'searchRestarted'
+    | 'budgetSpent'
+    | 'elapsedMs'
+    | 'editTelemetry'
+    | 'finalRuns'
   > {
   verdict: string | null;
   development: {
