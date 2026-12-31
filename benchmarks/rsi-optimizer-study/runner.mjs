@@ -39,7 +39,7 @@ function feedback(result, attemptSlot) {
   };
 }
 
-function developmentCallbacks(host, development) {
+function developmentCallbacks(host, development, reflectionLimit) {
   const { ledger, target, topics, project, baselinePrompt } = host;
   const tasks = new Map(development.map(task => [task.taskId, task]));
   const known = new Set(ledger.proposals().map(row => row.prompt));
@@ -77,6 +77,7 @@ function developmentCallbacks(host, development) {
 
   async function reflect(modelInput) {
     assert(host.reflect, 'Missing owner reflection callback');
+    if (ledger.spent().reflect >= reflectionLimit) throw new BudgetExhausted('reflect');
     return ledger.reflect(() => host.reflect(modelInput));
   }
   return { evaluate, reflect, proposal };
@@ -115,25 +116,38 @@ function completionOrder(ledger, development, baselinePrompt, gepaBest) {
   return [...priority, ...ranked.map(candidate => candidate.prompt)];
 }
 
+async function searchGepa(host, config, callbacks) {
+  if (host.searchDriver) return host.searchDriver(config, callbacks);
+  assert(host.python, 'Expected an isolated GEPA Python');
+  return runOptimizer({
+    python: host.python,
+    config,
+    callbacks,
+    transcript: join(host.ledger.directory, `gepa-${randomUUID()}.ndjson`),
+  });
+}
+
 async function search(host, config, callbacks, development) {
   const { arm, ledger, baselinePrompt } = host;
   const tasks = [...config.devFeedback, ...config.devPareto];
-  if (arm === 'B3') {
-    if (!config.reflectionRemaining || ledger.spent().dev >= ledger.limits.dev) return;
-    let completion;
-    if (host.searchDriver) {
-      completion = await host.searchDriver(config, callbacks);
-    } else {
-      assert(host.python, 'Expected an isolated GEPA Python');
-      completion = await runOptimizer({
-        python: host.python,
-        config,
-        callbacks,
-        transcript: join(ledger.directory, `gepa-${randomUUID()}.ndjson`),
-      });
+  if (arm === 'B3' || arm === 'B1-GEPA') {
+    if (ledger.spent().dev >= ledger.limits.dev) return;
+    // Preserve the original priority across interruptions during cohort completion.
+    let prompts = ledger.read('gepaCompletion');
+    if (!prompts) {
+      if (!config.reflectionRemaining && !ledger.proposals().length) return;
+      let completion;
+      if (config.reflectionRemaining) {
+        try {
+          completion = await searchGepa(host, config, callbacks);
+        } catch (error) {
+          if (!(error instanceof BudgetExhausted)) throw error;
+        }
+      }
+      prompts = completionOrder(ledger, development, baselinePrompt, completion?.gepaBest?.prompt);
+      ledger.freeze('gepaCompletion', prompts);
     }
     // Only full cohorts can compete for nomination.
-    const prompts = completionOrder(ledger, development, baselinePrompt, completion?.gepaBest?.prompt);
     for (const prompt of prompts) {
       for (const task of tasks) await callbacks.evaluate(prompt, task);
     }
@@ -220,14 +234,14 @@ async function review(host, proposalId) {
 
 export async function runRsiOptimizerStudy(host) {
   const { arm, project, ledger, baselinePrompt, target, topics, holdouts, claim } = host;
-  assert(['B0', 'B1', 'B2', 'B3'].includes(arm), 'Unknown study arm');
+  assert(['B0', 'B1', 'B1-GEPA', 'B2', 'B3'].includes(arm), 'Unknown study arm');
   const { split, development, devFeedback, devPareto } = buildStudySplit(host.splitOptions);
   const config = {
     baselinePrompt,
     devFeedback,
     devPareto,
     reflectionMinibatchSize: host.reflectionMinibatchSize ?? Math.min(2, devFeedback.length),
-    useMerge: host.useMerge ?? false,
+    useMerge: arm !== 'B1-GEPA' && (host.useMerge ?? false),
     maxMetricCalls: host.maxMetricCalls ?? ledger.limits.dev,
     mode: host.mode ?? 'offline',
   };
@@ -245,8 +259,11 @@ export async function runRsiOptimizerStudy(host) {
   project.rsi.registerSplit(split);
   let nomination = ledger.read('nomination');
   if (!nomination) {
-    const callbacks = developmentCallbacks(host, development);
-    const limit = arm === 'B1' ? Math.min(1, ledger.limits.reflect) : ledger.limits.reflect;
+    const limit =
+      arm === 'B1' || arm === 'B1-GEPA'
+        ? Math.min(1, ledger.limits.reflect)
+        : ledger.limits.reflect;
+    const callbacks = developmentCallbacks(host, development, limit);
     const reflectionRemaining = limit - ledger.spent().reflect;
     try {
       await search(host, { ...config, reflectionRemaining }, callbacks, development);

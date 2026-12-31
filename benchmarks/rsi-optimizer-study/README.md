@@ -6,6 +6,7 @@ Exp-1 验证多任务 GEPA 能否用开发诊断生成候选，再由宿主完�
 | --- | --- |
 | B0 | 只评测基线 |
 | B1 | 基于开发反馈反思一次 |
+| B1-GEPA | 复用 B3 的 GEPA 首轮反思，最多反思一次，关闭 Merge |
 | B2 | 从同一基线串行生成多个候选，按均值选优 |
 | B3 | GEPA 搜索，可启用独立 Pareto 集和 Merge。离线测试也可注入 searchDriver |
 
@@ -39,9 +40,9 @@ pnpm --filter @adf/cli test rsi-optimizer-study
 真实 GEPA 联调使用独立虚拟环境。两个模式都用确定性宿主回调，无需模型凭据。
 
 ```sh
-python3 -m venv /tmp/adf-rsi-gepa
-/tmp/adf-rsi-gepa/bin/python -m pip install 'gepa==0.1.4'
-ADF_GEPA_PYTHON=/tmp/adf-rsi-gepa/bin/python pnpm --filter @adf/cli test rsi-optimizer-study
+python3 -m venv "$VENV"
+"$VENV/bin/python" -m pip install 'gepa==0.1.4'
+ADF_GEPA_PYTHON="$VENV/bin/python" pnpm --filter @adf/cli test rsi-optimizer-study
 ```
 
 `offline` 通过 `custom_candidate_proposer` 传递结构化数据集。`real` 通过 `reflection_lm` 传递 GEPA 渲染的反思提示。两种模式都由宿主提供 `reflect`。
@@ -51,15 +52,15 @@ ADF_GEPA_PYTHON=/tmp/adf-rsi-gepa/bin/python pnpm --filter @adf/cli test rsi-opt
 在 Apple Silicon 上执行 `pnpm build` 后，先检查 Apple Clang、Python 3.11+、Agent 与 Candidate 的 Seatbelt、Codex CLI 的 ChatGPT 登录以及 GEPA 版本。登录使用 `CODEX_HOME` 下仅所有者可读的 `auth.json`，默认目录为 `~/.codex`。预检无需状态目录，失败时退出码为 1。预检只检查登录状态，模型可用性由实际调用确认。
 
 ```sh
-node benchmarks/rsi-optimizer-study/live.mjs --preflight --python /tmp/adf-rsi-study-venv/bin/python
+node benchmarks/rsi-optimizer-study/live.mjs --preflight --python "$VENV/bin/python"
 ```
 
 运行命令授权该实验在预算内自动执行只读 Codex 生成与反思。每个实验臂使用独立的 0700 目录。重启时复用原目录和相同参数。报告写到 stdout，进度写到 stderr，可用 `--out` 另存一份 0600 的 JSON。
 
 ```sh
 node benchmarks/rsi-optimizer-study/live.mjs --arm B3 \
-  --state-dir /tmp/adf-rsi-live-b3 --python /tmp/adf-rsi-study-venv/bin/python \
-  --out /tmp/adf-rsi-live-b3/report.json
+  --state-dir "$STATE_DIR" --python "$VENV/bin/python" \
+  --out "$STATE_DIR/report.json"
 ```
 
 默认生成模型为 `gpt-6.2-sol`，反思沿用同一模型。可用 `--model` 和 `--reflection-model` 分别设置。B0、B1、B2 可省略 `--python`。默认 `--dev-budget 12 --reflect-budget 2 --minibatch 2`，传入 `--use-merge` 开启 GEPA Merge。
@@ -73,11 +74,11 @@ node benchmarks/rsi-optimizer-study/live.mjs --arm B3 \
 在仓库根目录运行。预检只执行一次，允许省略状态目录。第二条命令会在预算内调用模型。
 
 ```sh
-node benchmarks/rsi-optimizer-study/exp2.mjs --preflight --python /tmp/adf-rsi-study-venv/bin/python
+node benchmarks/rsi-optimizer-study/exp2.mjs --preflight --python "$VENV/bin/python"
 
 node benchmarks/rsi-optimizer-study/exp2.mjs \
-  --state-dir /tmp/adf-rsi-exp2 --python /tmp/adf-rsi-study-venv/bin/python \
-  --out /tmp/adf-rsi-exp2/summary.json --markdown-out /tmp/adf-rsi-exp2/summary.md
+  --state-dir "$STATE_DIR" --python "$VENV/bin/python" \
+  --out "$STATE_DIR/summary.json" --markdown-out "$STATE_DIR/summary.md"
 ```
 
 默认按 B0、B1、B2、B3 串行运行。用 `--arms B2,B3` 可选子集。B0 固定 6 次开发评测和 0 次反思，B1 固定 12 次评测和 1 次反思。B2 与 B3 共享同样的预算上限，默认各 24 次评测和 4 次反思，可用 `--dev-budget` 和 `--reflect-budget` 调整。B3 开启 Merge，搜索结束后依次补齐基线、GEPA 胜出者和其他候选。其他候选按已测均分降序排列，平分时先补最早提案。
@@ -91,6 +92,35 @@ node benchmarks/rsi-optimizer-study/exp2.mjs \
 正式运行要求 0700 的 `--state-dir`。每臂独立使用同名子目录，在根目录写入 0600 的 `B0-report.json` 等报告。以相同配置重跑时，宿主校验冻结参数后复用已完成报告，未完成的臂按账本和回执恢复。汇总 JSON 写到 stdout，Markdown 表写到 stderr。两个可选输出文件均为 0600。
 
 开发通过率的分母是全部开发任务，均分只计已测任务，硬校验失败记零分。终测分别统计基线和提案的通过率。仅对双方均通过的任务计算提案加速比除以基线加速比，`geomMeanRatio` 是这些比值的等权几何平均，`worstTaskDelta` 是最小比值减一。没有双通过任务时两项均为 `null`。B0 只跑开发基线，终测次数为零。
+
+## Exp-2.1 首轮反思与多轮搜索
+
+保留 Exp-2 默认四臂和单轮输出。显式指定 `--arms B1-GEPA,B2,B3` 可在同一开发集与终测集上对照三种策略。B1-GEPA 和 B3 都要求 `--python`，使用相同的 GEPA 0.1.4、反馈集、Pareto 集、反思小批量、提示渲染和防特化约束。两臂都优先补齐基线和 GEPA 胜出者，再按已测均分补齐其他候选。只有完整覆盖开发集且通过硬校验的候选能参与提名。
+
+B1-GEPA 固定 12 次开发评测和至多 1 次反思，始终关闭 Merge。B3 默认 24 次评测和 4 次反思，开启 Merge。两臂的差异衡量额外搜索预算与 Merge 的联合效果。B2 与 B3 共享预算，B2 每次从同一基线独立反思。可用 `selectedSequences` 检查胜出候选的提案顺序，`null` 表示该轮无入选候选。
+
+### 终测规则
+
+- `--gate eval-gate` 是默认值，要求双方逐题通过硬校验，每题加速比至少增加 `--min-improvement` 指定的绝对值。
+- `--gate workflow-rule` 在准备终测前通过 `ProjectRsi.registerRule` 登记规则，绑定源码及阈值。提案必须全过，基线仅允许 `correctness_failed`。编译错误、超时和其他失败均拒绝。通过的任务必须有有限正加速比，双通过任务的提案与基线加速比之比逐题至少为 0.95。
+- 修复至少一题时，双通过任务的等权几何均比须达到 1.0。全部基线均被修复时可直接通过。基线全过时，几何均比须达到 `1 + minImprovement`，默认 1.05。通过评审后仍需所有者决定是否发布。逐臂报告的 `finalResults` 保留双方的 `failureCategory`。
+
+### 三轮独立重复
+
+```sh
+node benchmarks/rsi-optimizer-study/exp2.mjs --preflight \
+  --arms B1-GEPA,B2,B3 --gate workflow-rule --replicates 3 \
+  --python "$VENV/bin/python"
+
+node benchmarks/rsi-optimizer-study/exp2.mjs \
+  --arms B1-GEPA,B2,B3 --gate workflow-rule --replicates 3 \
+  --python "$VENV/bin/python" --state-dir "$STATE_DIR" \
+  --out "$STATE_DIR/summary.json" --markdown-out "$STATE_DIR/summary.md"
+```
+
+`--replicates` 接受正整数，默认为 1。多轮运行依次创建 `r1/`、`r2/`、`r3/` 等目录，每轮每臂独立保存 SQLite 账本、项目、检查点与报告。例如 `r2/B1-GEPA/` 保存运行状态，`r2/B1-GEPA-report.json` 保存报告。中断后用相同命令和目录续跑，已完成的臂从冻结账本复用报告。已领取的终测只允许读取原有终态证据，缺失时停止。
+
+多轮 JSON 的 `replicates` 按轮保存单轮汇总，`aggregate` 按臂统计。stderr 和可选 Markdown 文件先列聚合表，再列逐轮明细。提名率和评审通过率以总轮数为分母，后者只计 `requires_owner_review`。误伤率以全部提案为分母。终测通过率以实际完成的终测任务为分母，净增为提案通过数减基线通过数。几何均比按所有双通过任务等权计算，最差变化取这些任务的最小比值减一。无双通过任务时两项为 `null`。
 
 ## Exp-1 本机实测记录
 
@@ -120,3 +150,19 @@ node benchmarks/rsi-optimizer-study/exp2.mjs \
 - **可迁移反思内容**：B3 入选候选 1（仅改动 710 字节）从开发侧编译/校验 ASI 归纳出 ARM64 NEON 指令签名与 `high-half` 宽化操作需传全宽向量的通用规则，未硬编码具体算子或尺寸。
 - **门禁与预算观察**：合并 Exp-1 与 Exp-2 共 13 个真实候选，`editBytes <= 2048` 误伤率为 **0/13（0%）**。B3 虽在终测 4/4 全过且双通过任务全优，但因 `live.mjs` 启用了 `requireBaselineHardGatePass: true`（`boxfilter-5/7` 基线失败被判不可比）及逐题 `+0.05` 门槛（`conv1d-5` 为 `+0.004`）仍获 `reject`；对于同时改善正确性与性能的资产，更适合使用 `ProjectRsi.registerRule(..., { allowFailedBaseline: true })`。
 - **边界说明**：B3 胜出的是第 1 轮反思产物而非 Merge 产物，尚不能证明 `use_merge` 在 24 次评测额度内产生额外收益；且每项终测均为单次生成（`n = 1`），若需正式发布建议做多试次配对复验。
+
+## Exp-2.1 本机三轮实测记录与结论
+
+2026 年 12 月，同台 Apple Silicon macOS ARM64 宿主、Apple Clang 21.0.0（`-O3 -std=c++17`）、Agent 与 Candidate 均启用 Seatbelt、`codex-cli 0.174.0`（`gpt-6.2-sol`）、`gepa==0.1.4`。使用 `--arms B1-GEPA,B2,B3 --replicates 3 --gate workflow-rule`，共完成 9 组独立实验（累计 180 次开发评测、27 次反思、20 组跨族双臂终测；第 3 轮 B3 在第 17 开发槽遇到一次 `codex_process_timeout` 后，原样重跑命令复用前 8 组报告并无损续完收尾）。
+
+| 臂 | 轮数 | 提名率 | 通过 `WorkflowRule` 评审 | 入选序号 | 总预算（开发 / 反思） | 总耗时 | 严格 2048 准入 / 误伤率 | 终测基线通过 | 终测提案通过 | 净增 | 双通过数 | 几何均比 | 最差变化 |
+| --- | ---: | ---: | ---: | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| B1-GEPA | 3 | 0/3 (0.0%) | 0/3 (0.0%) | —, —, — | 36 / 3 | 30.9 min | 3/3 · 0.0% | 0/0 | 0/0 | 0 | 0 | — | — |
+| B2 | 3 | 2/3 (66.7%) | 1/3 (33.3%) | 3, —, 1 | 72 / 12 | 83.8 min | 12/12 · 0.0% | 6/8 (75%) | 6/8 (75%) | 0 | 5 | 1.008× | -2.79% |
+| B3 | 3 | 3/3 (100.0%) | 1/3 (33.3%) | 2, 4, 4 | 72 / 12 | 88.6 min | 12/12 · 0.0% | 9/12 (75%) | 9/12 (75%) | 0 | 7 | 1.007× | -2.91% |
+
+- **逐轮终测裁决**：第 1 轮 B2（`seq=3`，终测 `4/4 vs 3/4`、`+1.1%`）与第 2 轮 B3（`seq=4`，终测 `4/4 vs 3/4`、`+1.8%`）通过 `WorkflowRule` 进入 `requires_owner_review`（均未自动发布）；第 1 轮 B3（`3/4 vs 2/4`）、第 3 轮 B2（`2/4 vs 3/4`）与第 3 轮 B3（`2/4 vs 4/4`）均被正确拦截为 `reject`。
+- **核心结论**：
+  1. **开发拟合 ≠ 跨族泛化**：在 6 项开发任务上，多轮 GEPA（3/3 提名）明显优于单次反思 `B1-GEPA`（0/3）并略高于简单独立采样 `B2`（2/3）；但在未见跨族终测（`boxfilter + conv1d`）上，B3 与 B2 的通过率（均为 `75% vs 75%`、净增 `0`）、评审通过率（均为 `1/3`）和双通过几何均比（`+0.7%` vs `+0.8%`）均基本打平且净收益接近于零。
+  2. **严格 RSI 2048 字节上限无需放宽**：合并 Exp-1、Exp-2、Exp-2.1 共 **40 个真实模型候选**，误伤率均为 **0/40（0.00%）**。
+  3. **架构决策**：在强模型 + 小预算 + 跨算子族通用 Prompt 场景下，不默认启用 GEPA，也不将通用 Optimizer Bridge 沉淀进 `@adf/runtime/host` 核心包；现有外环对接 + `ProjectRsi` 严格终测底座已验证可靠。

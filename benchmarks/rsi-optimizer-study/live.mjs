@@ -49,6 +49,7 @@ import {
 } from '../gepa-compiler-prompt/codex-login.mjs';
 import { checkPrompt, compilerNodes } from '../gepa-compiler-prompt/workflow.mjs';
 import { summarizeEditTelemetry } from './metrics.mjs';
+import { createCompilerWorkflowRule, prepareRuleCompilerHoldout } from './rule.mjs';
 import { nominate, runRsiOptimizerStudy } from './runner.mjs';
 import { buildStudySplit, sample, StudyLedger } from './study.mjs';
 
@@ -74,6 +75,7 @@ export const sharedOptions = {
   final: { type: 'string', default: 'boxfilter-5,boxfilter-7' },
   minibatch: { type: 'string', default: '2' },
   'min-improvement': { type: 'string', default: '0.05' },
+  gate: { type: 'string', default: 'eval-gate' },
   preflight: { type: 'boolean', default: false },
 };
 
@@ -85,10 +87,11 @@ function argumentsForStudy() {
       'use-merge': { type: 'boolean', default: false },
     },
   });
-  const { arm, model, preflight, out } = values;
-  assert(['B0', 'B1', 'B2', 'B3'].includes(arm), 'Expected B0, B1, B2 or B3');
+  const { arm, model, preflight, out, gate } = values;
+  assert(['B0', 'B1', 'B1-GEPA', 'B2', 'B3'].includes(arm), 'Invalid --arm');
   assert(preflight || values['state-dir'], 'Expected --state-dir');
-  assert(arm !== 'B3' || values.python, 'B3 requires --python');
+  assert(['eval-gate', 'workflow-rule'].includes(gate), 'Invalid --gate');
+  if (arm === 'B3' || arm === 'B1-GEPA') assert(values.python, `${arm} requires --python`);
   const reflectionModel = values['reflection-model'] ?? model;
   for (const name of [model, reflectionModel]) {
     assert(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(name), 'Invalid model name');
@@ -118,6 +121,7 @@ function argumentsForStudy() {
   );
   return {
     arm,
+    gate,
     model,
     reflectionModel,
     preflight,
@@ -125,12 +129,16 @@ function argumentsForStudy() {
     directory: values['state-dir'],
     // Preserve the virtual environment entry point, including its symlink.
     python: values.python ? resolve(values.python) : null,
-    limits: { dev: integer('dev-budget'), reflect: integer('reflect-budget') },
+    limits: {
+      dev: integer('dev-budget'),
+      reflect:
+        arm === 'B1-GEPA' ? Math.min(1, integer('reflect-budget')) : integer('reflect-budget'),
+    },
     reflectionMinibatchSize,
     minImprovement,
     splitOptions,
     roster,
-    useMerge: values['use-merge'],
+    useMerge: arm !== 'B1-GEPA' && values['use-merge'],
   };
 }
 
@@ -366,8 +374,10 @@ function describeSource(source) {
   );
 }
 
-function measurement({ hardGatePassed, metrics }) {
+function measurement(evalReport) {
+  const { hardGatePassed, metrics } = evalReport;
   return {
+    failureCategory: evalReport.failureCategory ?? null,
     hardGatePassed,
     speedup: metrics.speedup ?? null,
     baselineMs: metrics.baselineMs ?? null,
@@ -451,11 +461,11 @@ ${JSON.stringify(input.feedback.prompt, null, 2)}`;
   return checkPrompt((fenced?.[1] ?? text).trim());
 }
 
-async function prepareFinal(directory, assets, settings, target) {
+async function prepareFinal(directory, assets, settings, target, registration) {
   const session = await openWorker(directory, assets, settings, baselinePrompt);
   try {
     const { worker, blobs, nodes, source, checkpointer, controlsDigest, evalSpecDigest } = session;
-    const holdout = await prepareCompilerHoldout({
+    const input = {
       worker,
       blobs,
       source,
@@ -463,15 +473,24 @@ async function prepareFinal(directory, assets, settings, target) {
       controlsDigest,
       target,
       nodes: { ...nodes, generate: evaluationNode(target.node) },
-      gate: {
-        gateId: digest(['native-speedup', evalSpecDigest]),
-        evalSpecDigest,
-        objectiveMetric: objective.metric,
-        direction: objective.direction,
-        minImprovement: settings.minImprovement,
-        requireBaselineHardGatePass: true,
-      },
-    });
+    };
+    const holdout = registration
+      ? await prepareRuleCompilerHoldout({
+          ...input,
+          objective,
+          gate: { ...registration, evalSpecDigest },
+        })
+      : await prepareCompilerHoldout({
+          ...input,
+          gate: {
+            gateId: digest(['native-speedup', evalSpecDigest]),
+            evalSpecDigest,
+            objectiveMetric: objective.metric,
+            direction: objective.direction,
+            minImprovement: settings.minImprovement,
+            requireBaselineHardGatePass: true,
+          },
+        });
     assert.equal(holdout.holdout.taskDigest, source.digest);
     return {
       ...holdout,
@@ -577,11 +596,16 @@ async function runStudy(options, tools) {
     node: nodesFor(devAssets.values().next().value, settings, baselinePrompt).generate,
     contractDigest: digest(['native-compiler/v1', specs]),
   };
+  const rule =
+    options.gate === 'workflow-rule'
+      ? createCompilerWorkflowRule({ minImprovement: settings.minImprovement })
+      : null;
   const ledger = new StudyLedger(join(directory, 'ledger'), limits);
   const finals = [];
   let project;
   try {
     ledger.freeze('live', {
+      ...(rule && { ruleRevision: rule.revision }),
       arm,
       splitOptions,
       settings,
@@ -597,10 +621,11 @@ async function runStudy(options, tools) {
       directory: join(directory, 'project'),
       topics,
     });
+    const registration = rule && project.rsi.registerRule(target, rule);
     project.rsi.registerSplit(split);
     for (const [index, assets] of finalAssets.entries()) {
       const path = join(directory, 'final-runs', assets.task.taskId);
-      const task = await prepareFinal(path, assets, settings, target);
+      const task = await prepareFinal(path, assets, settings, target, registration);
       finals.push(task);
       assert.equal(task.holdout.taskDigest, split.final[index].taskDigest);
     }
@@ -638,8 +663,12 @@ async function runStudy(options, tools) {
       claim: {
         summary: 'Optimize native kernel generation from development feedback.',
         mechanism: 'Use measured bottlenecks and correctness failures to guide kernel rewrites.',
-        prediction: `Speedup improves by at least ${settings.minImprovement} on every held-out task.`,
-        guard: 'Both arms must pass every equivalence check and the checksum gate.',
+        prediction: rule
+          ? `Repair at least one correctness failure without reducing paired geometric mean speedup, or improve it by at least ${settings.minImprovement * 100}% when all baselines pass.`
+          : `Speedup improves by at least ${settings.minImprovement} on every held-out task.`,
+        guard: rule
+          ? 'All proposals must pass. Only baseline correctness failures are eligible for repair. Paired speedups must be finite and positive with no task losing more than 5%.'
+          : 'Both arms must pass every equivalence check and the checksum gate.',
       },
       async evaluate(prompt, taskId, attemptSlot) {
         const assets = devAssets.get(taskId);

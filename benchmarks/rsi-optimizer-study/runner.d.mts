@@ -5,6 +5,7 @@ import type {
   ProjectMemory,
   Revision,
   RsiTarget,
+  RuleGate,
 } from '../../packages/runtime/dist/host/index.js';
 import type { AsiFeedback, SearchCallbacks, SearchConfig } from './bridge.mjs';
 import type { summarizeEditTelemetry } from './metrics.mjs';
@@ -17,14 +18,14 @@ export interface Trial {
   proposed: Revision;
 }
 export interface StudyHost {
-  arm: 'B0' | 'B1' | 'B2' | 'B3';
+  arm: 'B0' | 'B1' | 'B1-GEPA' | 'B2' | 'B3';
   project: ProjectMemory;
   ledger: StudyLedger;
   target: RsiTarget;
   topics: readonly string[];
   baselinePrompt: string;
   splitOptions?: SplitOptions;
-  holdouts: readonly Holdout[];
+  holdouts: readonly (Holdout | Holdout<RuleGate>)[];
   claim: { summary: string; mechanism: string; prediction: string; guard: string };
   evaluate(
     prompt: string,
@@ -32,7 +33,10 @@ export interface StudyHost {
     attemptSlot: number,
   ): Promise<Omit<AsiFeedback, 'attemptSlot'>>;
   reflect?(modelInput: unknown): Promise<string>;
-  searchDriver?(config: SearchConfig, callbacks: SearchCallbacks): Promise<void | { gepaBest?: { prompt: string } }>;
+  searchDriver?(
+    config: SearchConfig,
+    callbacks: SearchCallbacks,
+  ): Promise<void | { gepaBest?: { prompt: string } }>;
   python?: string;
   mode?: SearchConfig['mode'];
   reflectionMinibatchSize?: number;

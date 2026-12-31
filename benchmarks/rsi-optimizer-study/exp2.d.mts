@@ -9,6 +9,7 @@ interface DevelopmentResult {
 
 interface Measurement {
   hardGatePassed: boolean;
+  failureCategory?: string | null;
   speedup: number | null;
 }
 
@@ -67,3 +68,24 @@ interface ArmSummary
 }
 
 export function summarizeExp2(armReports: readonly ArmReport[]): { arms: ArmSummary[] };
+
+export interface ReplicateAggregate {
+  arm: StudyHost['arm'];
+  replicates: number;
+  nominatedCount: number;
+  nominationRate: number;
+  acceptedCount: number;
+  acceptRate: number;
+  selectedSequences: (number | null)[];
+  totalBudgetSpent: Budget;
+  totalElapsedMs: number;
+  editTelemetry: Pick<
+    StudyReport['editTelemetry'],
+    'total' | 'strictAllowed' | 'falsePositives' | 'falsePositiveRate'
+  >;
+  final: Omit<ArmSummary['final'], 'tasks' | 'total'> & { totalTasks: number; netPassGain: number };
+}
+
+export function summarizeReplicates(
+  replicateSummaries: readonly { arms: readonly ArmSummary[] }[],
+): ReplicateAggregate[];

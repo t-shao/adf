@@ -2,16 +2,30 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { computeCanonicalDigest as digest, type ExecStepNode } from '@adf/kernel';
-import { checkSplit, MemoryHost, withMemory } from '@adf/runtime/host';
+import {
+  type ArtifactRef,
+  computeCanonicalDigest as digest,
+  type EvaluationReportPayload,
+  type ExecStepNode,
+} from '@adf/kernel';
+import { BlobStore, checkSplit, MemoryHost, withMemory } from '@adf/runtime/host';
+import { MemorySaver } from '@langchain/langgraph';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { summarizeExp2 } from '../../../benchmarks/rsi-optimizer-study/exp2.mjs';
+import { freezeWorkloads } from '../../../benchmarks/gepa-compiler-prompt/workflow.mjs';
+import {
+  summarizeExp2,
+  summarizeReplicates,
+} from '../../../benchmarks/rsi-optimizer-study/exp2.mjs';
 import {
   classifyEditBudget,
   contiguousEditBytes,
   hunkEditStats,
   summarizeEditTelemetry,
 } from '../../../benchmarks/rsi-optimizer-study/metrics.mjs';
+import {
+  createCompilerWorkflowRule,
+  prepareRuleCompilerHoldout,
+} from '../../../benchmarks/rsi-optimizer-study/rule.mjs';
 import {
   runRsiOptimizerStudy,
   type StudyHost,
@@ -22,6 +36,7 @@ import {
   StudyLedger,
   sample,
 } from '../../../benchmarks/rsi-optimizer-study/study.mjs';
+import { captureEvaluation, type ExperimentArm } from '../../experiment/dist/index.js';
 import { syntheticHoldout, syntheticPair } from '../../runtime/tests/fixtures/rsi.js';
 
 const python = process.env.ADF_GEPA_PYTHON;
@@ -596,3 +611,460 @@ it.skipIf(!python)(
   },
   30000,
 );
+
+it('pins the rule source and thresholds and validates positive speedups synchronously', () => {
+  const rule = createCompilerWorkflowRule();
+  expect(rule).toMatchObject({
+    id: 'native-compiler-generalization',
+    revision: expect.stringMatching(/^[a-f0-9]{64}$/),
+    allowFailedBaseline: true,
+    requiredMetrics: [],
+  });
+  expect(rule.revision).toEqual(createCompilerWorkflowRule().revision);
+  expect(rule.revision).not.toEqual(createCompilerWorkflowRule({ minImprovement: 0.06 }).revision);
+  expect(rule.revision).not.toEqual(
+    createCompilerWorkflowRule({ maxSingleTaskRegression: 0.1 }).revision,
+  );
+  const passed = { passed: true, metrics: { speedup: 1 } };
+  const failed = { passed: false, metrics: {} };
+  expect(rule.evaluate([])).toEqual({ decision: 'reject', reason: 'no_improvement' });
+  expect(rule.evaluate([{ baseline: failed, proposed: passed }])).toEqual({
+    decision: 'accept',
+    reason: 'repaired_without_regression',
+  });
+  expect(rule.evaluate([{ baseline: passed, proposed: failed }])).toEqual({
+    decision: 'reject',
+    reason: 'missing_proposed_speedup',
+  });
+  for (const metrics of [
+    {},
+    { speedup: 0 },
+    { speedup: -1 },
+    { speedup: NaN },
+    { speedup: Infinity },
+  ]) {
+    const invalid = { passed: true, metrics };
+    expect(rule.evaluate([{ baseline: passed, proposed: invalid }])).toEqual({
+      decision: 'reject',
+      reason: 'missing_proposed_speedup',
+    });
+    expect(rule.evaluate([{ baseline: invalid, proposed: passed }])).toEqual({
+      decision: 'reject',
+      reason: 'missing_baseline_speedup',
+    });
+  }
+  const pair = { baseline: passed, proposed: { passed: true, metrics: { speedup: 1.05 } } };
+  expect(rule.evaluate([pair]).decision).toBe('accept');
+  expect(createCompilerWorkflowRule({ minImprovement: 0.06 }).evaluate([pair]).decision).toBe(
+    'reject',
+  );
+});
+
+type Outcome = number | NonNullable<EvaluationReportPayload['failureCategory']>;
+
+function withOutcome(arm: ExperimentArm, outcome: Outcome): ExperimentArm {
+  const evalReport = {
+    ...arm.report.evalReport!,
+    ...(typeof outcome === 'number'
+      ? { hardGatePassed: true, metrics: { speedup: outcome } }
+      : { hardGatePassed: false, metrics: {}, failureCategory: outcome }),
+  };
+  const report = { ...arm.report, evalReport, digest: digest(evalReport) };
+  const evaluation = captureEvaluation(
+    arm.candidate,
+    evalReport.evalSpecDigest,
+    {
+      attemptId: arm.evaluation.attemptId,
+      evaluator: evalReport.evaluator,
+    },
+    report,
+  );
+  return { ...arm, report, evaluation };
+}
+
+function ruleFixture(arm: StudyHost['arm'], outcomes: readonly (readonly [Outcome, Outcome])[]) {
+  const host = fixture(arm);
+  const registration = project.rsi.registerRule(target, createCompilerWorkflowRule());
+  host.splitOptions = {
+    ...splitOptions,
+    final: ['boxfilter-5', 'boxfilter-7', 'conv1d-5', 'conv1d-9'].slice(0, outcomes.length),
+  };
+  host.holdouts = buildStudySplit(host.splitOptions).split.final.map(({ taskDigest }, index) => {
+    const holdout = syntheticHoldout(`rule-${index}`);
+    return {
+      ...holdout,
+      taskDigest,
+      gate: { ...registration, evalSpecDigest: holdout.gate.evalSpecDigest },
+    };
+  });
+  host.run = vi.fn(async ({ test }: Trial) => {
+    const index = host.holdouts.findIndex(item => item.taskDigest === test.taskDigest);
+    const [baseline, proposed] = outcomes[index]!;
+    const pair = syntheticPair(test);
+    return {
+      baseline: withOutcome(pair.baseline, baseline),
+      proposed: withOutcome(pair.proposed, proposed),
+    };
+  });
+  return host;
+}
+
+const repaired = ['correctness_failed', 2] as const;
+it.each([
+  [
+    'repaired_without_regression',
+    'requires_owner_review',
+    [repaired, repaired, [1, 1.0012], [1, 1.0658]],
+  ],
+  [
+    'baseline_hard_gate_failed',
+    'reject',
+    [
+      ['candidate_compile_error', 2],
+      [1, 1.06],
+    ],
+  ],
+  [
+    'proposed_hard_gate_failed',
+    'reject',
+    [
+      [1, 1.06],
+      [1, 'correctness_failed'],
+    ],
+  ],
+  ['task_regression', 'reject', [repaired, [1, 0.94]]],
+  ['speedup_regression', 'reject', [repaired, [1, 0.95]]],
+  [
+    'no_improvement',
+    'reject',
+    [
+      [1, 1.02],
+      [2, 2.04],
+    ],
+  ],
+  [
+    'geom_mean_improved',
+    'requires_owner_review',
+    [
+      [1, 1.06],
+      [2, 2.12],
+    ],
+  ],
+  [
+    'missing_proposed_speedup',
+    'reject',
+    [
+      [1, 0],
+      [1, 1.06],
+    ],
+  ],
+  [
+    'missing_baseline_speedup',
+    'reject',
+    [
+      [0, 1],
+      [1, 1.06],
+    ],
+  ],
+] as const)(
+  'applies the registered workflow rule to the verified roster: %s',
+  async (reason, verdict, outcomes) => {
+    const host = ruleFixture('B1', outcomes);
+    const report = await runRsiOptimizerStudy(host);
+    if (report.verdict === 'no_candidate') throw new Error(report.verdict);
+    expect(report.verdict).toBe(verdict);
+    const review = project.rsi.inspect(report.reviewId);
+    if (review.kind !== 'review') throw new Error('Missing review');
+    expect(review.results.map(result => result.reason)).toEqual(outcomes.map(() => reason));
+    expect(host.run).toHaveBeenCalledTimes(outcomes.length);
+  },
+);
+
+it('limits injected B1-GEPA to one reflection and completes the development roster after restart', async () => {
+  const host = ruleFixture('B1-GEPA', [repaired, [1, 1.01]]);
+  host.useMerge = true;
+  host.searchDriver = vi.fn(async (config, callbacks) => {
+    expect(config).toMatchObject({
+      devFeedback: buildStudySplit().devFeedback,
+      devPareto: splitOptions.devPareto,
+      reflectionMinibatchSize: 2,
+      useMerge: false,
+      reflectionRemaining: 1,
+    });
+    const feedback = await callbacks.evaluate(baselinePrompt, config.devFeedback[0]!);
+    callbacks.proposal(await callbacks.reflect(feedback));
+    await expect(callbacks.reflect(feedback)).rejects.toThrow(/budget/);
+    throw new Error('interrupted after proposal');
+  });
+  await expect(runRsiOptimizerStudy(host)).rejects.toThrow('interrupted after proposal');
+  ledger.close();
+  ledger = openLedger();
+  const report = await runRsiOptimizerStudy({ ...host, ledger });
+  expect(report).toMatchObject({
+    verdict: 'requires_owner_review',
+    sequence: 1,
+    budgetSpent: { dev: 12, reflect: 1 },
+  });
+  expect(host.reflect).toHaveBeenCalledTimes(1);
+  expect(host.searchDriver).toHaveBeenCalledTimes(1);
+  expect(host.run).toHaveBeenCalledTimes(2);
+  const prompts = vi.mocked(host.evaluate).mock.calls.map(([prompt]) => prompt);
+  expect(prompts).toEqual([...Array(6).fill(baselinePrompt), ...Array(6).fill(candidate)]);
+});
+
+it.skipIf(!python)(
+  'uses the GEPA 0.1.4 rendered first reflection and workflow review for B1-GEPA',
+  async () => {
+    const host = ruleFixture('B1-GEPA', [repaired, [1, 1.01]]);
+    host.python = python!;
+    host.mode = 'real';
+    host.useMerge = true;
+    const report = await runRsiOptimizerStudy(host);
+    expect(report).toMatchObject({
+      verdict: 'requires_owner_review',
+      sequence: 1,
+      budgetSpent: { dev: 12, reflect: 1 },
+    });
+    expect(host.reflect).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('width=1'));
+    expect(host.run).toHaveBeenCalledTimes(2);
+    const path = join(
+      ledger.directory,
+      readdirSync(ledger.directory).find(name => name.endsWith('.ndjson'))!,
+    );
+    const transcript = readFileSync(path, 'utf8');
+    assertPrivate(transcript);
+    expect(transcript).toContain('"useMerge":false');
+    expect(transcript).toContain('"reflectionRemaining":1');
+    expect(transcript).toContain('"gepaVersion":"0.1.4"');
+  },
+  30000,
+);
+
+it('pools task ratios and edit counts across replicates and retains missing nominations', () => {
+  const passed = (speedup: number) => ({ hardGatePassed: true, speedup });
+  const failed = { hardGatePassed: false, speedup: null };
+  const baseline = { sequence: 0, scores: { a: 1 }, hardPassed: { a: true } };
+  const report = {
+    arm: 'B1-GEPA' as const,
+    status: 'reviewed',
+    verdict: 'requires_owner_review',
+    sequence: 1,
+    budgetSpent: { dev: 12, reflect: 1 },
+    elapsedMs: 100,
+    editTelemetry: { entries: [], ...summarizeEditTelemetry([classifyEditBudget('a', 'b')]) },
+    developmentResults: [baseline, { ...baseline, sequence: 1 }],
+    finalRuns: 2,
+    finalResults: [
+      { taskId: 'a', baseline: failed, proposed: passed(2) },
+      { taskId: 'b', baseline: passed(1), proposed: passed(2) },
+    ],
+  };
+  const second = {
+    ...report,
+    verdict: 'reject',
+    finalResults: [
+      { taskId: 'a', baseline: passed(1), proposed: passed(1) },
+      { taskId: 'b', baseline: passed(2), proposed: passed(1) },
+    ],
+  };
+  const empty = {
+    ...report,
+    status: 'no_candidate',
+    verdict: 'no_candidate',
+    developmentResults: [baseline],
+    finalRuns: 0,
+    finalResults: [],
+    editTelemetry: {
+      ...report.editTelemetry,
+      total: 2,
+      strictAllowed: 1,
+      falsePositives: 1,
+      falsePositiveRate: 0.5,
+    },
+  };
+  const summaries = [report, second, empty].map(run =>
+    summarizeExp2([run, { ...empty, arm: 'B0' }]),
+  );
+  const [aggregate, control] = summarizeReplicates(summaries);
+  expect(aggregate).toEqual({
+    arm: 'B1-GEPA',
+    replicates: 3,
+    nominatedCount: 2,
+    nominationRate: 2 / 3,
+    acceptedCount: 1,
+    acceptRate: 1 / 3,
+    selectedSequences: [1, 1, null],
+    totalBudgetSpent: { dev: 36, reflect: 3 },
+    totalElapsedMs: 300,
+    editTelemetry: { total: 4, strictAllowed: 3, falsePositives: 1, falsePositiveRate: 0.25 },
+    final: {
+      totalTasks: 4,
+      baselinePassed: 3,
+      proposedPassed: 4,
+      baselinePassRate: 0.75,
+      proposedPassRate: 1,
+      netPassGain: 1,
+      paired: 3,
+      geomMeanRatio: 1,
+      worstTaskDelta: -0.5,
+    },
+  });
+  expect(control).toMatchObject({
+    arm: 'B0',
+    nominatedCount: 0,
+    acceptedCount: 0,
+    selectedSequences: [null, null, null],
+    final: {
+      totalTasks: 0,
+      baselinePassRate: null,
+      proposedPassRate: null,
+      geomMeanRatio: null,
+      worstTaskDelta: null,
+    },
+  });
+});
+
+it('freezes a compiler rule checkpoint and recovers verified terminal arms without dispatch', async () => {
+  const host = fixture('B1');
+  host.splitOptions = {
+    ...splitOptions,
+    final: ['boxfilter-5'],
+    useSourceDigestAsTaskDigest: true,
+  };
+  const source: ArtifactRef = {
+    id: 'source',
+    kind: 'file',
+    version: 1,
+    digest: sample('boxfilter-5').sourceDigest,
+    parents: [],
+    producerAttemptId: null,
+  };
+  const blobs = new BlobStore(join(directory, 'holdout'));
+  const workload = freezeWorkloads({ version: 'synthetic-non-os' }, 'fixture').holdout;
+  for (const text of [workload.manifest, workload.testSet, workload.expected, workload.verifier]) {
+    await blobs.putBytes(Buffer.from(text));
+  }
+  const evalSpecDigest = workload.digest;
+  const evaluator = { id: 'shell-evaluator', version: 1 };
+  const generate: ExecStepNode = {
+    ...target.node,
+    config: { sandbox: 'workspace-write', promptRef: target.node.config.promptRef },
+  };
+  host.target = { ...target, node: generate };
+  const evaluate: ExecStepNode = {
+    ...generate,
+    runner: evaluator,
+    config: {
+      candidatePort: 'candidate',
+      reportOutputPort: 'report',
+      evalSpecDigest,
+      passOutcome: 'ok',
+      failOutcome: 'ok',
+    },
+  };
+  const artifacts = new Map([[source.digest, source]]);
+  const speedups = new Map<string, number>();
+  const executeStep = vi.fn(
+    async ({
+      role,
+      inputs,
+      node,
+    }: {
+      role: string;
+      inputs: Record<string, ArtifactRef>;
+      node: ExecStepNode;
+    }) => {
+      const attemptId = `synthetic-non-os-${role}-${artifacts.size}`;
+      const envelopeDigest = digest(attemptId);
+      const id = {
+        prepare_baseline: 'baseline',
+        generate: 'candidate',
+        evaluate: 'report',
+        consume_winner: 'consumed',
+      }[role]!;
+      const parent = Object.values(inputs)[0]!;
+      const evalReport =
+        role === 'evaluate'
+          ? {
+              candidatePointer: parent,
+              generatorEnvelopeDigest: digest(parent.producerAttemptId),
+              evaluator: { ...evaluator, envelopeDigest },
+              evalSpecDigest,
+              hardGatePassed: true,
+              metrics: { speedup: speedups.get(parent.digest)! },
+            }
+          : undefined;
+      const artifact: ArtifactRef = {
+        id,
+        version: 1,
+        kind: evalReport ? 'eval-report' : 'file',
+        producerAttemptId: attemptId,
+        parents: [parent],
+        digest: role === 'consume_winner' ? parent.digest : digest(evalReport ?? attemptId),
+        ...(evalReport && { evalReport }),
+      };
+      if (role === 'generate') {
+        speedups.set(artifact.digest, digest(node) === digest(generate) ? 1 : 1.06);
+      }
+      if (role !== 'consume_winner') artifacts.set(artifact.digest, artifact);
+      return { attemptId, envelopeDigest, outcome: 'ok', outputs: { [id]: artifact } };
+    },
+  );
+  const input = {
+    worker: {
+      executeStep,
+      resolveArtifact: async (ref: { digest: string }) => artifacts.get(ref.digest)!,
+    },
+    blobs,
+    checkpointer: new MemorySaver(),
+    target: host.target,
+    source,
+    controlsDigest: digest('synthetic-non-os-controls'),
+    nodes: { prepareBaseline: generate, generate, evaluate, consumeWinner: generate },
+    objective: { metric: 'speedup', direction: 'maximize' } as const,
+    gate: {
+      ...project.rsi.registerRule(host.target, createCompilerWorkflowRule()),
+      evalSpecDigest,
+    },
+  };
+  await expect(
+    prepareRuleCompilerHoldout({
+      ...input,
+      worker: { ...input.worker, archive: { deployment: 'unisolated' } },
+    }),
+  ).rejects.toThrow(/standard/);
+  await expect(
+    prepareRuleCompilerHoldout({ ...input, memory: { readOnly: false } }),
+  ).rejects.toThrow(/writable/);
+  const traced = { ...generate, config: { ...generate.config, trajectory: 'development' } };
+  await expect(
+    prepareRuleCompilerHoldout({ ...input, nodes: { ...input.nodes, generate: traced } }),
+  ).rejects.toThrow(/trajectory/);
+  const comparison = await prepareRuleCompilerHoldout(input);
+  expect(executeStep).toHaveBeenCalledTimes(1);
+  host.holdouts = [comparison.holdout];
+  host.run = async ({ proposalId }) => {
+    await expect(comparison.recover(proposalId, project.rsi)).rejects.toThrow(/terminal evidence/);
+    expect(executeStep).toHaveBeenCalledTimes(1);
+    return comparison.run(project.rsi, proposalId);
+  };
+  const report = await runRsiOptimizerStudy(host);
+  if (report.verdict !== 'requires_owner_review') throw new Error(report.verdict);
+  const dispatches = executeStep.mock.calls.length;
+  const replay = await prepareRuleCompilerHoldout(input);
+  const pair = await replay.recover(report.proposalId, project.rsi);
+  expect(pair.proposed.evaluation.metrics.speedup).toBe(1.06);
+  expect(await replay.run(project.rsi, report.proposalId)).toEqual(pair);
+  expect(executeStep).toHaveBeenCalledTimes(dispatches);
+  const variants = project.rsi.variants(host.target, report.proposalId);
+  const changed = { ...variants.tests[0]!, experimentDigest: digest('changed') };
+  await expect(
+    replay.recover(report.proposalId, { variants: () => ({ ...variants, tests: [changed] }) }),
+  ).rejects.toThrow(/experiment mismatch/);
+  await expect(
+    replay.recover(report.proposalId, {
+      variants: () => ({ ...variants, proposed: variants.baseline }),
+    }),
+  ).rejects.toThrow(/variant mismatch/);
+  expect(executeStep).toHaveBeenCalledTimes(dispatches);
+});

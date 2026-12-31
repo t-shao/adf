@@ -223,3 +223,5 @@ const holdouts = roster.map(({evalSpecDigest, ...item}) => ({
 | CPU 算子 · gpt-6-luna | 21 / 36 | 组合组和对照组达标 3/4、4/4，调用 7、6 次，token 为 8484、6337。共同通过的三个算子直接交替测速，差异均未超出噪声。 |
 
 同机制、同参数的历史失败在新任务可成功，历史只提供证据，不跨任务封禁。样本量和组合干预不足以证明默认启用增强策略有益。完整 Agent、Codex、NPU 与生产流量未验收。
+
+另见[外部优化器与 ProjectRsi 对照](../../benchmarks/rsi-optimizer-study/README.md)：在 Apple Silicon 本机用 `gpt-6.2-sol` 对 `B1-GEPA`、`B2`（Best-of-N）与 `B3`（`gepa==0.1.4` + Merge）做三轮独立重复对照（6 项 `histogram/matmul` 开发任务，4 项未见 `boxfilter/conv1d` 跨族终测），累计 40 个真实候选在严格 `2048` 字节上限下误伤率为 `0/40`；`B3` 开发提名率为 `3/3`，但在跨族终测上与 `B2` 持平（通过率均为 `75%` 对基线 `75%`，双通过几何均比 `+0.7%` 对 `+0.8%`），因此当前不默认启用外部进化优化器，也不在核心包内新增通用优化器抽象。
